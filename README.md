@@ -64,4 +64,8 @@ $env:PYTHONPATH=(Join-Path (Get-Location) '.runtime/site-packages')+';'+(Get-Loc
 & YOUR_API_PYTHON.exe -B scripts/verify_public_pipeline.py
 ```
 
-未实现：Ollama/Qwen 摘要、Whisper 兼容、可靠长音频边界处理、自动清理、独立安装包及桌面后台生命周期。单文件当前上限 2 GiB，单次提取/ASR 300 秒超时；长期性能目标尚未测试。音视频副本与 PCM 均保存在 `data`，磁盘有限时先使用短公开样本。
+上述 v0.1.0–v0.1.2 记录属于历史状态。v0.1.3 已有本地 Ollama 摘要接口及 NSIS 内部候选，但真实 LLM 推理、桌面 WebView 操作和公开分发许可仍未验收。2026-10-11 的摘要并发修复已完成源代码及24项完整Python回归；原 v0.1.3 安装器不含这次修复。官方 Ollama 便携运行时已隔离安装，qwen3:4b 下载被非公网重定向保护阻止，模型列表为空。不能把部分权重文件当可运行模型。
+
+新授权的项目聊天、模板、真实进度及视觉改版目前处于契约/设计阶段，见 [追加 OpenSpec](openspec/authorized-extension-20261011.md)、[接口契约](docs/analysis-contracts.md) 和 [本轮交付说明](deliverables/v0.1.3-r2/本轮进度与阻塞.txt)。原 Draft 保留，先完成既有摘要真实验收再逐步实现新功能。
+
+Whisper、可靠长音频边界处理、自动清理及原30分钟/1小时验收仍未完成。单文件当前上限 2 GiB，单次提取/ASR 300 秒超时；长期性能目标尚未测试。音视频副本与 PCM 均保存在 `data`，磁盘有限时先使用短公开样本。

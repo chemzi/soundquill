@@ -51,6 +51,7 @@ app = FastAPI(title='SoundQuill', version='0.1.3', lifespan=lifespan)
 DATA.mkdir(parents=True,exist_ok=True)
 jobs = {}
 summary_runs = {}
+summary_registry_lock = threading.Lock()
 gpu_lock = threading.Lock()
 
 def db():
@@ -346,21 +347,26 @@ def start_summary(identifier:str):
     job=lookup(identifier)
     if job['state']!='completed' or not job.get('transcript',{}).get('segments'):
         raise HTTPException(409,'摘要需要成功且带可靠时间段的转写。')
-    old=summary_runs.get(identifier)
-    if old and old['thread'].is_alive():raise HTTPException(409,'摘要任务已在运行。')
-    run=dict(id=identifier,folder=DATA/identifier,state='queued',stage='waiting_gpu',error=None,
-             cancel_event=threading.Event(),lock=threading.Lock(),process=None)
-    summary_runs[identifier]=run;save_summary(run)
-    run['thread']=threading.Thread(target=process_summary,args=(run,),daemon=True);run['thread'].start()
+    # Complete ownership registration before exposing or starting a worker.
+    # The same registry lock also binds cancellation to this registered run.
+    with summary_registry_lock:
+        old=summary_runs.get(identifier)
+        if old and old['thread'].is_alive():raise HTTPException(409,'摘要任务已在运行。')
+        run=dict(id=identifier,folder=DATA/identifier,state='queued',stage='waiting_gpu',error=None,
+                 cancel_event=threading.Event(),lock=threading.Lock(),process=None)
+        run['thread']=threading.Thread(target=process_summary,args=(run,),daemon=True)
+        summary_runs[identifier]=run;save_summary(run)
+        run['thread'].start()
     return lookup(identifier)
 
 @app.post('/api/jobs/{identifier}/summary/cancel')
 def cancel_summary(identifier:str):
-    run=summary_runs.get(identifier)
-    if not run:raise HTTPException(409,'此摘要不在当前会话运行。')
-    with run['lock']:
-        if run['state'] in ('queued','running','cancelling'):
-            run['cancel_event'].set();run['state']='cancelling';save_summary(run)
+    with summary_registry_lock:
+        run=summary_runs.get(identifier)
+        if not run:raise HTTPException(409,'此摘要不在当前会话运行。')
+        with run['lock']:
+            if run['state'] in ('queued','running','cancelling'):
+                run['cancel_event'].set();run['state']='cancelling';save_summary(run)
     return lookup(identifier)
 
 @app.get('/api/jobs/{identifier}/summary/export/{extension}')

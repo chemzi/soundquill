@@ -112,3 +112,19 @@ ExitRequested/Exit回调发送shutdown，Python执行现有lifespan取消/等待
 开发入口为dev-packages/v0.1.2/SoundQuill.exe，仍依赖项目代码、已有API Python/私有依赖、ffmpeg和外部ASR环境/模型。package-dev.ps1复制入口并生成固定commit、EXE SHA和依赖锁SHA清单，模型不嵌包。只新增对既有缓存serde/serde_json/windows-sys的直接引用，未下载依赖。PyInstaller/tauri-plugin-shell冻结链未安装，本轮不生成NSIS/MSI或声称独立安装包；后续使用官方PyInstaller onedir→Tauri externalBin路线，避免onefile临时解压和自制安装器。
 
 当前原生工具阻塞证据：CUA apps为空、listWindows未提供；可用IAB/Chrome接口，但无node_repl/Sky工具。不是OS权限拒绝，未绕过。Ollama/摘要情况沿用v0.1.1核验，不下载LLM。详见 [桌面开发包说明](deliverables/v0.1.2/桌面开发包说明.txt)。
+
+## 2026-10-11 v0.1.3-r2 源码修复、安装及模型阻塞
+
+以上“未安装Ollama/未实现摘要”是历史状态。本轮按用户新增授权安装官方Ollama0.40.3便携ZIP，公开SHA256匹配，运行时、模型目录、临时profile在G盘，云功能关闭、loopback监听、无持久服务或全局环境修改。qwen3:4b Q4_K_M仍未成为可运行模型：官方pull被非公网重定向保护阻止，tags为空，部分文件合计2,497,281,415字节。未调用真实LLM，未做摘要显存/速度基准，原1小时课程验收未通过。
+
+同一job摘要并发登记P2先复现：两个并发POST都200。新增注册锁使检查/归属登记/线程启动原子化，并使取消绑定登记的worker；受控并发测试验证200+409、仅一个worker、取消无结果文件/不可导出，完成及再生成控制通过。修复后目标套件18 passed/3.18秒，完整Python套件24 passed/22.29秒。这些测试使用合成转写及受控工作器，不能作为真实模型输出质量证据。
+
+原安装器来源c43d81952edd4c08712349c8082fb19422b4a227，14,315,253字节，SHA256 4be6b741432da7018ba6ed9c3baa88979f4cc8f9e10b41979f3cdaacc3fd1849；构建后工具/文档修复4cce35b是另一个版本边界。原自动finish因四份生成schema新增拒绝，marker仍building，原证据保留；独立有限工件核查通过不等于自动gate通过。此次新并发修复尚未重建安装器。旧候选已按用户授权以/S /NS装入G盘独立内部目录，安装退出0、桌面EXE与原捆绑SHA一致、94后台文件及461notice匹配，既有配置+隔离空数据后台启动/health/stdio shutdown退出0通过；未运行旧候选摘要。无SoundQuill自启动Run值、未创建快捷方式，原生WebView实际操作仍未验收。
+
+许可补件15份正文：七个Rust组件8份精确上游许可及7份原生/工具条款，另附版本/来源/哈希及67项冻结原生文件核查。原安装器未被偷偷改写。43项UCRT/API-set来自Codex捆绑bin，公开再分发来源未确认；需补件纳入交付、MPL源代码方案、VC/UCRT授予来源及产品许可决策。仅内部验证，不声称可公开发布。
+
+只读网络证据：失败域名解析198.18.0.141，Mihomo接口DNS198.18.0.2，Clash/Mihomo进程在运行，HTTP/HTTPS代理环境为本机7897。未读订阅/凭据或改配置；与fake-IP原因相符但具体规则/归因未证实。由用户在已有网络工具中确认并采用官方支持的真实公网解析方案后，再重试同一官方pull；不关闭Ollama保护、不换端点规避。
+
+新增聊天/模板/真实进度约定已追加OpenSpec与docs/analysis-contracts.md；未实施新API/UI，不伪称模型完成。下一步：用户处理网络解析 → 完成同一官方模型下载及digest确认 → 已有真实公开转写的摘要推理/来源导出/显存测试；含并发修复的新安装工件需要明确版本及重新来源/安装核验。视觉设计读取历史真实浏览器截图evidence/v0.1.0/ui_result.jpg、src/main.jsx、src/style.css和旧icons，旧logo已否决，原生截图暂无；窗口1180×790、最小780×650，本地资源/CSP/受管后端边界保留。
+
+本轮详情见 deliverables/v0.1.3-r2/*.txt；本机完整证据在忽略的evidence/v0.1.3/license-review。未推送远端，不上传媒体/转写/模型/本机日志，不改全局环境。
