@@ -7,6 +7,10 @@ if(!(Test-Path -LiteralPath $python)){throw '先按版本说明准备项目隔�
 $env:PYTHONPATH=$root
 $env:PYTHONDONTWRITEBYTECODE='1'
 $env:PYINSTALLER_CONFIG_DIR=Join-Path $BuildRoot 'pyinstaller-cache'
+$env:CARGO_HOME=Join-Path $BuildRoot 'cargo-home'
+$env:CARGO_NET_OFFLINE='true'
+& $python -B packaging/license_inventory.py --build-root $BuildRoot
+if($LASTEXITCODE -ne 0){throw '许可记录失败，未冻结。'}
 npm.cmd run build
 if($LASTEXITCODE -ne 0){throw '前端构建失败，未冻结旧界面。'}
 $marker=Join-Path $BuildRoot 'backend-build-provenance.json'
@@ -14,5 +18,5 @@ $exe=Join-Path $BuildRoot 'frozen\soundquill-backend\soundquill-backend.exe'
 & $python -B scripts/build_provenance.py begin --marker $marker --exe $exe
 & $python -B -m PyInstaller --noconfirm --onedir --name soundquill-backend --distpath (Join-Path $BuildRoot 'frozen') --workpath (Join-Path $BuildRoot 'freeze-work') --specpath (Join-Path $BuildRoot 'spec') --paths $root --add-data ((Join-Path $root 'backend/asr_worker.py')+';workers') --add-data ((Join-Path $root 'dist')+';dist') --hidden-import backend.summary_worker --collect-submodules uvicorn --exclude-module torch --exclude-module torchaudio --exclude-module funasr --exclude-module transformers --exclude-module numpy --exclude-module pytest packaging/backend_entry.py
 if($LASTEXITCODE -ne 0){throw '冻结失败，未发布。'}
-& $python -B scripts/build_provenance.py finish --marker $marker --exe $exe
+& $python -B scripts/build_provenance.py finish --marker $marker --exe $exe --payload-root (Split-Path -Parent $exe)
 if($LASTEXITCODE -ne 0){throw '冻结期间源码改变，未发布。'}
