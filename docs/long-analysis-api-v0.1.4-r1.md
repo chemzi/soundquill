@@ -26,7 +26,7 @@ history只取同项目同会话最多最近4个已完成轮次，并受独立预
 
 failed事件及轮次增加error_code/retryable/retry_after_s：rate_limit、authentication、http_error、connection_failed、incomplete_stream、stream_error等。只暴露受控消息，不存API错误响应或认证头。429不自动重试，Retry-After只记录合法数值秒；手动新轮次需新request_id、预览和确认，可能产生费用。相同已接受request_id只返回原轮次，即使它已失败，也不重复调用。
 
-断开客户端连接不新建生成；以after_seq恢复持久事件。取消设置已登记轮次的事件并在每次请求、阶段、合并及发布边界检查，取消后无completed；网络静默时受15秒读取超时约束。服务重启活动轮次标interrupted且不自动恢复收费调用；需重新输入会话密钥并明确新轮次。结果与终止事件同一SQLite事务。
+断开客户端连接不新建生成；以after_seq恢复持久事件。取消设置已登记轮次的事件并在每次请求、阶段、合并及发布边界检查，取消后无completed；网络静默时除15秒读取超时外，新provider有独立取消监视（50ms检查）及单请求120秒总时限，覆盖等待响应头和字节。服务重启活动轮次标interrupted且不自动恢复收费调用；需重新输入会话密钥并明确新轮次。结果与终止事件同一SQLite事务。
 
 ## 真实API安全输入及安装边界
 
@@ -35,3 +35,7 @@ failed事件及轮次增加error_code/retryable/retry_after_s：rate_limit、aut
 01纸间分支需先带入analysis_plan_digest及以上显示，再做真实API测试。本机未选服务商/模型、未输入真实key、未调用外部API；测试全部MockTransport/可控provider/CPU。临时Ollama已核验归属并停止，残留保留。
 
 旧安装候选c43d819不含0fa8cda并发修复，也不含f126bb或本增量。源版本仍v0.1.4，本轮没有新EXE/安装器。等待UI分支合并和独立审查后，在一个明确预算内单次冻结/打包，记录实际build_git_revision、输入/载荷/安装器SHA；只有工件确含全部修复才进行新安装验收。不能改写旧来源记录或把源码HEAD标签贴到旧EXE。UCRT/API-set再分发来源等许可阻塞仍需独立解决。
+
+## v0.1.4-r2 安全与预算修复
+
+最新细节见[安全与预算说明](analysis-safety-v0.1.4-r2.md)。coverage新增final_report_budget_bytes=64000；中间report_budget_bytes仍按输入容量计算，规划保守计入最终输出预算字段的真实序列化长度，管线摘要版本2。delta不再逐原始片段发布，在本子请求完整JSON结束与密钥排查后一次发布，仍是未经来源校验草稿。review当前版本2、名称审核。

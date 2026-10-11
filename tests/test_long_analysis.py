@@ -82,3 +82,31 @@ def test_plan_binds_history_template_and_budget_without_unbounded_history():
     assert all(identifier in ['6','7','8','9'] for identifier in with_history.history_ids)
     assert base.digest!=with_history.digest
     assert with_history.digest==AnalysisPlan(data,'问题',TEMPLATE,history+[{'state':'failed'}]*5).digest
+
+@pytest.mark.parametrize('budget',[4096,8192,65536])
+def test_single_chunk_exact_execution_budget_and_one_byte_overflow(budget):
+    initial=AnalysisPlan(transcript(['x']),'q',TEMPLATE,[],budget)
+    amount=budget-size(initial.message('map',sources=initial.chunks[0],output_bytes=initial.final_report_budget))+1
+    plan=AnalysisPlan(transcript(['x'*amount]),'q',TEMPLATE,[],budget)
+    assert len(plan.chunks)==1
+    assert size(plan.message('map',sources=plan.chunks[0],output_bytes=plan.final_report_budget))==budget
+    provider=Grounded();plan.execute(provider,threading.Event(),lambda *a,**kw:None,lambda *a:None)
+    assert size(provider.calls[0])==budget
+    overflow=AnalysisPlan(transcript(['x'*(amount+1)]),'q',TEMPLATE,[],budget)
+    assert len(overflow.chunks)==2
+    provider=Grounded();overflow.execute(provider,threading.Event(),lambda *a,**kw:None,lambda *a:None)
+    assert all(size(messages)<=budget for messages in provider.calls)
+    assert json.loads(provider.calls[-1][1]['content'])['output_bytes']==overflow.coverage['final_report_budget_bytes']==64000
+
+@pytest.mark.parametrize('long',[False,True])
+def test_final_output_capacity_is_preserved_in_plan_and_execute(long):
+    plan=AnalysisPlan(transcript(['x'*(9000 if long else 100)]),'q',TEMPLATE,[])
+    class LargerFinal(Grounded):
+        def generate_stream(self,messages,cancel,delta):
+            result=super().generate_stream(messages,cancel,delta)
+            payload=json.loads(messages[1]['content'])
+            if payload['output_bytes']==64000:result['uncertainty']='a'*3000
+            return result
+    provider=LargerFinal();result=plan.execute(provider,threading.Event(),lambda *a,**kw:None,lambda *a:None)
+    assert len(result['uncertainty'])==3000 and size({'points':result['points'],'uncertainty':result['uncertainty']})>plan.report_budget
+    assert all(size(messages)<=plan.budget for messages in provider.calls)

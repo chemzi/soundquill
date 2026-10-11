@@ -73,3 +73,7 @@ Whisper、可靠长音频边界处理、自动清理及原30分钟/1小时验收
 当前v0.1.4源增量已实现项目对话/模板/持久流/取消与存储选择。用户已明确改为仅ASR离线、分析采用OpenAI-compatible API；本地LLM方案暂停，APIkey仅会话内存、每轮文字发送明确确认。实际接口见docs/analysis-api-v0.1.4.md，用户说明见deliverables/v0.1.4/功能增量说明.txt；真实API/GUI/新安装包未验收。
 
 后端v0.1.4-r1已实现有界全文分块、层级合并和引用复核，预览/发送新增analysis_plan_digest；前端交接见docs/long-analysis-api-v0.1.4-r1.md，用户说明deliverables/v0.1.4-r1/长文分析增量说明.txt。真实API/GUI/新安装包未验收，临时Ollama已停止。
+
+## v0.1.4-r2 安全与预算修复
+
+本轮只修复后端并更新审核角色，未合并纸间前端或重建安装包。原始 SSE 片段在完整 JSON 解码及会话密钥排查前不持久发布；通过后一次发送本子请求草稿，仍须原文校验。httpx AsyncClient 字节流独立处理取消/120秒总时限，并限制单行150000字节与单请求2MiB解码字节。完整规划计入单块/最终合并64000字节输出提示，新增final_report_budget_bytes并更新管线摘要版本；完整文字批准字段不变。review保持id，名称/正文改为真正审核且版本2，旧历史快照不改。细节与测试见docs/analysis-safety-v0.1.4-r2.md。

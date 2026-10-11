@@ -134,3 +134,7 @@ ExitRequested/Exit回调发送shutdown，Python执行现有lifespan取消/等待
 
 ## v0.1.4-r1长文后端
 全文分块→层级合并→原引用复核已实现，单段切文字保留原时间范围；实际UTF8消息预算，25万字符/128块明确限额，超限拒绝不截断。POST turns新增必需analysis_plan_digest；前端未改，01纸间分支适配docs/long-analysis-api-v0.1.4-r1.md。429等不自动重试收费请求，取消/恢复/模板历史预算计划覆盖mock。Ollama归属验证停止证据evidence/v0.1.4/ollama_stop.json，未卸载/删残留。未真实外发API；key只安全UI内存输入，不在聊天发送。旧安装器不能称最新；待UI合并/独立审查后再单次构建，公开许可阻塞保留。
+
+## v0.1.4-r2 安全与预算修复
+
+9752dd审查三项修复位于providers、long_analysis及其回归；review角色正文/版本同步更新。未合并独立UI分支、未推送、未下载模型、未用真实凭据或API。原未跟踪deliverables/v0.1.3-r2/保留。本轮真实TCP仅是本机隔离合成网络回归，不是实际服务商验收。固定提交SHA和最终测试记录在本机TXT交接，后续需独立复审后再进行UI整合/真实服务/原生验收。

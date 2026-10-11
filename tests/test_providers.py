@@ -53,8 +53,8 @@ def test_partial_stream_model_error_truncation_cancel_and_disconnect():
     provider=OpenAICompatibleProvider('https://example.invalid/v1','user-model','mock-only-key',transport=httpx.MockTransport(lambda request:httpx.Response(200,text=body)))
     with pytest.raises(InterruptedError):provider.generate_stream([],cancel,lambda value:cancel.set())
     provider.close()
-    class Broken(httpx.SyncByteStream):
-        def __iter__(self):yield body[:30].encode();raise httpx.ReadError('controlled connection drop')
+    class Broken(httpx.AsyncByteStream):
+        async def __aiter__(self):yield body[:30].encode();raise httpx.ReadError('controlled connection drop')
     provider=OpenAICompatibleProvider('https://example.invalid/v1','user-model','mock-only-key',transport=httpx.MockTransport(lambda request:httpx.Response(200,stream=Broken())))
     with pytest.raises(AnalysisAPIError,match='连接中断'):provider.generate([],threading.Event())
     provider.close()

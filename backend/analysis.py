@@ -21,7 +21,7 @@ from .long_analysis import AnalysisPlan,DEFAULT_INPUT_BYTES
 
 BUILTINS=(('analyst','分析','提炼观点、论据与联系，区分资料事实和推断。'),
           ('summary','摘要','概括主题、章节与核心要点，保留原文依据。'),
-          ('review','复习','生成复习问题并以有原文依据的要点回答。'),
+          ('review','审核','审核内容中的事实陈述、证据与结论是否一致；标出来源不足、矛盾、遗漏及需要人工核实的风险，不虚构证据或作合规认证。'),
           ('challenge','质疑','审视论据缺口、隐含前提及不确定性，不虚构反证。'))
 ACTIVE=('queued','running','cancelling')
 def encode(value):return json.dumps(value,ensure_ascii=False,separators=(',',':'))
@@ -64,7 +64,7 @@ class AnalysisService:
                 yield con
         finally:con.close()
     def templates(self):
-        builtins=[dict(id=k,name=n,body=b,kind=k,version=1,editable=False) for k,n,b in BUILTINS]
+        builtins=[dict(id=k,name=n,body=b,kind=k,version=2 if k=='review' else 1,editable=False) for k,n,b in BUILTINS]
         with self.db() as con:custom=[json.loads(row[0]) for row in con.execute('SELECT document FROM prompt_templates ORDER BY rowid')]
         return builtins+custom
     def template(self,identifier):
