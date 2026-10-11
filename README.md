@@ -71,3 +71,5 @@ $env:PYTHONPATH=(Join-Path (Get-Location) '.runtime/site-packages')+';'+(Get-Loc
 Whisper、可靠长音频边界处理、自动清理及原30分钟/1小时验收仍未完成。单文件当前上限 2 GiB，单次提取/ASR 300 秒超时；长期性能目标尚未测试。音视频副本与 PCM 均保存在 `data`，磁盘有限时先使用短公开样本。
 
 当前v0.1.4源增量已实现项目对话/模板/持久流/取消与存储选择。用户已明确改为仅ASR离线、分析采用OpenAI-compatible API；本地LLM方案暂停，APIkey仅会话内存、每轮文字发送明确确认。实际接口见docs/analysis-api-v0.1.4.md，用户说明见deliverables/v0.1.4/功能增量说明.txt；真实API/GUI/新安装包未验收。
+
+独立 01 纸间前端首版已实施：选定 SVG/ICO、阅读与对话布局、原文搜索、模板与 API 设置、完整文字计划确认、真实阶段进度。实际发送要求主实施9752dd长文后端的 analysis_plan_digest；本分支未合并后端。构建与7项JS测试及隔离合成接口的真实浏览器操作通过，未做真实API、原生WebView或新安装器验收。详见 [纸间 UI 交接](docs/quiet-folio-ui.md)。

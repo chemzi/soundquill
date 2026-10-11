@@ -1,0 +1,7 @@
+import React,{useEffect,useRef} from 'react';
+export default function AnalysisConsent({preview,onDecision}){
+ const ref=useRef(null);
+ useEffect(()=>{const dialog=ref.current;dialog.showModal();return()=>{if(dialog.open)dialog.close();};},[]);
+ const destination=preview.destination,coverage=preview.coverage;
+ return <dialog ref={ref} className="consent-dialog" aria-labelledby="consent-title" onCancel={event=>{event.preventDefault();onDecision(false);}}><div className="dialog-eyebrow">本轮分析 · 发送前确认</div><h2 id="consent-title">确认文字范围与目标服务</h2><dl><dt>目标 API</dt><dd>{destination.base_url}</dd><dt>模型</dt><dd>{destination.model}</dd><dt>角色</dt><dd>{preview.templateName} · 版本 {preview.templateVersion}</dd><dt>转写范围</dt><dd>{coverage.mode==='source-prefix'?<>前 {coverage.included_segments}/{coverage.total_segments} 段<strong>不能代表全文</strong></>:<>完整项目转写 · {coverage.included_segments}/{coverage.total_segments} 段{coverage.mode==='full-chunked'&&<strong>按 {coverage.source_chunks} 块发送</strong>}</>}</dd>{Number.isInteger(coverage.max_api_calls)&&<><dt>请求上界</dt><dd>最多 {coverage.max_api_calls} 次 API 请求<br/><small>并非实际调用次数或费用</small></dd></>}</dl><div className="consent-question"><small>本轮问题</small><p>{preview.question}</p></div><p>同时发送问题、所选模板、有限已完成对话，以及已验证的中间归纳与引文。<br/>不发送原始音视频或文件路径。</p><p className="muted">完整处理不保证保留所有细节，请核对来源。批准只绑定此问题、模板与文字计划；更改后需重新预览。</p><div className="dialog-actions"><button className="select" autoFocus onClick={()=>onDecision(false)}>返回编辑</button><button className="primary" onClick={()=>onDecision(true)}>同意本轮发送</button></div></dialog>;
+}

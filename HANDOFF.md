@@ -130,4 +130,6 @@ ExitRequested/Exit回调发送shutdown，Python执行现有lifespan取消/等待
 本轮详情见 deliverables/v0.1.3-r2/*.txt；本机完整证据在忽略的evidence/v0.1.3/license-review。未推送远端，不上传媒体/转写/模型/本机日志，不改全局环境。
 
 ## v0.1.4功能增量与用户架构变更
+
+独立 01 纸间前端首版交接：前端/品牌/必要UI测试已完成，来源f126bb，读取9752dd固定长文契约并回传analysis_plan_digest，未合并或修改后端。真实Chrome页面用合成媒体/loopback模拟接口验收，至少3个异常状态截图保留本机，生产构建与7项JS测试通过；恢复后模板编辑锁定与取消事件重放补充回归通过。原生WebView、真实服务/模型、APIkey、EXE/安装器仍未验收；主实施需要整合到9752dd或其后续匹配后端再实测。具体行为、资产许可、证据与边界见docs/quiet-folio-ui.md。review动态显示服务name，固定契约为“复习”；主实施更新真正“审核”正文/版本后随返回自动显示，不只改标签。
 仅ASR离线；分析统一OpenAI-compatible API、用户配置baseURL/model和内存key、每轮确认目的地及文字范围、不传音视频。聊天/四角色/模板CRUD、持久流和取消已实现；真实API/GUI未跑，长文全文分块仍缺。稳定接口docs/analysis-api-v0.1.4.md；视觉01纸间已查看，六个前端文件收拢待独立视觉接续。旧c43安装器不含0fa8并发修复和v0.1.4，本轮不重新标记或构建安装器。仅CPU/mock回归；测试证据evidence/v0.1.4。新文件存储G，索引/对话仍现有DATA，不迁移旧历史。

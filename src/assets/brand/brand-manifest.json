@@ -1,0 +1,104 @@
+{
+  "reference_sha256": "e8169d7a4a99a279765e73f3d3d2858b2331b65ffb297bc9ab8478766d584277",
+  "reference_crop": [
+    58,
+    912,
+    188,
+    1042
+  ],
+  "concept": "selected 01 Quiet Folio",
+  "svg_only_cubic_paths": true,
+  "silhouette_iou_at_128": 0.9588550983899821,
+  "curve_segment_count": [
+    21,
+    22
+  ],
+  "ico_frames": [
+    [
+      16,
+      16
+    ],
+    [
+      24,
+      24
+    ],
+    [
+      32,
+      32
+    ],
+    [
+      48,
+      48
+    ],
+    [
+      64,
+      64
+    ],
+    [
+      128,
+      128
+    ],
+    [
+      256,
+      256
+    ]
+  ],
+  "ico_frames_match_independent_svg_renders": true,
+  "files": [
+    {
+      "name": "soundquill-mark-128.png",
+      "bytes": 7072,
+      "sha256": "e0fe5c6fbfb5539efd092050f35232d95e1da9e25b5cda351b690cfa203412d4"
+    },
+    {
+      "name": "soundquill-mark-16.png",
+      "bytes": 745,
+      "sha256": "b4bb2a3bcc88243c75a930bb364b11706075c26f8e79832299c67eb29b230084"
+    },
+    {
+      "name": "soundquill-mark-24.png",
+      "bytes": 1292,
+      "sha256": "6ab1baf908487b7b9feca6eb4e75a63c5b5254d31e654260c0c8f783e16601ac"
+    },
+    {
+      "name": "soundquill-mark-256.png",
+      "bytes": 14450,
+      "sha256": "6a5be0f13311459bf46237d66e47f08a0be360ea11b5cbafacdd2c4eea93ea32"
+    },
+    {
+      "name": "soundquill-mark-32.png",
+      "bytes": 1754,
+      "sha256": "83e08ff309308dfca195ab152fe2f2258417012f45c3bca8118c38411b27e722"
+    },
+    {
+      "name": "soundquill-mark-48.png",
+      "bytes": 2725,
+      "sha256": "576b44552d4f98da78e5e704ede480b6e7e7c1bfb95258486fcdc970c3bc273f"
+    },
+    {
+      "name": "soundquill-mark-64.png",
+      "bytes": 3559,
+      "sha256": "0ff6144ccbb41bdbe3434e9f06659d5fe7ce57431dd67f7fdabfb1576a66cadb"
+    },
+    {
+      "name": "soundquill-mark-inverse.svg",
+      "bytes": 2169,
+      "sha256": "b56c559bfea98c2a6341c82553d014314e4597220171295fe08e55d885b999b4"
+    },
+    {
+      "name": "soundquill-mark-mono.svg",
+      "bytes": 2174,
+      "sha256": "6699917c38504d025fe64c0997be2c574b3ea722b4d2a470e1080175869b4512"
+    },
+    {
+      "name": "soundquill-mark.svg",
+      "bytes": 2169,
+      "sha256": "a16329eda89f1878640c435d6b30bd0bbab4043c913b2441c308e98e1b86aab5"
+    },
+    {
+      "name": "soundquill.ico",
+      "bytes": 31715,
+      "sha256": "426ef3ff09edc7b5719e59edf2b614433fb64209735b7696aac6cba6de9f3002"
+    }
+  ]
+}

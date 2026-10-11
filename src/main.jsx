@@ -5,6 +5,9 @@ import './style.css';
 import AnalysisPanel from './AnalysisPanel';
 import StorageSettings from './StorageSettings';
 import ApiSettings from './ApiSettings';
+import Icon from './Icon';
+import StageProgress from './StageProgress';
+import brandMark from './assets/brand/soundquill-mark.svg';
 const API='http://127.0.0.1:8765';
 const stages={queued:'已加入队列',probing:'正在检查媒体',extracting:'正在提取音轨',waiting_gpu:'等待转写',transcribing:'正在听见与对齐',completed:'已完成',cancelled:'已取消',cancelling:'正在停止',failed:'处理失败'};
 let sessionPromise;
@@ -18,6 +21,8 @@ function clock(s){return `${Math.floor(s/60).toString().padStart(2,'0')}:${Math.
 function App(){
  const [health,setHealth]=useState(null),[file,setFile]=useState(null),[history,setHistory]=useState([]),[job,setJob]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[provider,setProvider]=useState('nano'),[time,setTime]=useState(0),[localUrl,setLocalUrl]=useState('');
  const input=useRef(),media=useRef();
+ const [transcriptQuery,setTranscriptQuery]=useState(''),[mediaError,setMediaError]=useState(false),[duration,setDuration]=useState(0);
+ useEffect(()=>{setMediaError(false);setDuration(0);setTranscriptQuery('');},[job?.id,file]);
  const [session,setSession]=useState('');
  useEffect(()=>{const listener=event=>setSession(event.detail);window.addEventListener('soundquill-session',listener);return()=>window.removeEventListener('soundquill-session',listener);},[]);
  const active=job&&!['completed','failed','cancelled'].includes(job.state);
@@ -30,24 +35,41 @@ function App(){
  async function startSummary(){try{setJob(await request(`/api/jobs/${job.id}/summary`,{method:'POST'}));setError('');}catch(e){setError(e.message);}}
  async function cancelSummary(){try{setJob(await request(`/api/jobs/${job.id}/summary/cancel`,{method:'POST'}));}catch(e){setError(e.message);}}
  useEffect(()=>{if(!job||!['queued','running','cancelling'].includes(job.summary_status))return;const timer=setInterval(()=>request(`/api/jobs/${job.id}`).then(setJob).catch(e=>setError(e.message)),700);return()=>clearInterval(timer);},[job?.id,job?.summary_status]);
- function seek(t){if(media.current){media.current.currentTime=t;media.current.play().catch(()=>{});}}
+ function seek(t){if(media.current){media.current.currentTime=t;media.current.play().catch(()=>{});}setTranscriptQuery('');const index=(job?.transcript?.segments||[]).findIndex(s=>s.start===t);requestAnimationFrame(()=>document.getElementById(`source-cue-${index}`)?.scrollIntoView({block:'nearest',behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'}));}
  async function download(ext){try{const response=await authorizedFetch(`/api/jobs/${job.id}/export/${ext}`);if(!response.ok)throw Error('导出暂不可用，请检查任务状态。');const url=URL.createObjectURL(await response.blob());const anchor=document.createElement('a');anchor.href=url;anchor.download=`SoundQuill-${job.id.slice(0,8)}.${ext}`;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),10000);}catch(error){setError(error.message);}}
  function fileUrl(path){return session?`${API}${path}?cap=${encodeURIComponent(session)}`:undefined;}
  const segments=job?.transcript?.segments||[];
  const source=job?fileUrl(`/api/jobs/${job.id}/media`):localUrl;
- return <div className="shell">
-  <aside><div className="brand"><span className="mark">S<span>〰</span></span><div>SoundQuill<small>听见 · 本地内容工作台</small></div></div><div className="local">● 所有内容在这台电脑处理</div><button className="new" onClick={()=>{if(!active){setJob(null);setFile(null);}}}>＋ 新的听见</button><div className="label">最近的内容</div><div className="history">{history.length?history.map(h=><button key={h.id} className={job?.id===h.id?'selected':''} onClick={()=>{if(!active){setJob(h);setFile(null);setTime(0);}}}><span>◈</span><div>{h.name}<small>{stages[h.stage]||h.stage}</small></div></button>):<p>你的第一份内容，<br/>从这里开始。</p>}</div><div className="aside-foot">v0.1 · 本地预览<br/>你的声音，你的知识。</div></aside>
-  <main><header><span>内容工作台 <span className="slash">/</span> {job?'转写与字幕':'新的听见'}</span><span className="chip">{health?.ready?'本地引擎已连接':'正在连接本地服务'}</span></header>
-  <section className="intro"><div className="eyebrow">MAKE EVERY WORD COUNT</div><h1>{job?'让每一句，都有迹可循。':'把听过的，变成自己的。'}</h1><p>从音视频到文字与字幕。保存洞见的第一步，是听见。</p></section>
+ return <div className="shell sq-paper">
+  <aside className="library-sidebar" aria-label="内容与设置">
+   <div className="brand"><img src={brandMark} className="brand-mark" alt=""/><div>听见<small>SoundQuill</small></div></div>
+   <div className="local">本地转写 · API 分析</div>
+   <button className="new" disabled={active||busy} onClick={()=>{setJob(null);setFile(null);setError('');}}><Icon name="add"/>新的听见</button>
+   <div className="label">最近的内容</div>
+   <div className="history">{history.length?history.map(h=><button key={h.id} disabled={active&&job?.id!==h.id} className={job?.id===h.id?'selected':''} aria-current={job?.id===h.id?'page':undefined} onClick={()=>{if(!active){setJob(h);setFile(null);setTime(0);setError('');}}}><Icon name="document"/><span>{h.name}<small>{stages[h.stage]||h.stage}</small></span></button>):<p>你的第一份内容，<br/>从这里开始。</p>}</div>
+   <div className="sidebar-settings"><ApiSettings request={request}/><StorageSettings request={request}/></div>
+   <div className="aside-foot">音视频留在本机<br/>分析仅按确认范围发送文字</div>
+  </aside>
+  <main><header className="app-toolbar"><span>内容工作台 <span className="slash">/</span> {job?'转写与理解':'新的听见'}</span><span className="chip">{health?.ready?'本地转写已就绪':'本地转写未就绪'}</span></header>
   {(error||health&&!health.ready)&&<div className="alert" role="alert">{error||health.error}</div>}
-  {!job?<><div className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();choose(e.dataTransfer.files[0]);}}><div className="drop-icon">↥</div><h2>{file?file.name:'将音视频放到这里'}</h2><p>{file?`${(file.size/1024/1024).toFixed(1)} MB · 准备好了，就开始听见。`:'拖入文件，或从电脑选择一份内容。'}</p><button className="select" disabled={busy} onClick={()=>input.current.click()}>{file?'换一份内容':'选择文件'}</button><input ref={input} type="file" accept=".mp4,.mkv,.mov,.mp3,.wav" hidden onChange={e=>choose(e.target.files[0])}/><div className="formats">MP4 · MKV · MOV · MP3 · WAV</div></div><div className="bottom-row"><div><label htmlFor="provider">转写方式</label><select id="provider" value={provider} onChange={e=>setProvider(e.target.value)}><option value="nano">中文与真实字幕 · Nano</option><option value="sensevoice">快速文字 · SenseVoice（无字幕）</option></select></div><button className="primary" disabled={!file||!health?.ready||busy} onClick={start}>{busy?'正在导入…':'开始听见 →'}</button></div><div className="promise"><span>◌ 本地转写</span><span>◌ 时间轴字幕</span><span>◌ 多格式导出</span></div></>:<>
-  <div className="task-heading"><div><h2>{job.name}</h2><p>{stages[job.stage]||job.stage}{job.progress?` · 已处理 ${job.progress.completed_chunks}/${job.progress.total_chunks} 段`:''}{job.elapsed_s?` · ${job.elapsed_s.toFixed(1)} 秒`:''}</p></div>{active&&<button className="select" onClick={cancel}>取消处理</button>}{job.state==='completed'&&<div className="exports">{['txt','srt','json'].map(ext=><a className={!job.exports.includes(ext)?'disabled':''} key={ext} href={job.exports.includes(ext)?'#':undefined} onClick={event=>{event.preventDefault();if(job.exports.includes(ext))download(ext);}}>{ext.toUpperCase()} ↓</a>)}</div>}</div>
-  {job.state==='failed'&&<div className="alert" role="alert">{job.error}</div>}{job.warnings?.map(w=><div className="notice" key={w}>{w}</div>)}
-  <div className="workspace"><div className="player"><div className="player-label">原始内容 <span>本地播放</span></div><video ref={media} src={source} crossOrigin="anonymous" controls preload="metadata" onTimeUpdate={e=>setTime(e.currentTarget.currentTime)} key={job.id}><track kind="subtitles" src={job.exports?.includes('vtt')?fileUrl(`/api/jobs/${job.id}/export/vtt`):undefined} srcLang="zh" label="中文" default/></video><p>点击右侧字幕时间，即可回到那一句。</p></div><div className="transcript"><div className="player-label">听见的文字 <span>{segments.length?`${segments.length} 条字幕`:'转写结果'}</span></div>{segments.length?segments.map((s,i)=><button key={i} className={time>=s.start&&time<s.end?'cue current':'cue'} onClick={()=>seek(s.start)}><time>{clock(s.start)}</time><p>{s.text}</p></button>):job.transcript?.text?<p className="plain-text">{job.transcript.text}</p>:<div className="empty-result">{active?<><div className="pulse">〰</div>正在处理真实内容。<small>完成后，文字会出现在这里。</small></>:<>尚无可导出的文字。<small>请查看任务状态后重新导入。</small></>}</div>}</div></div>
-  <div className="summary-note">{job.state==='completed'&&segments.length>0?<><button className="select" disabled={true} onClick={startSummary}>旧摘要接口已暂停</button>{['queued','running','cancelling'].includes(job.summary_status)&&<button className="select" onClick={cancelSummary}>取消摘要</button>}<p>{job.summary_status==='completed'?'AI整理结果，请核对来源。':job.summary_status==='running'?'正在整理转写内容…':job.summary_status==='queued'?'等待本地引擎…':job.summary_error||'请在下方选择摘要角色并配置分析API。'}</p>{job.summary_status==='completed'&&job.summary?.points?.map((point,i)=><div key={i}><p>{point.claim}</p>{point.citations.map((citation,j)=><button className="cue" key={j} onClick={()=>seek(citation.start)}><time>{clock(citation.start)}</time><p>{citation.quote}</p></button>)}</div>)}</>:<>摘要需要成功且带可靠时间段的转写。</>}</div></>}
-  <ApiSettings request={request}/>
-  {job?.state==='completed'&&segments.length>0&&<AnalysisPanel key={job.id} projectId={job.id} request={request} authorizedFetch={authorizedFetch} seek={seek}/>}
-  <StorageSettings request={request}/>
+  {!job?<>
+   <section className="intro"><div className="eyebrow">SOUNDQUILL · 听见</div><h1>把听过的，变成自己的。</h1><p>在本地转写音视频，再用你选择的 API 整理与理解。<br/>每一条结论，都可以回到原话。</p></section>
+   <div className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();choose(e.dataTransfer.files[0]);}}><div className="drop-icon"><Icon name="document"/></div><h2>{file?file.name:'将音视频放到这里'}</h2><p>{file?`${(file.size/1024/1024).toFixed(1)} MB · 准备就绪`:'拖入文件，或从电脑选择一份内容。'}</p><button className="select" disabled={busy} onClick={()=>input.current.click()}>{file?'换一份内容':'选择文件'}</button><input ref={input} type="file" accept=".mp4,.mkv,.mov,.mp3,.wav" hidden onChange={e=>choose(e.target.files[0])}/><div className="formats">MP4 · MKV · MOV · MP3 · WAV</div></div>
+   <div className="bottom-row"><label>转写方式<select value={provider} onChange={e=>setProvider(e.target.value)}><option value="nano">中文与真实字幕 · Nano</option><option value="sensevoice">快速文字 · SenseVoice（无字幕）</option></select></label><button className="primary" disabled={!file||!health?.ready||busy} onClick={start}>{busy?'正在导入…':'开始听见'}<Icon name="chevron_right"/></button></div>
+   <div className="promise"><span>本地转写</span><span>可靠时间轴</span><span>多格式导出</span></div>
+  </>:<>
+   <div className="task-heading"><div><h1>{job.name}</h1><p>{stages[job.stage]||job.stage}{segments.length>0?` · ${segments.length} 条原文`:''}{duration>0?` · ${clock(duration)}`:''}{job.elapsed_s?` · 已用 ${job.elapsed_s.toFixed(1)} 秒`:''}</p></div><div className="task-actions">{active&&<button className="select" disabled={job.state==='cancelling'} onClick={cancel}>{job.state==='cancelling'?'正在停止…':'取消转写'}</button>}{job.state==='completed'&&<div className="exports">{['txt','srt','json'].map(ext=><button className="select" disabled={!job.exports.includes(ext)} key={ext} onClick={()=>download(ext)}>{ext.toUpperCase()}<Icon name="arrow_download"/></button>)}</div>}</div></div>
+   {active&&<StageProgress label={stages[job.stage]||'正在处理'} completed={job.progress?.completed_chunks} total={job.progress?.total_chunks} stopping={job.state==='cancelling'}/>}
+   {job.state==='failed'&&<div className="alert" role="alert">{job.error}</div>}{job.warnings?.map(w=><div className="notice" key={w}>{w}</div>)}
+   <div className="workspace workspace--paper">
+    <section className="reading-column" aria-label="媒体与原文">
+     <div className="player"><div className="player-label"><span><Icon name="video"/>原始内容</span><small>本地播放</small></div><video ref={media} src={source} crossOrigin="anonymous" controls preload="metadata" onLoadedMetadata={e=>{if(Number.isFinite(e.currentTarget.duration))setDuration(e.currentTarget.duration);}} onError={()=>setMediaError(true)} onTimeUpdate={e=>setTime(e.currentTarget.currentTime)} key={job.id}><track kind="subtitles" src={job.exports?.includes('vtt')?fileUrl(`/api/jobs/${job.id}/export/vtt`):undefined} srcLang="zh" label="中文" default/></video>{mediaError?<p className="media-warning" role="status">暂时无法播放媒体。请检查文件，或继续查看可用的转写与导出。</p>:<p>点击原文或引用时间，回到那一句。</p>}</div>
+     <div className="transcript"><div className="transcript-toolbar"><h2>转写文本</h2>{segments.length>0&&<label className="transcript-search"><Icon name="search"/><input aria-label="搜索转写原文" placeholder="在原文中搜索…" value={transcriptQuery} onChange={e=>setTranscriptQuery(e.target.value)}/></label>}</div><div className="transcript-lines">{segments.length?segments.map((s,i)=>s.text.includes(transcriptQuery)?<button id={`source-cue-${i}`} key={i} className={time>=s.start&&time<s.end?'cue current':'cue'} onClick={()=>seek(s.start)}><time>{clock(s.start)}</time><p>{s.text}</p></button>:null):job.transcript?.text?<p className="plain-text">{job.transcript.text}</p>:<div className="empty-result">{active?'正在转写，完成后原文会出现在这里。':'尚无可用原文，请检查任务状态。'}</div>}{segments.length>0&&!segments.some(s=>s.text.includes(transcriptQuery))&&<p className="empty-search">没有找到匹配的原文。</p>}</div></div>
+     {(job.summary?.points?.length>0||['queued','running','cancelling'].includes(job.summary_status))&&<details className="legacy-summary"><summary>历史摘要</summary>{['queued','running','cancelling'].includes(job.summary_status)&&<button className="select" onClick={cancelSummary}>取消旧摘要</button>}{job.summary?.points?.map((point,i)=><div key={i}><p>{point.claim}</p>{point.citations.map((citation,j)=><button className="cue" key={j} onClick={()=>seek(citation.start)}><time>{clock(citation.start)}</time><p>{citation.quote}</p></button>)}</div>)}</details>}
+    </section>
+    <section className="conversation-column" aria-label="基于原文的分析">{job.state==='completed'&&segments.length>0?<AnalysisPanel key={job.id} projectId={job.id} request={request} authorizedFetch={authorizedFetch} seek={seek}/>:<div className="analysis-placeholder"><h2>与 AI 对话</h2><p>完成带可靠时间段的转写后，即可总结、分析与核对内容。</p><small>ASR 在本地进行；AI 分析会使用你配置的 API。</small></div>}</section>
+   </div>
+  </>}
   </main></div>;
 }
 createRoot(document.getElementById('root')).render(<App/>);
