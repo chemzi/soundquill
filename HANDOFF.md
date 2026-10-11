@@ -1,6 +1,6 @@
 # SoundQuill v0.1.0 — 2026-10-11
 
-最新状态是下方 v0.1.1 修复补充；本节保留 v0.1.0 历史记录，其测试范围和“无阻塞”结论不能代替本轮验收。
+最新状态是下方 v0.1.2 生命周期补充；本节保留 v0.1.0 历史记录，其测试范围和“无阻塞”结论不能代替本轮验收。
 
 首个本地转写切片已实现并在公开短视频上验证。原 HearAI Draft OpenSpec 原文保留，仅注明改名为 SoundQuill。不是完整 MVP、Phase1 长视频验收或 Phase3 安装版交付。代码只做本地提交，本轮不推送。
 
@@ -72,3 +72,19 @@ ffprobe 纳入受控取消进程；预取消任务不访问配置或探测，终
 实际浏览器从文件选择控件导入公开短视频后27.565秒完成，媒体播放、字幕定位/高亮/画面字幕通过；长结果三个真实下载文件与API导出字节相同，一分钟后cue定位通过。Native CUA不可用且node_repl/Sky未暴露，因此桌面WebView QA仍blocked，不能将网页截图当桌面证据。后台生命周期/独立安装器未交付。
 
 Ollama命令/服务不存在；现有Nano的Qwen3-0.6B内部组件及transformers/torch仅为后续摘要实验候选，不是已验证摘要服务。本轮未安装新依赖或模型、未改全局环境、未扫描私人媒体。版本说明、证据位置与最小下一步见 [v0.1.1验收说明](deliverables/v0.1.1/验收说明.txt)。原Phase0与历史证据保留；修复后记录在忽略的 evidence/v0.1.1/after_audit。
+
+## v0.1.2 生命周期与开发包
+
+最终完整Python套件18 passed，19.70秒；Rust监督模块2项21.09秒，另1项实际配置/真实后端启动、冲突与重启3.62秒通过。最终Vite和调试EXE构建成功。C盘空闲从本轮19.68降至18.70GiB，缓存增长超过初估，不继续安装冻结工具；变化含其他应用，不能视作项目精确独占增量。
+
+Tauri setup启动已有Python的受管backend，stdin握手在Windows Job Object登记后才允许绑定端口/创建后代；backend.desktop预绑定loopback socket，端口占用即错误退出，不复用未知服务。真实ASGI启动/配置检查后通过所属stdout返回实例标识，前端核验健康响应一致，再获取既有临时会话凭证。实例标识仅用于归属核验，不是访问密钥；API的Host/Origin/每启动capability保护保留。
+
+ExitRequested/Exit回调发送shutdown，Python执行现有lifespan取消/等待；stdin EOF也触发退出。20秒回收上限后终止本次后端，关闭Windows Job Object回收所有所属后代。正常窗口关闭接线经过编译和同一监督模块测试，原生窗口操作仍未测。
+
+5项新增Python生命周期集成测试通过12.74秒；完整测试与最终构建结果见v0.1.2证据。关闭中任务采用真实API/工作线程与受控慢probe子进程，未声称GPU worker全部后代实测；完成任务恢复使用此前真实公开Nano任务复制到隔离数据目录，重启前后媒体及四种导出SHA相同、Range通过，不重新推理。2项Rust测试证明受控后代退出且无关进程存活、早退、启动超时、连续启停，耗时21.11秒。
+
+本机实际Nano model.py:726–732确认最终文本CTC target、forced_align及6*10/1000秒换算；utils.py返回帧索引区间。CPU合成CTC回归通过：帧1–3/4–6换算0.06–0.18/0.24–0.36秒；不是完整声学对齐准确率或CTC head完整性检查。worker把声明绑定到三份已审阅源码SHA，变化则停止，不沿用旧来源/单位。
+
+开发入口为dev-packages/v0.1.2/SoundQuill.exe，仍依赖项目代码、已有API Python/私有依赖、ffmpeg和外部ASR环境/模型。package-dev.ps1复制入口并生成固定commit、EXE SHA和依赖锁SHA清单，模型不嵌包。只新增对既有缓存serde/serde_json/windows-sys的直接引用，未下载依赖。PyInstaller/tauri-plugin-shell冻结链未安装，本轮不生成NSIS/MSI或声称独立安装包；后续使用官方PyInstaller onedir→Tauri externalBin路线，避免onefile临时解压和自制安装器。
+
+当前原生工具阻塞证据：CUA apps为空、listWindows未提供；可用IAB/Chrome接口，但无node_repl/Sky工具。不是OS权限拒绝，未绕过。Ollama/摘要情况沿用v0.1.1核验，不下载LLM。详见 [桌面开发包说明](deliverables/v0.1.2/桌面开发包说明.txt)。

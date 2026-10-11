@@ -194,3 +194,12 @@ FastAPI 仅绑定 127.0.0.1。TrustedHost 只接受 localhost/127.0.0.1，保留
 ffprobe/ffmpeg/ASR 均为受控、可超时、可取消的子进程，停止后等待退出。
 ASR Provider 声明实际时间单位/来源；Nano 本机 CTC 对齐与 SenseVoice 文字退化分开记录。
 时间戳校验真实 PCM 分片长度和跨输出/分片全局顺序，异常停止导出，不通过裁切或重新排序修补。
+
+## v0.1.2 桌面后端生命周期
+
+原技术栈保持。开发态Tauri setup用Rust标准受控进程启动已配置API Python，不向前端开放任意shell命令。
+Windows Job Object先登记后端，随后经继承stdin启动握手允许运行；所属后代自动归组，应用崩溃/退出关闭Job时回收。
+backend.desktop独占绑定127.0.0.1:8765，冲突明确失败；ASGI就绪及配置健康检查后通过所属stdout返回随机实例标识。
+前端通过唯一backend_status命令核验所属进程仍活着、实例与API健康一致，之后才建立临时访问会话，不保存密钥。
+关闭时发送shutdown，EOF也触发退出；最多等待20秒，再仅终止所属进程树。
+正式sidecar拟采用官方PyInstaller onedir和Tauri externalBin；本轮只交付既有Python环境开发包，不嵌模型、不新建安装系统。

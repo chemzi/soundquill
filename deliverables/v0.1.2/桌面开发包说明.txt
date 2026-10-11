@@ -1,0 +1,70 @@
+SoundQuill（听见）v0.1.2 桌面开发包
+
+这是依赖本机既有Python/ASR环境的开发入口，尚非独立安装包。
+原HearAI架构保持；不下载或嵌入模型，不改全局环境与OS权限。
+
+打开
+先关闭旧桌面实例；若先前开了项目网页服务，运行 scripts/stop.ps1。
+运行 scripts/start-desktop.ps1，或直接打开 dev-packages/v0.1.2/SoundQuill.exe。
+不需要预启动API，桌面自行启动其所属后端。关闭应用会触发回收。
+开发调试命令 scripts/start.ps1 -Desktop 同样不预启动网页API。
+不要把单个EXE搬出项目当作独立应用；它需要项目代码、.local-runtime.json与.runtime/site-packages。
+构建/复制开发入口：scripts/package-dev.ps1；不需要下载模型。
+
+启动与关闭行为
+桌面先登记Windows所属进程树，再通过继承管道启动Python。
+后端独占127.0.0.1:8765；端口冲突时显示可读错误，不连接旧服务或关闭无关应用。
+实际ASGI与运行配置健康检查完成后，桌面/前端核验实例一致，再建立每次启动临时访问会话。
+原Host/Origin保护和媒体/导出鉴权保留，没有持久密钥。
+关闭发送shutdown；管道EOF也退出。20秒上限后回收本次所属后端及其后代，不按名称扫描/杀进程。
+后端早退、缺配置、超时、端口冲突均有可读错误；窗口本身的启动失败仍受Tauri/WebView2运行环境影响。
+
+实测范围
+新增5项Python集成测试通过：正常就绪与EOF退出、新实例重启、配置错误早退、端口冲突保留无关监听、
+真实API/线程/受控慢probe处理中关闭取消、已完成真实公开Nano媒体及四种导出在两次重启后SHA一致。
+处理中关闭没有调用GPU；完成恢复使用此前真正推理过的公开样本记录，并非伪造成功数据。
+2项Rust测试通过：所属后代退出且无关进程存活；后端早退、超时与连续启停。
+另1项Rust实际配置集成测试通过：同一监督模块启动真实后端、第二实例端口冲突明确失败且第一实例存活、关闭再启动成功。
+完整Python套件18 passed（19.70秒）；最终Rust前两项21.09秒，实际配置项3.62秒。
+原生窗口关闭回调已接线并编译，不能据此称原生GUI交互已验收。
+本轮不重跑已经完成的GPU短音测，不把进程树测试当作所有GPU工作后代的实测。
+
+时间戳补证
+实际本机nano_adapter/model.py:726–732是最终文本CTC target及torchaudio强制对齐，帧索引乘6*10/1000得秒。
+nano_adapter/tools/utils.py调用实际torchaudio.functional.forced_align，按非blank连续token返回帧区间。
+CPU合成logits回归：帧1–3、4–6变为0.06–0.18、0.24–0.36秒。
+三份源码的SHA和torch/torchaudio版本记录在 evidence/v0.1.2/synthetic_alignment_unit.json；
+worker核验这些SHA，源码变化会停止转写并要求复核单位，禁止静默沿用旧声明。
+这不验证完整声学准确率、模型CTC所有权重完整性、词级分词或长中文切片质量。
+
+包与代码对应
+dev-packages/v0.1.2/manifest.json记录固定commit、EXE SHA256、字节数和三个依赖锁SHA。
+最终测试、构建、源码hash和提交号另存 evidence/v0.1.2，本地证据不推送。
+README/HANDOFF及OpenSpec已经同步。Tauri、前端和API版本为0.1.2。
+
+磁盘与正式包计划
+serde/serde_json/windows-sys已存在于锁文件和缓存，新增下载0；未安装PyInstaller或shell插件。
+Rust特性重编译的缓存增长高于最初200MiB估计，C盘空闲从19.68降至18.70GiB（含其他程序的影响，不是精确独占增量）。
+最终磁盘快照与EXE大小见本机证据；不再做冻结工具安装或额外整套构建。
+本轮开发包复制只额外增加一个约13MiB级EXE和小型说明/manifest，不复制Python、CUDA、ASR或模型。
+正式路线：独立隔离冻结环境中的PyInstaller onedir API，再用官方Tauri externalBin和NSIS/MSI。
+先预留约0.5–1GiB构建空间，实际尺寸以锁定环境试包为准；API冻包不应收集ASR的PyTorch/CUDA。
+若需减少C盘占用，可先仅复制本项目缓存到G盘版本目录、核验hash后通过项目CARGO_HOME/npm cache配置切换。
+该迁移尚未执行；不挪无关文件、不自动删除旧缓存。完整ASR运行时分发与ffmpeg许可证仍需单独决策。
+
+摘要阶段
+可复用候选：既有ASR Python中torch/transformers/sentencepiece/ctranslate2/onnxruntime；
+Nano内部Qwen3-0.6B约1.50GB（Apache-2.0）存在，但未证明其作为摘要服务的可用性或质量。
+缺失：Ollama命令/默认服务、API环境的LLM推理包、已验收摘要provider与课程质量测试。
+不把内部组件当作已交付摘要能力，不进行大型下载。
+
+真实阻塞
+CUA应用清单为空，listWindows接口不存在，未提供node_repl/Sky；
+IAB和Chrome浏览器接口可用，仅IAB用于本项目。没有原生窗口工具可供此次验收，也没有绕过拒绝。
+因此Tauri内上传/播放/下载/关闭的可视化验证仍待原生工具会话；完整DNS重绑定攻击未测。
+最小下一步：独立审查新commit，再在原生工具可用时验收这个开发入口；冻结安装包另作有磁盘预算的阶段。
+
+官方方案资料
+https://v2.tauri.app/develop/sidecar/
+https://pyinstaller.org/en/stable/operating-mode.html
+https://learn.microsoft.com/en-us/windows/win32/procthread/job-objects

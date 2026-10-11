@@ -1,6 +1,28 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod backend;
+use std::sync::Mutex;
+use tauri::Manager;
+
+#[tauri::command]
+fn backend_status(state:tauri::State<'_,Mutex<backend::Backend>>)->backend::Status {
+    match state.lock(){Ok(mut backend)=>backend.current_status(),Err(_)=>backend::Status::error("本地后端状态不可用，请重新打开应用。")}
+}
+
 fn main() {
-    tauri::Builder::default()
-        .run(tauri::generate_context!())
-        .expect("SoundQuill desktop launch failed");
+    let app=tauri::Builder::default()
+        .setup(|app|{
+            let owned=match backend::project_root(){
+                Ok(root)=>backend::start_project(&root),Err(message)=>backend::Backend::failed(message)
+            };
+            app.manage(Mutex::new(owned));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![backend_status])
+        .build(tauri::generate_context!())
+        .expect("SoundQuill desktop window could not be initialized");
+    app.run(|handle,event|{
+        if matches!(event,tauri::RunEvent::ExitRequested{..}|tauri::RunEvent::Exit){
+            if let Ok(mut owned)=handle.state::<Mutex<backend::Backend>>().lock(){owned.stop();}
+        }
+    });
 }

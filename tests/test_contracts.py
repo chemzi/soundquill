@@ -172,3 +172,9 @@ def test_missing_runtime_paths_are_not_reported_ready(tmp_path):
     module=importlib.import_module('backend.config')
     module.runtime_config_path().write_text('{}',encoding='utf-8')
     with pytest.raises(RuntimeError,match='asr_python'):module.runtime_config()
+
+def test_changed_alignment_source_cannot_reuse_old_units(tmp_path):
+    from backend.asr_worker import check_alignment_source
+    (tmp_path/'model.py').write_text('unreviewed adapter',encoding='utf-8')
+    with pytest.raises(RuntimeError,match='源码已变化'):
+        check_alignment_source({'nano_code':str(tmp_path)})

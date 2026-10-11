@@ -1,12 +1,16 @@
 import React,{useState,useEffect,useRef} from 'react';
 import {createRoot} from 'react-dom/client';
+import {invoke,isTauri} from '@tauri-apps/api/core';
 import './style.css';
 const API='http://127.0.0.1:8765';
 const stages={queued:'已加入队列',probing:'正在检查媒体',extracting:'正在提取音轨',waiting_gpu:'等待转写',transcribing:'正在听见与对齐',completed:'已完成',cancelled:'已取消',cancelling:'正在停止',failed:'处理失败'};
 let sessionPromise;
-function connectSession(){if(!sessionPromise)sessionPromise=fetch(API+'/api/session',{method:'POST',headers:{'X-SoundQuill-Bootstrap':'1'},cache:'no-store'}).then(async response=>{if(!response.ok)throw Error('本地会话连接失败，请重新打开工作台。');const {capability}=await response.json();window.dispatchEvent(new CustomEvent('soundquill-session',{detail:capability}));return capability;}).catch(error=>{sessionPromise=null;throw error;});return sessionPromise;}
-async function authorizedFetch(path,options={},retry=true){const capability=await connectSession();const headers=new Headers(options.headers);headers.set('X-SoundQuill-Session',capability);const response=await fetch(API+path,{...options,headers,cache:'no-store'});if(response.status===401&&retry){sessionPromise=null;return authorizedFetch(path,options,false);}return response;}
-async function request(path,options){const res=path==='/api/health'?await fetch(API+path,{cache:'no-store'}):await authorizedFetch(path,options);const data=await res.json();if(!res.ok)throw Error(typeof data.detail==='string'?data.detail:'请求未成功，请重试。');return data;}
+let desktopInstance;
+async function ensureDesktop(){if(!isTauri())return;const status=await invoke('backend_status');if(!status.ready||!status.instance)throw Error(status.error||'桌面后端尚未就绪，请重新打开应用。');if(desktopInstance&&desktopInstance!==status.instance)throw Error('桌面后端已更换，请重新打开应用。');desktopInstance=status.instance;}
+async function readHealth(){await ensureDesktop();const response=await fetch(API+'/api/health',{cache:'no-store'});if(!response.ok)throw Error('本地后端健康检查失败。');const health=await response.json();if(isTauri()&&health.desktop_instance!==desktopInstance)throw Error('本地端口不属于当前桌面实例，已拒绝连接。');return health;}
+function connectSession(){if(!sessionPromise)sessionPromise=(async()=>{const health=await readHealth();if(!health.ready)throw Error(health.error||'本地引擎配置不可用。');const response=await fetch(API+'/api/session',{method:'POST',headers:{'X-SoundQuill-Bootstrap':'1'},cache:'no-store'});if(!response.ok)throw Error('本地会话连接失败，请重新打开工作台。');const {capability}=await response.json();window.dispatchEvent(new CustomEvent('soundquill-session',{detail:capability}));return capability;})().catch(error=>{sessionPromise=null;throw error;});return sessionPromise;}
+async function authorizedFetch(path,options={},retry=true){await ensureDesktop();const capability=await connectSession();const headers=new Headers(options.headers);headers.set('X-SoundQuill-Session',capability);const response=await fetch(API+path,{...options,headers,cache:'no-store'});if(response.status===401&&retry){sessionPromise=null;return authorizedFetch(path,options,false);}return response;}
+async function request(path,options){if(path==='/api/health')return readHealth();const res=await authorizedFetch(path,options);const data=await res.json();if(!res.ok)throw Error(typeof data.detail==='string'?data.detail:'请求未成功，请重试。');return data;}
 function clock(s){return `${Math.floor(s/60).toString().padStart(2,'0')}:${Math.floor(s%60).toString().padStart(2,'0')}`;}
 function App(){
  const [health,setHealth]=useState(null),[file,setFile]=useState(null),[history,setHistory]=useState([]),[job,setJob]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[provider,setProvider]=useState('nano'),[time,setTime]=useState(0),[localUrl,setLocalUrl]=useState('');
@@ -14,7 +18,7 @@ function App(){
  const [session,setSession]=useState('');
  useEffect(()=>{const listener=event=>setSession(event.detail);window.addEventListener('soundquill-session',listener);return()=>window.removeEventListener('soundquill-session',listener);},[]);
  const active=job&&!['completed','failed','cancelled'].includes(job.state);
- useEffect(()=>{request('/api/health').then(setHealth).catch(()=>setHealth({ready:false,error:'本地服务尚未启动。请运行启动脚本。'}));request('/api/jobs').then(setHistory).catch(()=>{});},[]);
+ useEffect(()=>{request('/api/health').then(setHealth).catch(e=>setHealth({ready:false,error:isTauri()?e.message:'本地服务尚未启动。请运行启动脚本。'}));request('/api/jobs').then(setHistory).catch(e=>{if(isTauri())setError(e.message);});},[]);
  useEffect(()=>{if(!file)return;const url=URL.createObjectURL(file);setLocalUrl(url);return()=>URL.revokeObjectURL(url);},[file]);
  useEffect(()=>{if(!job||!active)return;let mounted=true;const timer=setInterval(()=>request(`/api/jobs/${job.id}`).then(value=>{if(mounted){setJob(value);if(['completed','failed','cancelled'].includes(value.state))request('/api/jobs').then(setHistory);}}).catch(e=>setError(e.message)),700);return()=>{mounted=false;clearInterval(timer);};},[job?.id,active]);
  function choose(next){if(active||busy)return;if(!next)return;if(!/\.(mp4|mkv|mov|mp3|wav)$/i.test(next.name)){setError('请选择 MP4、MKV、MOV、MP3 或 WAV。');return;}setFile(next);setJob(null);setError('');setTime(0);}

@@ -8,6 +8,12 @@ $apiPython=$config.api_python
 if(!$apiPython -or !(Test-Path -LiteralPath $apiPython)){throw 'api_python 尚未配置'}
 $env:PYTHONPATH=(Join-Path $projectRoot '.runtime\site-packages')+';'+$projectRoot
 $env:PYTHONDONTWRITEBYTECODE='1'
+if($Desktop){
+ $env:CARGO_HOME=Join-Path $projectRoot '.runtime\cargo'
+ $env:SOUNDQUILL_PROJECT_ROOT=$projectRoot
+ npm.cmd run tauri dev
+ exit $LASTEXITCODE
+}
 New-Item -ItemType Directory -Path 'data' -Force | Out-Null
 $existing=$null
 try{$existing=Invoke-RestMethod 'http://127.0.0.1:8765/api/health'}catch{}
@@ -18,10 +24,5 @@ if(!$existing){
  for($i=0;$i -lt 60;$i++){try{$existing=Invoke-RestMethod 'http://127.0.0.1:8765/api/health';break}catch{Start-Sleep -Milliseconds 250}}
  if(!$existing){throw '本地服务未启动，见data/api.stderr.log'}
 }
-if($Desktop){
- $env:CARGO_HOME=Join-Path $projectRoot '.runtime\cargo'
- npm.cmd run tauri dev
-}else{
- if(!(Test-Path -LiteralPath 'dist\index.html')){throw '请先运行 npm run build'}
- if(!$NoOpen){Start-Process 'http://127.0.0.1:8765'}
-}
+if(!(Test-Path -LiteralPath 'dist\index.html')){throw '请先运行 npm run build'}
+if(!$NoOpen){Start-Process 'http://127.0.0.1:8765'}

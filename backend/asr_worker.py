@@ -11,6 +11,17 @@ from pathlib import Path
 def blocked(*args, **kwargs):
     raise RuntimeError('SoundQuill offline worker: network/install disabled')
 
+REVIEWED_ALIGNMENT = {
+    'model.py':'d7e4d29783118829577c5640aa6340fb1355976d77745dfb67a819d78f8330c2',
+    'tools/utils.py':'9fcad8d56d46d51918ab92240cff890ae09de1bf4b93811580378cb7ffb05320',
+    'ctc.py':'76b7ced0ac00596890210728968f933ef05c5aac5d2ca36c79dd953ca0ff943d',
+}
+
+def check_alignment_source(config):
+    for relative,expected in REVIEWED_ALIGNMENT.items():
+        if hashlib.sha256((Path(config['nano_code'])/relative).read_bytes()).hexdigest()!=expected:
+            raise RuntimeError('本地Nano对齐源码已变化，请复核时间单位与来源后再转写；不沿用旧声明。')
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', required=True)
@@ -19,6 +30,8 @@ def main():
     parser.add_argument('--provider', choices=['nano', 'sensevoice'], default='nano')
     args = parser.parse_args()
     config = json.loads(Path(args.config).read_text(encoding='utf-8-sig'))
+    if args.provider == 'nano':
+        check_alignment_source(config)
     output = Path(args.output)
     cache = output.parent / 'cache'
     for key in ('HF_HOME','HUGGINGFACE_HUB_CACHE','MODELSCOPE_CACHE','TORCH_HOME','NUMBA_CACHE_DIR','MPLCONFIGDIR','XDG_CACHE_HOME'):

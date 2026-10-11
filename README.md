@@ -8,6 +8,8 @@ Local-first audio and video transcription, subtitles, and summaries for Windows.
 
 ## 开发状态
 
+v0.1.2 开发包接入桌面所属后端生命周期：Tauri启动Python、验证就绪与实例归属、退出时回收进程树，端口冲突明确失败。入口和依赖见 [桌面开发包说明](deliverables/v0.1.2/桌面开发包说明.txt)。原生GUI仍待验收；尚非独立安装包。
+
 当前修复版本 v0.1.1：限制 Host、每次服务启动的临时访问凭证、可取消的媒体探测、真实切片时间边界校验。修复验证与桌面工具限制见 [本轮验收说明](deliverables/v0.1.1/验收说明.txt)。下列 v0.1.0 描述是已有功能基础，摘要与安装版验收仍未完成。
 
 v0.1.0 已实现可运行的本地转写切片：React/Tailwind 界面 → FastAPI → ffmpeg → 既有 FunASR GPU 环境 → TXT/JSON/SRT。SQLite 保存任务历史，原始媒体支持本地播放和字幕定位。Tauri 2 桌面壳可构建，但 API 仍需由启动脚本单独启动，尚无安装包。
@@ -33,7 +35,7 @@ v0.1.0 已实现可运行的本地转写切片：React/Tailwind 界面 → FastA
 .\scripts\stop.ps1
 ```
 
-本地网页入口为 `http://127.0.0.1:8765`。调试 EXE 位于 `src-tauri/target/debug/soundquill.exe`，先启动 API 再运行它；关桌面窗口不会自动关 API。
+本地网页入口为 `http://127.0.0.1:8765`。v0.1.2桌面开发入口为 `scripts/start-desktop.ps1` 或 `dev-packages/v0.1.2/SoundQuill.exe`，它会自行启动和回收所属API；无需预启动API。若网页服务已运行，先用stop.ps1停止本项目服务，桌面不会接入已占用的端口。调试构建仍位于 `src-tauri/target/debug/soundquill.exe`。
 
 移到其他机器时，先复制 `.local-runtime.example.json` 为 `.local-runtime.json`，填入 API Python、经过验证的 ASR Python、既有模型与 Nano 代码路径。ffmpeg/ffprobe 必须在 PATH。不要把路径配置、媒体、模型、日志提交到仓库。
 
