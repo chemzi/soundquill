@@ -1,0 +1,93 @@
+SoundQuill（听见）v0.1.1 修复与有限验收说明
+2026-10-11 任务版本；原 HearAI OpenSpec Draft 保留，未改技术栈。
+
+当前进度
+Phase 0 环境核验、短音频基准已完成；本地转写与字幕切片已可运行。
+本轮优先修复独立审计发现，并完成公开样本有限复验。
+30分钟自然中文内容、1小时摘要、原生桌面操作与独立安装包仍未验收。
+代码只作本地提交，未推送。最终提交号见本机 evidence/v0.1.1/after_audit/提交记录.txt。
+
+本轮已修复
+1. API 校验 Host，只接受 localhost/127.0.0.1；保留明确 Origin 白名单。
+   每次服务启动生成新的内存临时凭证，历史、媒体、转写与导出均受保护。
+   凭证不写入配置、数据库、导出文件、浏览器存储或应用访问日志。
+   HTML 媒体/字幕轨道仅在精确 GET 文件路由接受单个查询凭证，下载使用请求头和临时 Blob。
+   此机制不隔离同一用户恶意程序、XSS 或已被攻陷的白名单页面；未声称复现完整 DNS 重绑定攻击。
+2. ffprobe 也纳入受控子进程：预取消任务不会开始探测，取消/关闭等待子进程退出。
+   完成导出的发布仍与取消串行，失败/取消不能取得成功导出。
+3. 时间戳来源改为 Provider 的实际声明；SenseVoice 不再错误标记为 Nano。
+   Nano 来源是既有本机 CTC 强制对齐器，单位秒、帧步长0.06秒，不是新增 VAD。
+4. 按真实 PCM 切片长度及跨输出/切片顺序检验时间戳，越界/乱序停止导出，不排序或裁切修补。
+5. 损坏文件测试使用有效的隔离配置并确认真实 ffprobe 执行。
+   取消测试验证 child 已退出；重启测试启动两个真实服务进程，验证历史持久化和旧凭证失效。
+独立复审还发现跨源旧凭证401被CORS遮挡的重连回归；已修复并独立复验。
+
+实际验证
+针对性测试：12 passed，最终13.16秒；独立复审12 passed，12.15秒。
+前端构建通过；使用已有缓存离线增量重建调试 EXE 成功，不生成安装包。
+EXE 位置：src-tauri/target/debug/soundquill.exe。
+Tauri 包版本仍为0.1.0；本轮API/转写schema为0.1.1，这是修复验收版本。
+本轮没有再声称桌面进程内部交互已通过。
+
+73.008秒合成压力音频
+输入是既有公开官方短音频重复13次，明确仅测流程、资源与时间范围。
+本轮复测任务：5ef4da4846dd43828149cc7b141a837d。
+处理57.705秒；整套复测61.000秒；模型加载15.146秒，推理12.302秒。
+PyTorch峰值分配3495.081 MiB、预留3632 MiB。
+整卡采样峰值7915 MiB，含其他应用，采样会漏掉瞬时峰值，不能视作模型独占显存。
+4/4切片完成；13条SRT、187个token；第一条0.78秒，最后结束72.84秒。
+TXT/SRT/JSON往返一致；空文件、损坏媒体、无音轨、实际ASR进程取消全部通过。
+字幕区间并集65.64秒（89.91%）含字幕内部静音，不是语音召回率或中文准确率。
+固定20秒无重叠切片仍会切断句子；自然长中文边界质量未验收。
+本轮两次长压力运行（审计前与修复后）及短样本GPU流程累计约236.45秒，低于900秒上限。
+修复前记录在 evidence/v0.1.1/extended_result.json，修复后在 after_audit/extended_result.json，不能混为同一版本验证。
+
+实际网页验收
+从真实文件选择控件导入既有公开短视频，真实转写完成任务：
+327bc1446cdb495d8b3ddabe06d811e5，处理27.565秒。
+播放器可播放并按字幕定位，当前字幕高亮，实际截图可见中文字幕覆盖画面。
+在73秒结果界面通过真实下载控件下载TXT/SRT/JSON，三个下载文件与API导出的字节完全相同。
+73秒结果点击一分钟后的字幕，播放时间60.40876秒、readyState=4、正在播放。
+这是浏览器验收，不能替代 Windows Tauri WebView 验收。
+
+时间与摘要边界
+JSON的tokens/timestamps保留引擎CTC token；words是历史兼容字段，未做中文词级分词。
+目前SRT按真实token分组为句段；不能声称已实现字级/词级字幕产品模式。
+本机 Nano 缓存精确hub revision未核实，保留local-cache-revision-unverified；配置、适配器与对齐代码哈希已记录。
+现有权重检出86个CTC相关tensor，不代表已验证所有CTC head键完全匹配。
+现有torchaudio强制对齐函数实测可用；官方2.8文档有弃用说明，未来环境升级需重新验证。
+Ollama命令和默认服务未发现。现有ASR环境有transformers/torch等，Nano内部Qwen3-0.6B权重约1.50GB；
+API环境没有这些推理包，未验证摘要服务或摘要质量，不把内部组件当作已交付摘要模型。
+本轮未安装依赖、下载模型、改全局环境、读凭据或扫描私人视频。
+
+打开与停止
+在项目目录运行 .\scripts\start.ps1 ，进入 http://127.0.0.1:8765。
+测试桌面壳前先启动API，再打开上述调试EXE；关窗口仍不会自动停止API。
+完成测试运行 .\scripts\stop.ps1 ，会核验项目进程归属并取消活动任务。
+脚本不读取或修改账户、网络、OS权限；不会关闭其他应用。
+输入副本/16kHz单声道PCM保留在项目data，PCM约1.92MB/分钟，未实现自动清理。
+磁盘检查快照：C约19.82GiB，G380.83GiB，H19.96GiB；下一步继续避免大下载。
+
+证据（本机，Git忽略）
+evidence/v0.1.1/after_audit/extended_result.json
+evidence/v0.1.1/after_audit/stress_actual.txt、stress_actual.srt、stress_actual.json
+evidence/v0.1.1/after_audit/verification_summary.json、web_uploaded_video_job.json
+evidence/v0.1.1/after_audit/web_result.jpg、web_video_result.jpg
+evidence/v0.1.1/timing_provenance.json、summary_dependency_check.json
+旧Phase0及v0.1.0证据保留原位置，未覆盖。
+
+剩余阻塞与最小下一步
+原生桌面验收阻塞来自工具能力：当前Native computer APIs disabled，且无可调用node_repl/Sky。
+不是待批准操作；没有使用自建UI自动化绕过，也没有伪造桌面截图。
+本执行线程当前没有未返回的审批请求；无法替父线程确认另外两项审批状态。
+最小下一步：父线程审查新的完整本地提交；在具备原生桌面操作工具的会话内验收EXE上传、播放、下载和关闭/后台生命周期。
+随后选择有明确许可及人工参考文本的小型自然中文样本，先验证切片边界和准确率；不要下载15GB AISHELL整包。
+摘要只列后续计划：在独立实验中评估已存在Qwen组件的可用性与质量，再按原设计决定本地Ollama/Qwen配置。
+
+公开与官方资料
+公开测试音源：https://huggingface.co/FunAudioLLM/SenseVoiceSmall/blob/main/example/zh.mp3
+既有Nano实现上游：https://github.com/QwenAudio/Fun-ASR/blob/main/model.py
+强制对齐官方说明：https://docs.pytorch.org/audio/2.8/generated/torchaudio.functional.forced_align.html
+Qwen模型说明：https://huggingface.co/Qwen/Qwen3-0.6B
+AISHELL资料与下载规模：https://www.openslr.org/33/
+示例音频单独资产许可尚未核实，不随仓库重新分发。

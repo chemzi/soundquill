@@ -7,12 +7,15 @@ import httpx
 import srt
 
 ROOT=Path(__file__).resolve().parents[1]
-EVIDENCE=ROOT/'evidence'/'v0.1.0'
+EVIDENCE=ROOT/'evidence'/'v0.1.1'/'public_short'
 EVIDENCE.mkdir(parents=True,exist_ok=True)
 config=json.loads((ROOT/'.local-runtime.json').read_text(encoding='utf-8-sig'))
 sample=Path(config['nano_model'])/'example'/'zh.mp3'
 deadline=time.monotonic()+600
 client=httpx.Client(base_url='http://127.0.0.1:8765',timeout=30)
+bootstrap=client.post('/api/session',headers={'Origin':'http://127.0.0.1:8765','X-SoundQuill-Bootstrap':'1'})
+bootstrap.raise_for_status()
+client.headers['X-SoundQuill-Session']=bootstrap.json()['capability']
 results=[]
 
 def upload(path):
@@ -47,7 +50,7 @@ def main():
         exports[ext]=len(response.content)
     transcript=json.loads((EVIDENCE/'actual.json').read_text(encoding='utf-8'))
     cues=list(srt.parse((EVIDENCE/'actual.srt').read_text(encoding='utf-8')))
-    assert cues and transcript['words'] and transcript['timestamp_source']=='nano-native-ctc-forced-alignment'
+    assert cues and transcript['tokens'] and transcript['timestamp_source']=='nano-local-ctc-forced-alignment'
     assert all(0<=c.start.total_seconds()<c.end.total_seconds()<=transcript['duration']+.1 for c in cues)
     results.append({'test':'public_video_real_asr_exports','status':'passed','job':job,'export_bytes':exports,'cue_count':len(cues)})
     identifier=upload(silent)

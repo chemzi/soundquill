@@ -12,7 +12,7 @@ New-Item -ItemType Directory -Path 'data' -Force | Out-Null
 $existing=$null
 try{$existing=Invoke-RestMethod 'http://127.0.0.1:8765/api/health'}catch{}
 if(!$existing){
- $process=Start-Process -FilePath $apiPython -ArgumentList '-B','-m','uvicorn','backend.app:app','--host','127.0.0.1','--port','8765' -WorkingDirectory $projectRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $projectRoot 'data\api.stdout.log') -RedirectStandardError (Join-Path $projectRoot 'data\api.stderr.log')
+ $process=Start-Process -FilePath $apiPython -ArgumentList '-B','-m','uvicorn','backend.app:app','--host','127.0.0.1','--port','8765','--no-access-log' -WorkingDirectory $projectRoot -WindowStyle Hidden -PassThru -RedirectStandardOutput (Join-Path $projectRoot 'data\api.stdout.log') -RedirectStandardError (Join-Path $projectRoot 'data\api.stderr.log')
  Set-Content -LiteralPath 'data\api.pid' -Value $process.Id
  @{pid=$process.Id;startTimeTicks=$process.StartTime.ToUniversalTime().Ticks} | ConvertTo-Json | Set-Content -LiteralPath 'data\api-owner.json'
  for($i=0;$i -lt 60;$i++){try{$existing=Invoke-RestMethod 'http://127.0.0.1:8765/api/health';break}catch{Start-Sleep -Milliseconds 250}}

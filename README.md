@@ -8,6 +8,8 @@ Local-first audio and video transcription, subtitles, and summaries for Windows.
 
 ## 开发状态
 
+当前修复版本 v0.1.1：限制 Host、每次服务启动的临时访问凭证、可取消的媒体探测、真实切片时间边界校验。修复验证与桌面工具限制见 [本轮验收说明](deliverables/v0.1.1/验收说明.txt)。下列 v0.1.0 描述是已有功能基础，摘要与安装版验收仍未完成。
+
 v0.1.0 已实现可运行的本地转写切片：React/Tailwind 界面 → FastAPI → ffmpeg → 既有 FunASR GPU 环境 → TXT/JSON/SRT。SQLite 保存任务历史，原始媒体支持本地播放和字幕定位。Tauri 2 桌面壳可构建，但 API 仍需由启动脚本单独启动，尚无安装包。
 
 原 HearAI OpenSpec 保留于 [openspec](openspec/product.md)，仍为 Draft；项目改名没有更改架构或降低验收标准。公开短样本通过不能代表 30 分钟中文视频、1 小时课程或整体 MVP 已验收。
@@ -15,7 +17,7 @@ v0.1.0 已实现可运行的本地转写切片：React/Tailwind 界面 → FastA
 ## 当前可用
 
 - 导入 MP4/MKV/MOV/MP3/WAV；实际流检测与 16 kHz 单声道音轨提取。
-- Nano 转写保留模型真实 token 时间戳，生成 SRT/VTT；SenseVoice 无可靠时间戳时只允许文字导出。
+- Nano 转写保留既有本机 CTC 强制对齐器返回的 token 时间戳，生成 SRT/VTT；SenseVoice 无可靠时间戳时只允许文字导出。token 常是汉字，尚未实现词级分词字幕。
 - 实际阶段与完成分段计数；取消会停止工作进程。损坏文件、无音轨、空转写、对齐异常不会发布成功导出。
 - 原生媒体播放器共用一个时钟，点击字幕定位；所有静态资源本地打包，无 CDN。
 

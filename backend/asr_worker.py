@@ -67,7 +67,7 @@ def main():
             result = engine.generate(input=[str(chunk_path)], cache={}, language='中文' if args.provider == 'nano' else 'zh',
                                      itn=True, use_itn=True, batch_size=1, disable_pbar=True)
         torch.cuda.synchronize()
-        chunks.append({'offset': begin/rate, 'output': result})
+        chunks.append({'offset': begin/rate, 'duration':len(audio[begin:begin+rate*20])/rate, 'output': result})
         progress = {'completed_chunks': number+1, 'total_chunks': total}
         (output.parent / 'asr_progress.json').write_text(json.dumps(progress), encoding='utf-8')
     revision = config.get(f'{args.provider}_revision', 'local-cache-revision-unverified')
@@ -75,6 +75,11 @@ def main():
                 'funasr_version': __import__('funasr').__version__, 'torch_version': torch.__version__,
                 'config_sha256': hashlib.sha256((model_path/'config.yaml').read_bytes()).hexdigest(),
                 'worker_code_sha256': hashlib.sha256(Path(config['nano_code'],'model.py').read_bytes()).hexdigest() if args.provider=='nano' else None,
+                'alignment': {'source':'existing-local-nano-ctc-decoder', 'method':'torchaudio.functional.forced_align',
+                              'target':'final text CTC tokens', 'frame_stride_s':0.06, 'vad':False,
+                              'utils_sha256':hashlib.sha256(Path(config['nano_code'],'tools','utils.py').read_bytes()).hexdigest(),
+                              'ctc_sha256':hashlib.sha256(Path(config['nano_code'],'ctc.py').read_bytes()).hexdigest()} if args.provider=='nano' else None,
+                'timing': {'unit':'seconds','source':'nano-local-ctc-forced-alignment','granularity':'ctc_token'} if args.provider=='nano' else None,
                 'load_s': load_s, 'inference_s': time.perf_counter()-infer_started,
                 'torch_peak_allocated_mib': torch.cuda.max_memory_allocated()/1048576,
                 'torch_peak_reserved_mib': torch.cuda.max_memory_reserved()/1048576}

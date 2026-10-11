@@ -11,11 +11,13 @@ if(Test-Path -LiteralPath $pidFile){
   if($owner.pid -ne $apiProcessId -or $owner.startTimeTicks -ne $process.StartTime.ToUniversalTime().Ticks){throw '进程ID已被复用，未停止任何进程。'}
   # Cancel owned media/ASR workers before stopping their API parent.
   try{
-   $active=@(Invoke-RestMethod 'http://127.0.0.1:8765/api/jobs' | Where-Object {$_.state -in @('queued','running','cancelling')})
-   foreach($job in $active){Invoke-RestMethod -Method Post "http://127.0.0.1:8765/api/jobs/$($job.id)/cancel" | Out-Null}
+   $session=Invoke-RestMethod -Method Post 'http://127.0.0.1:8765/api/session' -Headers @{Origin='http://127.0.0.1:8765';'X-SoundQuill-Bootstrap'='1'}
+   $sessionHeaders=@{'X-SoundQuill-Session'=$session.capability}
+   $active=@(Invoke-RestMethod 'http://127.0.0.1:8765/api/jobs' -Headers $sessionHeaders | Where-Object {$_.state -in @('queued','running','cancelling')})
+   foreach($job in $active){Invoke-RestMethod -Method Post "http://127.0.0.1:8765/api/jobs/$($job.id)/cancel" -Headers $sessionHeaders | Out-Null}
    for($i=0;$i -lt 60 -and $active.Count -gt 0;$i++){
     Start-Sleep -Milliseconds 250
-    $active=@(Invoke-RestMethod 'http://127.0.0.1:8765/api/jobs' | Where-Object {$_.state -in @('queued','running','cancelling')})
+    $active=@(Invoke-RestMethod 'http://127.0.0.1:8765/api/jobs' -Headers $sessionHeaders | Where-Object {$_.state -in @('queued','running','cancelling')})
    }
    if($active.Count -gt 0){throw '仍有任务未停止，请等待取消完成后重试。'}
   }catch{throw "未能确认工作进程停止，保留服务：$_"}

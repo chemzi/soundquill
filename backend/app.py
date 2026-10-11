@@ -1,6 +1,8 @@
 import asyncio
 import json
 import os
+import re
+import secrets
 import sqlite3
 import subprocess
 import threading
@@ -10,15 +12,17 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, File, UploadFile, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from .config import ROOT, DATA, runtime_config, binary
+from .config import ROOT, DATA, runtime_config, runtime_config_path, binary
 from .transcript import normalize, render_srt, render_vtt
 
 ALLOWED = {'.mp4','.mkv','.mov','.mp3','.wav'}
 ORIGINS = {'http://127.0.0.1:1420','http://localhost:1420','http://127.0.0.1:8765','tauri://localhost','http://tauri.localhost'}
 @asynccontextmanager
 async def lifespan(app):
+    app.state.session_capability = secrets.token_urlsafe(32)
     # A stopped service cannot silently resume an earlier subprocess.
     with db() as con:
         rows = con.execute('SELECT id,metadata FROM jobs').fetchall()
@@ -29,14 +33,17 @@ async def lifespan(app):
                 con.execute('UPDATE jobs SET metadata=? WHERE id=?', (json.dumps(job,ensure_ascii=False),identifier))
     yield
     for job in list(jobs.values()):
-        if job['state'] not in ('completed','failed','cancelled'):
-            job['cancel_event'].set()
-            process = job.get('process')
-            if process and process.poll() is None:
-                process.terminate()
+        job['cancel_event'].set()
+        process = job.get('process')
+        if process:
+            terminate_owned(process)
+    for job in list(jobs.values()):
+        thread = job.get('thread')
+        if thread:
+            await asyncio.to_thread(thread.join, 15)
+    app.state.session_capability = None
 
-app = FastAPI(title='SoundQuill', version='0.1.0', lifespan=lifespan)
-app.add_middleware(CORSMiddleware, allow_origins=list(ORIGINS), allow_methods=['GET','POST'], allow_headers=['Content-Type'])
+app = FastAPI(title='SoundQuill', version='0.1.1', lifespan=lifespan)
 DATA.mkdir(exist_ok=True)
 jobs = {}
 gpu_lock = threading.Lock()
@@ -47,63 +54,109 @@ def db():
     return con
 
 def save(job):
-    public = {k:v for k,v in job.items() if k not in ('cancel_event','process','folder','lock')}
+    public = {k:v for k,v in job.items() if k not in ('cancel_event','process','folder','lock','thread')}
     with db() as con:
         con.execute('INSERT OR REPLACE INTO jobs VALUES (?,?)', (job['id'],json.dumps(public,ensure_ascii=False)))
     return public
 
 @app.middleware('http')
 async def local_only(request: Request, next_call):
+    from fastapi.responses import JSONResponse
+    if len(request.headers.getlist('host')) != 1:
+        return JSONResponse({'detail':'无效Host。'},status_code=400)
+    if len(request.headers.getlist('origin')) > 1:
+        return JSONResponse({'detail':'无效Origin。'},status_code=400)
     origin = request.headers.get('origin')
     if origin and origin not in ORIGINS:
-        from fastapi.responses import JSONResponse
         return JSONResponse({'detail':'仅允许本地SoundQuill界面调用。'}, status_code=403)
-    return await next_call(request)
+    path = request.url.path
+    if request.method != 'OPTIONS' and path.startswith('/api/') and path not in ('/api/health','/api/session'):
+        header = request.headers.getlist('x-soundquill-session')
+        query = request.query_params.getlist('cap')
+        file_route = request.method == 'GET' and re.fullmatch(r'/api/jobs/[0-9a-f]{32}/(?:media|export/(?:txt|srt|json|vtt))',path)
+        valid_form = len(header)<=1 and len(query)<=1 and not (header and query) and (not query or file_route)
+        provided = header[0] if header else (query[0] if query else '')
+        expected = getattr(app.state,'session_capability',None)
+        if not valid_form or not expected or not secrets.compare_digest(provided.encode('utf-8'),expected.encode('ascii')):
+            return JSONResponse({'detail':'本地会话已失效，请重新连接。'},status_code=401)
+    response = await next_call(request)
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    response.headers['Cross-Origin-Resource-Policy'] = 'same-origin'
+    if path.startswith('/api/'):
+        response.headers['Cache-Control'] = 'no-store'
+    return response
+
+# Host validation wraps every request; CORS wraps authentication failures so a
+# legitimate cross-origin WebView can observe 401 and renew its expired session.
+app.add_middleware(CORSMiddleware, allow_origins=list(ORIGINS), allow_methods=['GET','POST'],
+                   allow_headers=['Content-Type','X-SoundQuill-Session','X-SoundQuill-Bootstrap'])
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1','localhost'], www_redirect=False)
+
+@app.post('/api/session')
+def bootstrap(request: Request):
+    if request.headers.get('origin') not in ORIGINS or request.headers.getlist('x-soundquill-bootstrap') != ['1']:
+        raise HTTPException(403,'仅允许本地界面建立临时会话。')
+    return {'capability':app.state.session_capability}
+
+def terminate_owned(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=15)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=15)
 
 def run_process(job, command, stage, timeout=300):
-    if job['cancel_event'].is_set():
-        raise InterruptedError('已取消')
-    job['stage'] = stage
-    save(job)
     log_path = job['folder']/f'{stage}.log'
     with log_path.open('wb') as log:
         child_env = os.environ.copy()
         if stage == 'transcribing':
             child_env.pop('PYTHONPATH', None)  # Keep the previously verified ASR environment intact.
-        process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=child_env,
-                                   creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
-        job['process'] = process
+        with job['lock']:
+            if job['cancel_event'].is_set():
+                raise InterruptedError('已取消')
+            job['stage'] = stage
+            save(job)
+            process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=child_env,
+                                       creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+            job['process'] = process
         start = time.monotonic()
         try:
             while process.poll() is None:
                 if job['cancel_event'].is_set():
-                    process.terminate()
-                    process.wait(timeout=15)
+                    terminate_owned(process)
                     raise InterruptedError('已取消')
                 if time.monotonic()-start > timeout:
                     process.kill()
                     process.wait()
                     raise TimeoutError(f'{stage}超时，任务已停止。')
                 time.sleep(0.1)
+            if job['cancel_event'].is_set():
+                raise InterruptedError('已取消')
             if process.returncode != 0:
                 message = log_path.read_text(encoding='utf-8', errors='replace')[-2000:]
                 raise RuntimeError(f'{stage}失败：{message}')
         finally:
-            job['process'] = None
+            with job['lock']:
+                job['process'] = None
+    return log_path
 
 def process_job(job):
     started = time.perf_counter()
     try:
+        with job['lock']:
+            if job['cancel_event'].is_set():
+                raise InterruptedError('已取消')
+            job['state'] = 'running'
+            save(job)
         config = runtime_config()
-        job['state'] = 'running'
-        save(job)
         source = job['folder']/('input'+job['extension'])
-        probe = subprocess.run([binary('ffprobe'),'-v','error','-show_streams','-show_format','-of','json',str(source)],
-                               capture_output=True, text=True, timeout=30,
-                               creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
-        if probe.returncode:
+        try:
+            probe = run_process(job,[binary('ffprobe'),'-v','error','-show_streams','-show_format','-of','json',str(source)],'probing',30)
+        except RuntimeError:
             raise ValueError('文件损坏或格式无法解析。')
-        media = json.loads(probe.stdout)
+        media = json.loads(probe.read_text(encoding='utf-8'))
         if not any(s.get('codec_type')=='audio' for s in media.get('streams',[])):
             raise ValueError('该文件没有音轨，未调用ASR或生成导出。')
         audio = job['folder']/'audio.wav'
@@ -120,7 +173,7 @@ def process_job(job):
             if job['cancel_event'].is_set():
                 raise InterruptedError('已取消')
         try:
-            run_process(job,[config['asr_python'],'-B',str(ROOT/'backend/asr_worker.py'),'--config',str(ROOT/'.local-runtime.json'),
+            run_process(job,[config['asr_python'],'-B',str(ROOT/'backend/asr_worker.py'),'--config',str(runtime_config_path()),
                              '--audio',str(audio),'--output',str(job['folder']/'raw.json'),'--provider',job['provider']],'transcribing',300)
         finally:
             gpu_lock.release()
@@ -153,9 +206,9 @@ def process_job(job):
 def health():
     try:
         config = runtime_config()
-        return {'ready':True,'version':'0.1.0','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano']}
+        return {'ready':True,'version':'0.1.1','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano']}
     except Exception as error:
-        return {'ready':False,'version':'0.1.0','error':str(error)}
+        return {'ready':False,'version':'0.1.1','error':str(error)}
 
 @app.get('/api/jobs')
 def history():
@@ -192,7 +245,8 @@ async def create_job(file: UploadFile=File(...), provider: str='nano'):
                exports=[],error=None,warnings=[],folder=folder,cancel_event=threading.Event(),lock=threading.Lock(),process=None)
     jobs[identifier] = job
     save(job)
-    threading.Thread(target=process_job,args=(job,),daemon=True).start()
+    job['thread'] = threading.Thread(target=process_job,args=(job,),daemon=True)
+    job['thread'].start()
     return save(job)
 
 def lookup(identifier):

@@ -1,12 +1,16 @@
 import json
+import os
 import shutil
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / 'data'
+DATA = Path(os.environ.get('SOUNDQUILL_DATA_DIR', ROOT / 'data'))
+
+def runtime_config_path():
+    return Path(os.environ.get('SOUNDQUILL_CONFIG_PATH', ROOT / '.local-runtime.json'))
 
 def runtime_config():
-    path = ROOT / '.local-runtime.json'
+    path = runtime_config_path()
     if not path.exists():
         raise RuntimeError('请先配置本地 ASR Python 与模型路径。见用户测试说明。')
     config = json.loads(path.read_text(encoding='utf-8-sig'))
