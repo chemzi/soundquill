@@ -25,7 +25,7 @@ def main():
     for folder in sorted((build/'freeze-env/Lib/site-packages').glob('*.dist-info')):
         meta=Parser().parsestr((folder/'METADATA').read_text(encoding='utf-8'))
         collect(meta['Name'],meta['Version'],meta['License-Expression'] or meta['License'] or 'CHECK METADATA',folder)
-    cargo=json.loads(subprocess.check_output(['cargo','metadata','--locked','--offline','--format-version','1','--manifest-path',str(root/'src-tauri/Cargo.toml')],text=True,encoding='utf-8'))
+    cargo=json.loads(subprocess.check_output(['cargo','metadata','--locked','--offline','--filter-platform','x86_64-pc-windows-msvc','--format-version','1','--manifest-path',str(root/'src-tauri/Cargo.toml')],text=True,encoding='utf-8'))
     for package in cargo['packages']:
         if package.get('source'):
             collect(package['name'],package['version'],package.get('license') or 'CHECK LICENSE',Path(package['manifest_path']).parent)
