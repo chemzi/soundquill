@@ -1,0 +1,35 @@
+SoundQuill 本地摘要模型下载审批建议 — 未执行下载/安装
+
+明确推荐
+模型：Ollama官方库 qwen3:4b，Qwen3-4B，Q4_K_M（4位量化），4.02B参数。
+官方库标示模型包2.5GB、摘要digest 359d7dd4bcda，Apache-2.0；批准执行时需重新核验tag/digest，tag可更新。
+来源 https://ollama.com/library/qwen3:4b
+原模型与许可 https://huggingface.co/Qwen/Qwen3-4B/blob/main/LICENSE
+
+运行时来源与范围
+官方Windows入口 https://ollama.com/download/windows
+官方Windows说明 https://docs.ollama.com/windows
+OllamaSetup.exe是当前用户安装器，会增加用户PATH、后台程序和卸载条目；若选择它，审批需覆盖这些变化。
+为尊重本地隔离，优先建议官方发布页的ollama-windows-amd64.zip，解包到G盘独立运行目录，由本项目启动/停止ollama serve，仅监听127.0.0.1:11434；不注册服务、不启用开机启动、不改全局或持久用户环境。
+官方发布源 https://github.com/ollama/ollama/releases
+Ollama本体MIT，GPU库和其他第三方运行时许可独立；它和模型均作为外部依赖，不塞进SoundQuill安装包。
+批准前再核验官方发行版本、文件大小及校验值。公共发行元数据的本机读取因TLS失败，本轮未测得精确安装器/ZIP下载字节数，未绕过TLS或读取凭据。
+
+空间预算（估算，非本机下载测量）
+模型约2.5GB；Ollama Windows包暂按1–2.5GB下载余量预算，合计约3.5–5GB，实际以批准时官方资产大小为准。
+官方要求Ollama二进制安装至少4GB空间；模型与下载暂存另计。建议G盘独立运行目录预留12–15GB，包含运行时、模型、暂存与余量；只谈模型的5–6GB预算不包含Ollama程序，不能作为总预算。
+不要默认写满C盘。未来模型路径通过所属进程的临时OLLAMA_MODELS环境指定到G盘，不在本轮修改用户持久环境。
+
+8GB GPU运行方案
+预计8192上下文需要约4–5GiB空闲显存，这是规划估算，不是本机实测保证。若其他程序占用约4GB显存，8GB总容量仍可能不足；不擅自关闭其他应用。
+必须ASR与摘要串行：先等待ASR工作进程真正退出，再开始Ollama摘要，不能只调用empty_cache后同时加载两个模型。现有代码共用串行资源锁。
+摘要请求think=false、keep_alive=0，完成后请求卸载；真实模型取消/断流后的显存回收仍需批准下载后测量。官方参数 https://docs.ollama.com/api/chat
+当前provider仅允许本地回环URL、禁用代理、不接受cloud模型。下载审批不包含云端、账号登录或上传转写。
+
+已有模型复用评价
+ASR内部Qwen3-0.6B组件有chat_template，约1.50GB bfloat16权重，但未作为独立摘要运行时部署，也未做摘要质量验证；本轮不把它当可用总结模型，不复制/转换其权重。
+已通过的是受控mock的缺服务/模型、分块合并、原文引用校验、取消和流响应契约。真实Qwen推理、课程摘要质量、速度和峰值显存全部未跑。
+
+建议父审批范围
+仅批准上述官方Windows运行时和一个qwen3:4b量化模型，G盘独立目录，12–15GB磁盘预算；保持ASR与摘要串行、本地API、无持久服务或云端调用。
+批准后先做一次短公开转写摘要，记录真实耗时/显存/输出，再讨论长课程验收。

@@ -1,0 +1,33 @@
+SoundQuill v0.1.3-r1 打包恢复 — 2026-10-11
+应用版本仍0.1.3；r1表示本轮候选验收资料，不是新应用版本。
+
+实际产物
+G:\SoundQuill_Builds\v0.1.3_20261011\tauri-target\debug\bundle\nsis\SoundQuill_0.1.3_x64-setup.exe
+14,315,253字节（13.65MiB）
+SHA256 4be6b741432da7018ba6ed9c3baa88979f4cc8f9e10b41979f3cdaacc3fd1849
+实际构建提交 c43d81952edd4c08712349c8082fb19422b4a227（1e4ccc之后的必要许可/来源准备修复）。调试配置、未签名，仅内部候选。
+
+本轮只执行一次实际PyInstaller冻结和一次NSIS构建。首次许可预检缺Android缓存，尚未冻结，限定Windows后继续；没有下载Android依赖或重做模型测试。
+G盘暂存源码+相对资源路径解决此前盘符丢失。前端先构建，再进入冻结来源快照，未冻结旧界面。
+
+来源核验及检查
+NSIS产物已生成，但原自动finish因构建新增四个Tauri schema文件而拒绝；保留原失败记录，不覆盖为成功。
+独立核验：构建前已有源码、配置、后端载荷、许可文件全部未变化，仅新增acl-manifests.json、capabilities.json、desktop-schema.json、windows-schema.json四个生成文件。
+现有7-Zip非侵入解包到G盘专用中文目录，未运行安装器。94个后端载荷文件逐项SHA一致；内含前端dist与当次编译前端逐项一致；461个第三方记录文件一致。
+桌面EXE与编译目标只差__TAURI_BUNDLE_TYPE_VAR_UNK→__TAURI_BUNDLE_TYPE_VAR_NSS三个字节，这是Tauri的NSIS类型标记。解包EXE SHA256 beb0b256012d3a366a32fe5cf48feaf4280467f71bb8e6edcb7d37686afd6e2f。
+解包后的后端复制到临时中文/空格路径，启动随机端口，读取临时用户目录配置，版本0.1.3、SQLite写用户目录、正常shutdown退出通过；未进行ASR或LLM推理。
+
+仍未验收
+没有真实安装、卸载、注册表/快捷方式检查，也没有原生桌面上传、播放、摘要、关闭窗口检查。用户原生窗口反馈未收到，不能记pass。
+WebView2与外部ffmpeg、ASR Python/模型仍是前置条件；不携带大模型。每用户runtime.json/data路径见上一版说明。
+真实Ollama/模型未部署，摘要契约mock测试沿用先前结果，不新增真实速度/质量结论。
+候选调试信息可能含构建路径，不用于公开发行；许可遗留见分发许可审核.txt。
+
+后续工具修正
+来源工具只排除已核实的src-tauri/gen/schemas/生成元数据目录；其他资源变化继续拒绝。
+NSIS新工具实际被Tauri缓存到C盘默认tauri/NSIS目录，共7,168,591字节；原环境变量不生效。后续脚本用官方useLocalToolsDir=true，工具缓存转至G盘target/.tauri；已复制本轮公开缓存，未移动/删除C文件。没有重新构建修正后工具，候选仍绑定上述实际构建提交。
+C/G/H剩余约18.45/376.01/19.96GiB。未改全局环境、OS安全、默认应用或持久服务。
+
+最小下一步
+父任务核对候选来源记录与许可遗留，明确真实安装范围：当前用户安装、测试目录及卸载影响，再做安装/卸载验收。保持原生窗口人工反馈待定。
+本次不再重复构建、不下载模型。

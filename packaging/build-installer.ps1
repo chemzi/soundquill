@@ -22,16 +22,15 @@ foreach($file in @('Cargo.toml','Cargo.lock','build.rs','tauri.conf.json')){Copy
 Copy-Item -LiteralPath (Join-Path $root 'package.json') -Destination $shadow -Force
 Copy-Item -LiteralPath (Join-Path $root 'dist') -Destination $shadow -Recurse -Force
 $resources=@{'../../frozen/soundquill-backend/_internal/'='_internal/';'../../third-party-notices/'='third-party-notices/'}
-$settings=@{build=@{beforeBuildCommand='';beforeDevCommand='';frontendDist='../dist'};bundle=@{active=$true;targets=@('nsis');externalBin=@('../../sidecar/soundquill-backend');resources=$resources;windows=@{webviewInstallMode=@{type='skip'};nsis=@{installMode='currentUser';languages=@('SimpChinese','English')}}}}
+$settings=@{build=@{beforeBuildCommand='';beforeDevCommand='';frontendDist='../dist'};bundle=@{active=$true;useLocalToolsDir=$true;targets=@('nsis');externalBin=@('../../sidecar/soundquill-backend');resources=$resources;windows=@{webviewInstallMode=@{type='skip'};nsis=@{installMode='currentUser';languages=@('SimpChinese','English')}}}}
 $configFile=Join-Path $BuildRoot 'tauri-installer.json'
 $settings | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configFile -Encoding utf8NoBOM
 $env:CARGO_HOME=Join-Path $BuildRoot 'cargo-home'
 $env:CARGO_TARGET_DIR=Join-Path $BuildRoot 'tauri-target'
 $env:CARGO_NET_OFFLINE='true'
-$env:TAURI_BUNDLER_CACHE_DIR=Join-Path $BuildRoot 'bundler-cache'
 $exe=Join-Path $BuildRoot 'tauri-target\debug\soundquill.exe'
 $marker=Join-Path $BuildRoot 'desktop-build-provenance.json'
-$assets=@('--asset-root',$shadow,'--asset-root',(Join-Path $BuildRoot 'third-party-notices'),'--asset-root',(Split-Path -Parent $backend),'--asset-root',$stage,'--asset-file',$configFile)
+$assets=@('--asset-root',$shadow,'--asset-root',(Join-Path $BuildRoot 'third-party-notices'),'--asset-root',(Split-Path -Parent $backend),'--asset-root',$stage,'--asset-file',$configFile,'--asset-ignore','src-tauri/gen/schemas/')
 & $python -B scripts/build_provenance.py begin --marker $marker --exe $exe @assets
 Push-Location -LiteralPath $shadow
 try { & (Join-Path $root 'node_modules\.bin\tauri.cmd') build --debug --config $configFile --bundles nsis }

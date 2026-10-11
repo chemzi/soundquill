@@ -4,6 +4,8 @@
 
 ## v0.1.3 实现边界（原 Draft 技术栈保持）
 
+v0.1.3-r1：官方externalBin相对路径NSIS候选已生成并完成资源/后台烟测；未进行真实安装或原生窗口验收。构建绑定实际提交c43d819与全载荷哈希；生成schema元数据单独记录，不改变架构。
+
 ASR 外部 Python/模型与桌面 API Python 继续隔离。发布后端采用 PyInstaller onedir，Tauri externalBin 携带 sidecar，Rust 自有监督器保留 Child/Windows Job Object；不开放前端任意 shell。安装版数据与配置位于 LOCALAPPDATA/SoundQuill，安装目录只承载代码资源。截止后路径修正脚本未复验，完整安装包未验收。
 
 摘要通过官方本地 Ollama /api/tags 与 /api/chat，固定回环地址、不使用代理，分块→合并；结构化引用必须指向真实转写分段，时间由源分段推导，结论需人工复核。与 ASR 共用串行锁，摘要工作进程可取消/超时；请求 keep_alive=0，但真实 Ollama 取消后卸载显存行为未测。无服务/模型时返回可读失败，不触发下载或远程服务。

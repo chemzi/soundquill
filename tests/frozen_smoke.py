@@ -1,8 +1,9 @@
 """Controlled frozen-runtime check, no inference or user media."""
-import json, os, pathlib, subprocess, tempfile, urllib.request, shutil
+import argparse,json, os, pathlib, subprocess, tempfile, urllib.request, shutil
 
 root=pathlib.Path(__file__).resolve().parents[1]
-build=pathlib.Path('G:/SoundQuill_Builds/v0.1.3_20261011/frozen/soundquill-backend')
+parser=argparse.ArgumentParser();parser.add_argument('--payload',default='G:/SoundQuill_Builds/v0.1.3_20261011/frozen/soundquill-backend');parser.add_argument('--output',default='frozen_smoke.json');args=parser.parse_args()
+build=pathlib.Path(args.payload)
 report={'test':'frozen Chinese path and relocated payload','inference':False}
 with tempfile.TemporaryDirectory(prefix='SoundQuill-') as temp:
     home=pathlib.Path(temp)/'听见 用户数据'; home.mkdir()
@@ -25,5 +26,5 @@ with tempfile.TemporaryDirectory(prefix='SoundQuill-') as temp:
     finally:
         if process.poll() is None: process.kill();process.wait(timeout=5)
 folder=root/'evidence/v0.1.3';folder.mkdir(parents=True,exist_ok=True)
-(folder/'frozen_smoke.json').write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
+(folder/args.output).write_text(json.dumps(report,ensure_ascii=False,indent=2),encoding='utf-8')
 print(json.dumps(report,ensure_ascii=False))

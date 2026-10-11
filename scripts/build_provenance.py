@@ -19,11 +19,12 @@ def verify(marker,exe,root=ROOT):
         raise ValueError('EXE与构建记录不同，拒绝发布。')
     return True
 
-def tree_hashes(folder):
+def tree_hashes(folder,ignore=()):
     folder=Path(folder)
     if not folder.is_dir():raise ValueError('Missing build asset directory')
     return {str(p.relative_to(folder)).replace('\\','/'):hashlib.sha256(p.read_bytes()).hexdigest()
-            for p in sorted(folder.rglob('*')) if p.is_file()}
+            for p in sorted(folder.rglob('*')) if p.is_file()
+            and not any(str(p.relative_to(folder)).replace('\\','/').startswith(prefix) for prefix in ignore)}
 
 def main():
     parser=argparse.ArgumentParser()
@@ -32,9 +33,10 @@ def main():
     parser.add_argument('--payload-root')
     parser.add_argument('--asset-root',action='append',default=[])
     parser.add_argument('--asset-file',action='append',default=[])
+    parser.add_argument('--asset-ignore',action='append',default=[])
     args=parser.parse_args();marker=Path(args.marker)
     revision=subprocess.check_output(['git','rev-parse','HEAD'],cwd=ROOT,text=True).strip()
-    assets={'directories':[tree_hashes(p) for p in args.asset_root],
+    assets={'directories':[tree_hashes(p,args.asset_ignore) for p in args.asset_root],
             'files':[hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in args.asset_file]}
     if args.action=='begin':
         data={'phase':'building','build_git_revision':revision,'inputs':inputs(),'asset_inputs':assets,'began_utc':datetime.now(timezone.utc).isoformat()}
