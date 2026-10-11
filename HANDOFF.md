@@ -128,3 +128,6 @@ ExitRequested/Exit回调发送shutdown，Python执行现有lifespan取消/等待
 新增聊天/模板/真实进度约定已追加OpenSpec与docs/analysis-contracts.md；未实施新API/UI，不伪称模型完成。下一步：用户处理网络解析 → 完成同一官方模型下载及digest确认 → 已有真实公开转写的摘要推理/来源导出/显存测试；含并发修复的新安装工件需要明确版本及重新来源/安装核验。视觉设计读取历史真实浏览器截图evidence/v0.1.0/ui_result.jpg、src/main.jsx、src/style.css和旧icons，旧logo已否决，原生截图暂无；窗口1180×790、最小780×650，本地资源/CSP/受管后端边界保留。
 
 本轮详情见 deliverables/v0.1.3-r2/*.txt；本机完整证据在忽略的evidence/v0.1.3/license-review。未推送远端，不上传媒体/转写/模型/本机日志，不改全局环境。
+
+## v0.1.4功能增量与用户架构变更
+仅ASR离线；分析统一OpenAI-compatible API、用户配置baseURL/model和内存key、每轮确认目的地及文字范围、不传音视频。聊天/四角色/模板CRUD、持久流和取消已实现；真实API/GUI未跑，长文全文分块仍缺。稳定接口docs/analysis-api-v0.1.4.md；视觉01纸间已查看，六个前端文件收拢待独立视觉接续。旧c43安装器不含0fa8并发修复和v0.1.4，本轮不重新标记或构建安装器。仅CPU/mock回归；测试证据evidence/v0.1.4。新文件存储G，索引/对话仍现有DATA，不迁移旧历史。

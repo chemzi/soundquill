@@ -69,3 +69,5 @@ $env:PYTHONPATH=(Join-Path (Get-Location) '.runtime/site-packages')+';'+(Get-Loc
 新授权的项目聊天、模板、真实进度及视觉改版目前处于契约/设计阶段，见 [追加 OpenSpec](openspec/authorized-extension-20261011.md)、[接口契约](docs/analysis-contracts.md) 和 [本轮交付说明](deliverables/v0.1.3-r2/本轮进度与阻塞.txt)。原 Draft 保留，先完成既有摘要真实验收再逐步实现新功能。
 
 Whisper、可靠长音频边界处理、自动清理及原30分钟/1小时验收仍未完成。单文件当前上限 2 GiB，单次提取/ASR 300 秒超时；长期性能目标尚未测试。音视频副本与 PCM 均保存在 `data`，磁盘有限时先使用短公开样本。
+
+当前v0.1.4源增量已实现项目对话/模板/持久流/取消与存储选择。用户已明确改为仅ASR离线、分析采用OpenAI-compatible API；本地LLM方案暂停，APIkey仅会话内存、每轮文字发送明确确认。实际接口见docs/analysis-api-v0.1.4.md，用户说明见deliverables/v0.1.4/功能增量说明.txt；真实API/GUI/新安装包未验收。

@@ -2,6 +2,9 @@ import React,{useState,useEffect,useRef} from 'react';
 import {createRoot} from 'react-dom/client';
 import {invoke,isTauri} from '@tauri-apps/api/core';
 import './style.css';
+import AnalysisPanel from './AnalysisPanel';
+import StorageSettings from './StorageSettings';
+import ApiSettings from './ApiSettings';
 const API='http://127.0.0.1:8765';
 const stages={queued:'已加入队列',probing:'正在检查媒体',extracting:'正在提取音轨',waiting_gpu:'等待转写',transcribing:'正在听见与对齐',completed:'已完成',cancelled:'已取消',cancelling:'正在停止',failed:'处理失败'};
 let sessionPromise;
@@ -41,7 +44,10 @@ function App(){
   <div className="task-heading"><div><h2>{job.name}</h2><p>{stages[job.stage]||job.stage}{job.progress?` · 已处理 ${job.progress.completed_chunks}/${job.progress.total_chunks} 段`:''}{job.elapsed_s?` · ${job.elapsed_s.toFixed(1)} 秒`:''}</p></div>{active&&<button className="select" onClick={cancel}>取消处理</button>}{job.state==='completed'&&<div className="exports">{['txt','srt','json'].map(ext=><a className={!job.exports.includes(ext)?'disabled':''} key={ext} href={job.exports.includes(ext)?'#':undefined} onClick={event=>{event.preventDefault();if(job.exports.includes(ext))download(ext);}}>{ext.toUpperCase()} ↓</a>)}</div>}</div>
   {job.state==='failed'&&<div className="alert" role="alert">{job.error}</div>}{job.warnings?.map(w=><div className="notice" key={w}>{w}</div>)}
   <div className="workspace"><div className="player"><div className="player-label">原始内容 <span>本地播放</span></div><video ref={media} src={source} crossOrigin="anonymous" controls preload="metadata" onTimeUpdate={e=>setTime(e.currentTarget.currentTime)} key={job.id}><track kind="subtitles" src={job.exports?.includes('vtt')?fileUrl(`/api/jobs/${job.id}/export/vtt`):undefined} srcLang="zh" label="中文" default/></video><p>点击右侧字幕时间，即可回到那一句。</p></div><div className="transcript"><div className="player-label">听见的文字 <span>{segments.length?`${segments.length} 条字幕`:'转写结果'}</span></div>{segments.length?segments.map((s,i)=><button key={i} className={time>=s.start&&time<s.end?'cue current':'cue'} onClick={()=>seek(s.start)}><time>{clock(s.start)}</time><p>{s.text}</p></button>):job.transcript?.text?<p className="plain-text">{job.transcript.text}</p>:<div className="empty-result">{active?<><div className="pulse">〰</div>正在处理真实内容。<small>完成后，文字会出现在这里。</small></>:<>尚无可导出的文字。<small>请查看任务状态后重新导入。</small></>}</div>}</div></div>
-  <div className="summary-note">{job.state==='completed'&&segments.length>0?<><button className="select" disabled={['queued','running','cancelling'].includes(job.summary_status)} onClick={startSummary}>生成本地摘要</button>{['queued','running','cancelling'].includes(job.summary_status)&&<button className="select" onClick={cancelSummary}>取消摘要</button>}<p>{job.summary_status==='completed'?'AI整理结果，请核对来源。':job.summary_status==='running'?'正在整理转写内容…':job.summary_status==='queued'?'等待本地引擎…':job.summary_error||'需要已配置的本机Ollama与模型。'}</p>{job.summary_status==='completed'&&job.summary?.points?.map((point,i)=><div key={i}><p>{point.claim}</p>{point.citations.map((citation,j)=><button className="cue" key={j} onClick={()=>seek(citation.start)}><time>{clock(citation.start)}</time><p>{citation.quote}</p></button>)}</div>)}</>:<>摘要需要成功且带可靠时间段的转写。</>}</div></>}
+  <div className="summary-note">{job.state==='completed'&&segments.length>0?<><button className="select" disabled={true} onClick={startSummary}>旧摘要接口已暂停</button>{['queued','running','cancelling'].includes(job.summary_status)&&<button className="select" onClick={cancelSummary}>取消摘要</button>}<p>{job.summary_status==='completed'?'AI整理结果，请核对来源。':job.summary_status==='running'?'正在整理转写内容…':job.summary_status==='queued'?'等待本地引擎…':job.summary_error||'请在下方选择摘要角色并配置分析API。'}</p>{job.summary_status==='completed'&&job.summary?.points?.map((point,i)=><div key={i}><p>{point.claim}</p>{point.citations.map((citation,j)=><button className="cue" key={j} onClick={()=>seek(citation.start)}><time>{clock(citation.start)}</time><p>{citation.quote}</p></button>)}</div>)}</>:<>摘要需要成功且带可靠时间段的转写。</>}</div></>}
+  <ApiSettings request={request}/>
+  {job?.state==='completed'&&segments.length>0&&<AnalysisPanel key={job.id} projectId={job.id} request={request} authorizedFetch={authorizedFetch} seek={seek}/>}
+  <StorageSettings request={request}/>
   </main></div>;
 }
 createRoot(document.getElementById('root')).render(<App/>);

@@ -1,0 +1,17 @@
+SoundQuill 听见 v0.1.4 源码功能增量；2026-10-11
+
+按用户最新决定：仅ASR离线；总结/聊天/角色分析使用兼容OpenAI格式API。服务商与模型由用户填写，不自行选择收费模型。本轮无GPU推理、无真实外部API调用、无下载重试或网络修改。
+
+已实现：项目隔离会话及轮次SQLite存储；四内置角色与自定义模板CRUD/版本冲突/快照；同会话重复提交幂等及活动任务互斥；持久NDJSON增量/阶段/终止事件、取消不发布、断流按序号恢复、重启interrupted；当前来源引用校验及真实时间跳转；缺分析配置错误。
+API设置输入baseURL/model/APIkey，key仅服务内存，不在响应/SQLite/日志/仓库；不读取别的应用凭据，不提供持久保存。每轮发送前预览目的地、模型及实际文字范围，再明确同意；不发送音视频。Ollama不是默认provider或SoundQuill安装依赖；旧下载作业已结束，临时Ollama服务此前曾启动，下载残留不删除。
+新项目文件存储选择已接线；默认G:/SoundQuill_Data/v0.1.4（G可用、未明确指定数据环境变量）。旧历史不搬/删，按job原位置读。索引、模板、对话SQLite仍在既有DATA，尚未全量迁移应用数据根。
+
+测试日志在Git忽略的evidence/v0.1.4：pytest.log、frontend-stream.log、frontend-build.log。均为受控CPU/mock测试；真实API/GUI未验收。完整长文分块合并仍未完成，当前受限来源前缀明确显示覆盖范围，不伪称全文理解。
+前端功能文件已收拢：main.jsx、style.css、AnalysisPanel.jsx、StorageSettings.jsx、ApiSettings.jsx、analysis-stream.js。已实际看01纸间参考图，未替换logo；稳定接口详见docs/analysis-api-v0.1.4.md。
+
+没有新安装包。已安装旧候选c43d819不含0fa8cda并发修复及本轮功能，不得当成v0.1.4；需新预算内重建/核对来源/安装验收。旧自动构建gate失败记录仍保留。
+下一步：独立纸间视觉落地与浏览器功能QA；服务商/model由用户选择并安全输入key，再批准具体项目文字范围后做真实API验收；长文分块与全量数据根切换；新版本安装来源/原生窗口验收。此前公开分发许可阻塞仍见v0.1.3-r2说明。
+
+原下载请求qwen3:4b；本地无成功manifest，不能报告完整manifest digest。残留文件名声明blob SHA3e4cb14174460404e7a233e531675303b2fbf7749c02f91864fe311ab6344e4f，但partial未核验完整性。旧失败域dd20bb891979d25aebc8bec07b2b3bbc.r2.cloudflarestorage.com，具体fake-IP规则未确认。该本地LLM下载方案已撤销，不继续诊断或镜像寻找。
+
+最终验证：35项Python测试通过24.63秒，2项前端流测试通过33.13毫秒，Vite构建通过2.61秒。均CPU/mock；未做真实外部API/原生GUI。此前临时Ollama服务仍属本任务且存在，未再下载；已撤销本地分析方向，未卸载或删除残留。

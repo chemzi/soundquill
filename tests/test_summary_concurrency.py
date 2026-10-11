@@ -8,6 +8,7 @@ ORIGIN='http://127.0.0.1:8765'
 @pytest.fixture
 def summary_client(tmp_path,monkeypatch):
     module=importlib.import_module('backend.app')
+    monkeypatch.setattr(module,'LOCAL_SUMMARY_ENABLED',True)  # inactive legacy regression only
     monkeypatch.setattr(module,'DATA',tmp_path);monkeypatch.setattr(module,'jobs',{})
     class SlowReadRegistry(dict):
         def get(self,key,default=None):

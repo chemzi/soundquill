@@ -24,6 +24,7 @@ ORIGINS = {'http://127.0.0.1:1420','http://localhost:1420','http://127.0.0.1:876
 @asynccontextmanager
 async def lifespan(app):
     app.state.session_capability = secrets.token_urlsafe(32)
+    analysis_service.recover()
     # A stopped service cannot silently resume an earlier subprocess.
     with db() as con:
         rows = con.execute('SELECT id,metadata FROM jobs').fetchall()
@@ -36,6 +37,7 @@ async def lifespan(app):
                 job.update(summary_status='failed',summary=None,summary_error='上次摘要因服务中断而停止，请重新生成。')
                 con.execute('UPDATE jobs SET metadata=? WHERE id=?',(json.dumps(job,ensure_ascii=False),identifier))
     yield
+    await asyncio.to_thread(analysis_service.shutdown)
     for job in list(jobs.values())+list(summary_runs.values()):
         job['cancel_event'].set()
         process = job.get('process')
@@ -47,11 +49,12 @@ async def lifespan(app):
             await asyncio.to_thread(thread.join, 15)
     app.state.session_capability = None
 
-app = FastAPI(title='SoundQuill', version='0.1.3', lifespan=lifespan)
+app = FastAPI(title='SoundQuill', version='0.1.4', lifespan=lifespan)
 DATA.mkdir(parents=True,exist_ok=True)
 jobs = {}
 summary_runs = {}
 summary_registry_lock = threading.Lock()
+LOCAL_SUMMARY_ENABLED=False
 gpu_lock = threading.Lock()
 
 def db():
@@ -94,7 +97,7 @@ async def local_only(request: Request, next_call):
 
 # Host validation wraps every request; CORS wraps authentication failures so a
 # legitimate cross-origin WebView can observe 401 and renew its expired session.
-app.add_middleware(CORSMiddleware, allow_origins=list(ORIGINS), allow_methods=['GET','POST'],
+app.add_middleware(CORSMiddleware, allow_origins=list(ORIGINS), allow_methods=['GET','POST','PATCH','DELETE'],
                    allow_headers=['Content-Type','X-SoundQuill-Session','X-SoundQuill-Bootstrap'])
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=['127.0.0.1','localhost'], www_redirect=False)
 
@@ -212,10 +215,10 @@ def process_job(job):
 def health():
     try:
         config = runtime_config()
-        return {'ready':True,'version':'0.1.3','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
+        return {'ready':True,'version':'0.1.4','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
     except Exception as error:
-        return {'ready':False,'version':'0.1.3','error':str(error),'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
+        return {'ready':False,'version':'0.1.4','error':str(error),'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
 
 @app.get('/api/jobs')
 def history():
@@ -231,7 +234,7 @@ async def create_job(file: UploadFile=File(...), provider: str='nano'):
     if provider not in ('nano','sensevoice'):
         raise HTTPException(400,'未知ASR引擎。')
     identifier = uuid.uuid4().hex
-    folder = DATA/identifier
+    folder = new_storage_root()/identifier
     folder.mkdir()
     source = folder/('input'+extension)
     size = 0
@@ -249,7 +252,7 @@ async def create_job(file: UploadFile=File(...), provider: str='nano'):
         folder.rmdir()
         raise HTTPException(400,'空文件，未创建转写任务。')
     job = dict(id=identifier,name=Path(file.filename).name,extension=extension,provider=provider,state='queued',stage='queued',
-               exports=[],error=None,warnings=[],folder=folder,cancel_event=threading.Event(),lock=threading.Lock(),process=None)
+               exports=[],error=None,warnings=[],folder=folder,storage_root=str(folder.parent),cancel_event=threading.Event(),lock=threading.Lock(),process=None)
     jobs[identifier] = job
     save(job)
     job['thread'] = threading.Thread(target=process_job,args=(job,),daemon=True)
@@ -295,12 +298,12 @@ def export(identifier: str, extension: str):
         raise HTTPException(409,'任务未成功完成，或此格式没有可靠数据。')
     if extension not in ('txt','json','srt','vtt'):
         raise HTTPException(400,'未知导出格式。')
-    return FileResponse(DATA/identifier/f'transcript.{extension}',filename=f'SoundQuill-{identifier[:8]}.{extension}')
+    return FileResponse(project_folder(job)/f'transcript.{extension}',filename=f'SoundQuill-{identifier[:8]}.{extension}')
 
 @app.get('/api/jobs/{identifier}/media')
 def job_media(identifier: str):
     job = lookup(identifier)
-    return FileResponse(DATA/identifier/('input'+job['extension']))
+    return FileResponse(project_folder(job)/('input'+job['extension']))
 
 def save_summary(run):
     fields={'summary_status':run['state'],'summary_error':run.get('error'),'summary_progress':run.get('progress'),
@@ -344,6 +347,7 @@ def process_summary(run):
 
 @app.post('/api/jobs/{identifier}/summary')
 def start_summary(identifier:str):
+    if not LOCAL_SUMMARY_ENABLED:raise HTTPException(409,'本地LLM摘要已暂停，请在项目分析中选择摘要角色、配置云API并确认文字发送范围。')
     job=lookup(identifier)
     if job['state']!='completed' or not job.get('transcript',{}).get('segments'):
         raise HTTPException(409,'摘要需要成功且带可靠时间段的转写。')
@@ -352,7 +356,7 @@ def start_summary(identifier:str):
     with summary_registry_lock:
         old=summary_runs.get(identifier)
         if old and old['thread'].is_alive():raise HTTPException(409,'摘要任务已在运行。')
-        run=dict(id=identifier,folder=DATA/identifier,state='queued',stage='waiting_gpu',error=None,
+        run=dict(id=identifier,folder=project_folder(job),state='queued',stage='waiting_gpu',error=None,
                  cancel_event=threading.Event(),lock=threading.Lock(),process=None)
         run['thread']=threading.Thread(target=process_summary,args=(run,),daemon=True)
         summary_runs[identifier]=run;save_summary(run)
@@ -374,7 +378,46 @@ def summary_export(identifier:str,extension:str):
     job=lookup(identifier)
     if job.get('summary_status')!='completed':raise HTTPException(409,'摘要未成功完成。')
     if extension not in ('md','json'):raise HTTPException(400,'未知摘要导出格式。')
-    return FileResponse(DATA/identifier/f'summary.{extension}',filename=f'SoundQuill-summary-{identifier[:8]}.{extension}')
+    return FileResponse(project_folder(job)/f'summary.{extension}',filename=f'SoundQuill-summary-{identifier[:8]}.{extension}')
+
+# The index and existing history remain in DATA; only newly imported projects
+# use the selected storage root. No existing files are moved or deleted.
+DEFAULT_DATA=DATA
+storage_lock=threading.Lock()
+def project_folder(job):
+    return Path(job.get('storage_root',str(DATA)))/job['id']
+
+def new_storage_root():
+    with storage_lock:
+        settings=DATA/'storage_settings.json'
+        if settings.exists():directory=Path(json.loads(settings.read_text(encoding='utf-8'))['directory'])
+        else:directory=Path('G:/SoundQuill_Data/v0.1.4') if os.name=='nt' and DATA==DEFAULT_DATA and not os.environ.get('SOUNDQUILL_DATA_DIR') and Path('G:/').is_dir() else DATA
+        directory.mkdir(parents=True,exist_ok=True)
+        return directory
+
+@app.get('/api/settings/storage')
+def storage_settings():
+    return {'directory':str(new_storage_root()),'existing_history_unchanged':True,'index_directory':str(DATA)}
+
+@app.post('/api/settings/storage')
+def set_storage_settings(payload:dict):
+    value=payload.get('directory')
+    if not isinstance(value,str) or not value.strip() or len(value)>1000:raise HTTPException(400,'请选择有效的本地绝对目录。')
+    directory=Path(value)
+    if not directory.is_absolute() or value.startswith(('\\\\','//')):raise HTTPException(400,'仅支持本机绝对目录，不使用网络共享。')
+    try:
+        directory=directory.resolve();directory.mkdir(parents=True,exist_ok=True)
+        probe=directory/('.soundquill-write-'+uuid.uuid4().hex)
+        with probe.open('x') as file:file.write('')
+        probe.unlink()
+        with storage_lock:
+            target=DATA/'storage_settings.json';temp=target.with_suffix('.tmp')
+            temp.write_text(json.dumps({'directory':str(directory)},ensure_ascii=False),encoding='utf-8');temp.replace(target)
+    except OSError:raise HTTPException(400,'目录不可写，原存储设置保持不变。')
+    return storage_settings()
+
+from .analysis import install_analysis
+analysis_service=install_analysis(app,lambda:DATA,lookup,project_folder,gpu_lock)
 
 if (ROOT/'dist').is_dir():
     app.mount('/',StaticFiles(directory=ROOT/'dist',html=True),name='frontend')

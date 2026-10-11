@@ -28,7 +28,10 @@ class OllamaProvider:
             raise SummaryUnavailable('所选模型指向远端，已拒绝发送转写。')
         if not any(item.get('name')==self.model or item.get('model')==self.model for item in models):
             raise SummaryUnavailable(f'本机Ollama缺少模型 {self.model}；请在批准下载后自行配置，未生成摘要。')
+        self.model_digest=next(item.get('digest') for item in models if item.get('name')==self.model or item.get('model')==self.model)
     def generate(self,messages,cancel):
+        return self.generate_stream(messages,cancel,lambda value:None)
+    def generate_stream(self,messages,cancel,on_delta):
         if cancel.is_set():raise InterruptedError('摘要已取消')
         content,deadline='',time.monotonic()+120
         payload={'model':self.model,'messages':messages,'stream':True,'format':'json','think':False,
@@ -43,8 +46,10 @@ class OllamaProvider:
                     if not line:continue
                     event=json.loads(line)
                     if event.get('error'):raise SummaryUnavailable('本机模型处理失败，未生成摘要。')
-                    content+=event.get('message',{}).get('content','')
+                    delta=event.get('message',{}).get('content','')
+                    content+=delta
                     if len(content)>64000:raise ValueError('摘要输出超出限制。')
+                    if delta:on_delta(delta)
                     if event.get('done'):finished=True;break
                 if not finished:raise ValueError('摘要流未完整结束，未发布结果。')
         except httpx.HTTPError:

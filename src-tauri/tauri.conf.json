@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "SoundQuill",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "identifier": "com.soundquill.desktop",
   "build": {"beforeDevCommand":"npm run dev","beforeBuildCommand":"npm run build","devUrl":"http://127.0.0.1:1420","frontendDist":"../dist"},
   "app": {"windows":[{"title":"SoundQuill · 听见","width":1180,"height":790,"minWidth":780,"minHeight":650,"dragDropEnabled":false}],"security":{"csp":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:8765 http://127.0.0.1:1420 ws://127.0.0.1:1420; media-src 'self' blob: http://127.0.0.1:8765; img-src 'self' data: blob:"}},
