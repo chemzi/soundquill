@@ -71,3 +71,5 @@ $env:PYTHONPATH=(Join-Path (Get-Location) '.runtime/site-packages')+';'+(Get-Loc
 Whisper、可靠长音频边界处理、自动清理及原30分钟/1小时验收仍未完成。单文件当前上限 2 GiB，单次提取/ASR 300 秒超时；长期性能目标尚未测试。音视频副本与 PCM 均保存在 `data`，磁盘有限时先使用短公开样本。
 
 当前v0.1.4源增量已实现项目对话/模板/持久流/取消与存储选择。用户已明确改为仅ASR离线、分析采用OpenAI-compatible API；本地LLM方案暂停，APIkey仅会话内存、每轮文字发送明确确认。实际接口见docs/analysis-api-v0.1.4.md，用户说明见deliverables/v0.1.4/功能增量说明.txt；真实API/GUI/新安装包未验收。
+
+后端v0.1.4-r1已实现有界全文分块、层级合并和引用复核，预览/发送新增analysis_plan_digest；前端交接见docs/long-analysis-api-v0.1.4-r1.md，用户说明deliverables/v0.1.4-r1/长文分析增量说明.txt。真实API/GUI/新安装包未验收，临时Ollama已停止。

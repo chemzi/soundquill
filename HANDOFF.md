@@ -131,3 +131,6 @@ ExitRequested/Exit回调发送shutdown，Python执行现有lifespan取消/等待
 
 ## v0.1.4功能增量与用户架构变更
 仅ASR离线；分析统一OpenAI-compatible API、用户配置baseURL/model和内存key、每轮确认目的地及文字范围、不传音视频。聊天/四角色/模板CRUD、持久流和取消已实现；真实API/GUI未跑，长文全文分块仍缺。稳定接口docs/analysis-api-v0.1.4.md；视觉01纸间已查看，六个前端文件收拢待独立视觉接续。旧c43安装器不含0fa8并发修复和v0.1.4，本轮不重新标记或构建安装器。仅CPU/mock回归；测试证据evidence/v0.1.4。新文件存储G，索引/对话仍现有DATA，不迁移旧历史。
+
+## v0.1.4-r1长文后端
+全文分块→层级合并→原引用复核已实现，单段切文字保留原时间范围；实际UTF8消息预算，25万字符/128块明确限额，超限拒绝不截断。POST turns新增必需analysis_plan_digest；前端未改，01纸间分支适配docs/long-analysis-api-v0.1.4-r1.md。429等不自动重试收费请求，取消/恢复/模板历史预算计划覆盖mock。Ollama归属验证停止证据evidence/v0.1.4/ollama_stop.json，未卸载/删残留。未真实外发API；key只安全UI内存输入，不在聊天发送。旧安装器不能称最新；待UI合并/独立审查后再单次构建，公开许可阻塞保留。

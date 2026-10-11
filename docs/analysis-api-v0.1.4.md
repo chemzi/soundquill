@@ -1,5 +1,7 @@
 # v0.1.4 实际API与前端交接
 
+后续长文后端已替换来源前缀；以[长文契约](long-analysis-api-v0.1.4-r1.md)为准，发送需新增analysis_plan_digest。下面保留f126bb阶段接口历史说明。
+
 所有接口沿用Host/Origin/会话capability认证；PATCH/DELETE已加入CORS。默认仅ASR离线；分析API配置为空时明确拒绝，Ollama不作运行依赖。
 
 GET/POST /api/settings/analysis：POST {base_url,model,api_key}。仅HTTPS，无userinfo/query/fragment；密钥本次服务内存，不返回/持久化。GET返回provider、configured、base_url/model、destination_fingerprint、auth_source=session-memory、persistent=false。配置保存不探测或调用外部服务。
