@@ -135,3 +135,12 @@ ExitRequested/Exit回调发送shutdown，Python执行现有lifespan取消/等待
 
 独立 01 纸间前端首版交接：前端/品牌/必要UI测试已完成，来源f126bb，读取9752dd固定长文契约并回传analysis_plan_digest，未合并或修改后端。真实Chrome页面用合成媒体/loopback模拟接口验收，至少3个异常状态截图保留本机，生产构建与7项JS测试通过；恢复后模板编辑锁定与取消事件重放补充回归通过。原生WebView、真实服务/模型、APIkey、EXE/安装器仍未验收；主实施需要整合到9752dd或其后续匹配后端再实测。具体行为、资产许可、证据与边界见docs/quiet-folio-ui.md。review动态显示服务name，固定契约为“复习”；主实施更新真正“审核”正文/版本后随返回自动显示，不只改标签。
 仅ASR离线；分析统一OpenAI-compatible API、用户配置baseURL/model和内存key、每轮确认目的地及文字范围、不传音视频。聊天/四角色/模板CRUD、持久流和取消已实现；真实API/GUI未跑，长文全文分块仍缺。稳定接口docs/analysis-api-v0.1.4.md；视觉01纸间已查看，六个前端文件收拢待独立视觉接续。旧c43安装器不含0fa8并发修复和v0.1.4，本轮不重新标记或构建安装器。仅CPU/mock回归；测试证据evidence/v0.1.4。新文件存储G，索引/对话仍现有DATA，不迁移旧历史。
+
+## v0.1.4-r1长文后端
+全文分块→层级合并→原引用复核已实现，单段切文字保留原时间范围；实际UTF8消息预算，25万字符/128块明确限额，超限拒绝不截断。POST turns新增必需analysis_plan_digest；前端未改，01纸间分支适配docs/long-analysis-api-v0.1.4-r1.md。429等不自动重试收费请求，取消/恢复/模板历史预算计划覆盖mock。Ollama归属验证停止证据evidence/v0.1.4/ollama_stop.json，未卸载/删残留。未真实外发API；key只安全UI内存输入，不在聊天发送。旧安装器不能称最新；待UI合并/独立审查后再单次构建，公开许可阻塞保留。
+
+## v0.1.4-r2 安全与预算修复
+
+后续在既有独立工作树建立v0.1.4-r3整合候选，合入3091d4固定后端与10c6eb Fluent前端。生产主树合入被自动审批拒绝，主树保持3091d4，没有覆盖原未跟踪交付；不声称已更新生产。唯一README冲突保留双方内容，DeepSeek非秘密URL/模型只预填表单，key为空、无真实分析调用。构建及实际验证结果见独立交付TXT与docs/integrated-candidate-v0.1.4-r3.md；不覆盖旧候选/不自动安装/不上传。
+
+9752dd审查三项修复位于providers、long_analysis及其回归；review角色正文/版本同步更新。未合并独立UI分支、未推送、未下载模型、未用真实凭据或API。原未跟踪deliverables/v0.1.3-r2/保留。本轮真实TCP仅是本机隔离合成网络回归，不是实际服务商验收。固定提交SHA和最终测试记录在本机TXT交接，后续需独立复审后再进行UI整合/真实服务/原生验收。

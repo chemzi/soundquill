@@ -135,7 +135,7 @@ def test_context_coverage_and_external_configuration_error(analysis,monkeypatch)
     module,service,client,ids,release,_,_,_=analysis
     job=module.lookup(ids[0]);job['transcript']={'duration':40,'segments':[{'text':'项目讨论'+('内容'*150),'start':i*2,'end':i*2+2} for i in range(20)]};module.save(job)
     messages,sources,coverage=service.messages(job,'问题',service.template('analyst'),[])
-    assert 0<coverage['included_segments']<20 and coverage['mode']=='source-prefix'
+    assert coverage['included_segments']==20 and coverage['mode']=='full-chunked' and coverage['source_chunks']>1
     assert len(json.dumps(messages,ensure_ascii=False))<4000
     sid=session(client,ids[0])
     assert submit(client,ids[0],sid,question='问'*3000).status_code==400
@@ -155,3 +155,34 @@ def test_cloud_settings_memory_and_per_project_consent_gate(analysis,monkeypatch
     assert service.turns(ids[0],sid)==[]
     preview=client.post(f'/api/jobs/{ids[0]}/chat/sessions/{sid}/preview',json={'question':'观点','template_id':'analyst'}).json();assert preview['media_uploaded'] is False
     assert preview['destination']['base_url']=='https://example.invalid/v1'
+
+def test_long_cloud_consent_snapshot_retry_replay_and_secret_exclusion(analysis,monkeypatch):
+    module,service,client,ids,_,_,_,tmp=analysis
+    from backend.providers import OpenAICompatibleProvider
+    job=module.lookup(ids[0]);job['transcript']={'duration':4,'segments':[{'text':'首段事实。'*1000,'start':0,'end':2},{'text':'后段事实。'*1000+'最终确认API。','start':2,'end':4}]};module.save(job)
+    client.post('/api/settings/analysis',json={'base_url':'https://example.invalid/v1','model':'user-model','api_key':'mock-only-key'})
+    calls=[]
+    def handler(request):
+        payload=json.loads(json.loads(request.content)['messages'][1]['content']);calls.append(payload)
+        if payload['mode']=='map':
+            source=payload['sources'][-1];point={'claim':'来源要点','citations':[{'segment_id':source['id'],'quote':source['text'][-8:]}]}
+        else:point=payload['reports'][-1]['points'][-1]
+        result={'points':[point],'uncertainty':'请人工核对'}
+        return httpx.Response(200,text='data: '+json.dumps({'choices':[{'delta':{'content':json.dumps(result,ensure_ascii=False)},'finish_reason':'stop'}]},ensure_ascii=False)+'\n\ndata: [DONE]\n')
+    monkeypatch.setattr(service,'provider_factory',lambda:OpenAICompatibleProvider(**service.api_config,transport=httpx.MockTransport(handler)))
+    sid=session(client,ids[0]);question='全文结论？'
+    preview=client.post(f'/api/jobs/{ids[0]}/chat/sessions/{sid}/preview',json={'question':question,'template_id':'analyst'}).json()
+    common=dict(question=question,request_id='approved-long',allow_text_upload=True,destination_fingerprint=preview['destination']['destination_fingerprint'],transcript_digest=preview['transcript_digest'],analysis_plan_digest=preview['analysis_plan_digest'])
+    bad=submit(client,ids[0],sid,**dict(common,analysis_plan_digest='stale'));assert bad.status_code==409 and calls==[]
+    value=submit(client,ids[0],sid,**common).json();gid=value['generation_id'];wait(service,gid)
+    final=service.generation(ids[0],gid);assert final['state']=='completed',final.get('error')
+    assert final['result']['coverage']['included_segments']==2 and final['result']['api_calls']>1
+    assert final['result']['points'][0]['citations'][0]['segment_id']=='seg000002'
+    count=len(calls);assert submit(client,ids[0],sid,**common).json()['generation_id']==gid and len(calls)==count
+    events=service.events(ids[0],gid,0);assert events[-1]['type']=='completed'
+    assert any(e.get('stage_name')=='merge' for e in events)
+    assert 'mock-only-key' not in (tmp/'soundquill.sqlite3').read_bytes().decode('latin1')
+    assert 'api_key' not in encode_for_test(final)
+    service.recover();assert service.events(ids[0],gid,2)==events[2:]
+
+def encode_for_test(value):return json.dumps(value,ensure_ascii=False)
