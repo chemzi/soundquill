@@ -1,0 +1,9 @@
+{
+ "api_python": "YOUR_API_PYTHON.exe",
+ "asr_python": "YOUR_VERIFIED_ASR_ENVIRONMENT/python.exe",
+ "nano_model": "YOUR_LOCAL_Fun-ASR-Nano-2512_DIRECTORY",
+ "nano_code": "YOUR_EXISTING_FUNASR_NANO_CODE_DIRECTORY",
+ "nano_revision": "local-cache-revision-unverified",
+ "sensevoice_model": "YOUR_LOCAL_SenseVoiceSmall_DIRECTORY",
+ "sensevoice_revision": "local-cache-revision-unverified"
+}

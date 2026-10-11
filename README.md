@@ -8,4 +8,52 @@ Local-first audio and video transcription, subtitles, and summaries for Windows.
 
 ## 开发状态
 
-项目目前处于早期开发阶段，仅完成环境检查和公开短样本的本地 ASR 验证。桌面应用及完整媒体转写、字幕导出和摘要工作流尚未实现；暂未提供可用应用或安装包。
+v0.1.0 已实现可运行的本地转写切片：React/Tailwind 界面 → FastAPI → ffmpeg → 既有 FunASR GPU 环境 → TXT/JSON/SRT。SQLite 保存任务历史，原始媒体支持本地播放和字幕定位。Tauri 2 桌面壳可构建，但 API 仍需由启动脚本单独启动，尚无安装包。
+
+原 HearAI OpenSpec 保留于 [openspec](openspec/product.md)，仍为 Draft；项目改名没有更改架构或降低验收标准。公开短样本通过不能代表 30 分钟中文视频、1 小时课程或整体 MVP 已验收。
+
+## 当前可用
+
+- 导入 MP4/MKV/MOV/MP3/WAV；实际流检测与 16 kHz 单声道音轨提取。
+- Nano 转写保留模型真实 token 时间戳，生成 SRT/VTT；SenseVoice 无可靠时间戳时只允许文字导出。
+- 实际阶段与完成分段计数；取消会停止工作进程。损坏文件、无音轨、空转写、对齐异常不会发布成功导出。
+- 原生媒体播放器共用一个时钟，点击字幕定位；所有静态资源本地打包，无 CDN。
+
+## 启动
+
+本机已准备项目隔离依赖与忽略的 `.local-runtime.json`。在仓库目录运行：
+
+```powershell
+.\scripts\start.ps1
+# 开发桌面壳（需要已有 Rust/MSVC/WebView2）
+.\scripts\start.ps1 -Desktop
+# 停止本项目 API 前会先取消活动任务
+.\scripts\stop.ps1
+```
+
+本地网页入口为 `http://127.0.0.1:8765`。调试 EXE 位于 `src-tauri/target/debug/soundquill.exe`，先启动 API 再运行它；关桌面窗口不会自动关 API。
+
+移到其他机器时，先复制 `.local-runtime.example.json` 为 `.local-runtime.json`，填入 API Python、经过验证的 ASR Python、既有模型与 Nano 代码路径。ffmpeg/ffprobe 必须在 PATH。不要把路径配置、媒体、模型、日志提交到仓库。
+
+```powershell
+# 下载仅应在磁盘预算确认后执行；以下不会安装模型或改 ASR 环境
+uv pip install --python YOUR_API_PYTHON.exe --target .runtime/site-packages --cache-dir .runtime/uv-cache -r requirements-api.lock
+npm ci --cache .runtime/npm-cache
+npm run build
+$env:CARGO_HOME=Join-Path (Get-Location) '.runtime/cargo'
+npm run tauri build -- --debug --no-bundle
+```
+
+## 验证与交付
+
+见 [HANDOFF](HANDOFF.md)、[用户测试说明](deliverables/v0.1.0/用户测试说明.txt)、[设计决策](docs/decisions.md) 与 [复用及许可边界](docs/reuse.md)。本机实际样本/输出/截图保存在忽略的 `evidence/v0.1.0`，不随代码推送。
+
+```powershell
+$env:PYTHONPATH=(Join-Path (Get-Location) '.runtime/site-packages')+';'+(Get-Location)
+# 使用 .local-runtime.json 的 api_python
+& YOUR_API_PYTHON.exe -B -m pytest -q
+# API 启动后；仅使用现有官方 example/zh.mp3，最多600秒
+& YOUR_API_PYTHON.exe -B scripts/verify_public_pipeline.py
+```
+
+未实现：Ollama/Qwen 摘要、Whisper 兼容、可靠长音频边界处理、自动清理、独立安装包及桌面后台生命周期。单文件当前上限 2 GiB，单次提取/ASR 300 秒超时；长期性能目标尚未测试。音视频副本与 PCM 均保存在 `data`，磁盘有限时先使用短公开样本。

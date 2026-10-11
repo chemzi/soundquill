@@ -1,0 +1,58 @@
+# SoundQuill v0.1.0 — 2026-10-11
+
+首个本地转写切片已实现并在公开短视频上验证。原 HearAI Draft OpenSpec 原文保留，仅注明改名为 SoundQuill。不是完整 MVP、Phase1 长视频验收或 Phase3 安装版交付。代码只做本地提交，本轮不推送。
+
+## 已落地
+
+| 文件/目录 | 实际功能 |
+|---|---|
+| `backend/app.py` | Loopback API，上传，SQLite 任务历史，ffprobe/ffmpeg，排队、错误、取消、完成后导出；启动时将中断任务标记失败 |
+| `backend/asr_worker.py` | 复用既有 FunASR/Nano/SenseVoice；独立可取消 GPU 工作进程；禁用下载、更新、安装与联网 |
+| `backend/transcript.py` | 真实 token 对齐校验、分段偏移、TXT/JSON/SRT/VTT；缺少可靠时间时禁止 SRT，空转写不发布导出 |
+| `src` | React/Tailwind 本地工作台，选择/拖放、真实阶段/分段计数、历史、播放/字幕定位/下载 |
+| `src-tauri` | 最小 Tauri2 桌面壳，核心权限；调试 EXE 可构建，后台仍单独启动 |
+| `scripts` / `tests` | 启停服务、公开样本端到端复验、接口/字幕契约测试 |
+| `openspec` / `docs` | 原设计、实现决策、复用与许可证据 |
+| `deliverables/v0.1.0/用户测试说明.txt` | 用户打开、测试、停止与限制说明 |
+
+## 本机环境
+
+RTX 3070 Ti Laptop GPU，8 GiB VRAM，NVIDIA 驱动556.12。nvidia-smi 显示支持CUDA12.5，已装nvcc13.0不代表驱动完整支持13.0。
+API 使用既有Python3.10.7加项目私有依赖目录；ASR 使用已有Python3.12.13环境、FunASR1.3.14、torch2.13.0+cu126。没有改全局Python/ASR依赖，也没有下载模型。现有模型缓存的精确hub版本尚未建立，JSON如实标记 `local-cache-revision-unverified`，记录config/adapter哈希。
+
+依赖精确锁定：`requirements-api.lock`、`package-lock.json`、`src-tauri/Cargo.lock`。API/npm/Cargo缓存隔离于 `.runtime`。本机路径只存在于忽略的配置和证据目录。Phase0原始报告保留在上级版本目录。
+
+构建后剩余：C 19.86 GiB，G 380.83 GiB，H 19.96 GiB（是检查时快照）。模型不复制。源媒体副本+16kHz单声道PCM会占用额外空间；PCM约1.92 MB/分钟。长视频前应先选空间充足的项目/数据位置。
+
+## 实际通过
+
+- 7 项 pytest：真实时间戳与SRT往返、缺少时间戳禁用字幕、空/错配转写、坏扩展名/空上传/外来Origin拒绝、损坏媒体无导出、重启中断任务恢复、缺配置拒绝。最新耗时5.36秒；使用独立临时数据目录。
+- `npm run build`：Vite8.3.4成功，静态资源本地打包。
+- `cargo check --locked`：通过。
+- `npm run tauri build -- --debug --no-bundle`：通过；调试EXE 13,000,704字节。实际启动进程并观察Responding=True；未完成桌面WebView内容交互QA。
+- 两次公开端到端运行：第一次28.67秒，最新55.54秒；合计84.21秒，低于600秒短样本测试预算。最新与Rust构建并行，不作为纯模型性能基准。
+- 最新三项端到端均通过：公开视频→真实Nano→实际TXT/SRT/JSON；无音轨失败/禁用导出；实际ASR工作进程处理中取消/禁用导出。
+- 浏览器交互QA：选择历史完成任务后下载链接可用，点击字幕后媒体currentTime=1.07494秒、paused=false、readyState=4；当前字幕高亮且播放器显示中文字幕。截图是实际结果界面。
+
+公开音源：[SenseVoiceSmall example/zh.mp3](https://huggingface.co/FunAudioLLM/SenseVoiceSmall/blob/main/example/zh.mp3)。本轮以纯色画面配该音频生成测试MP4，AAC重编码，所以不与Phase0原WAV直接比较。
+
+最新成功任务：`cb0e4d93d64f48a7b3766bff6e9ce7dc`，提取PCM5.632秒；整条处理52.24秒，模型加载17.31秒，推理2.67秒；PyTorch峰值分配3379.43 MiB、预留3460 MiB。该指标不是整卡总显存峰值。输出“开放时间早上九点至下午五点。”，SRT实际cue为00:00:00,780至00:00:05,160。JSON保留低分token，不伪造整段confidence；本样本未测CER/WER。
+
+本机证据（Git忽略）：`evidence/v0.1.0/pipeline_result.json`、`verification_summary.json`、`actual.txt/srt/json`、`ui_result.jpg`。首次结果任务保留在本地SQLite/任务目录。
+
+## 已修复的执行问题
+
+Vite默认配置加载器误读Tailwind原生模块：切换官方native配置加载方式后构建通过。首次Cargo检查缺图标：添加原创图标后检查及EXE构建通过。沙箱拒绝停止已在批准环境中启动的API：核验归属后在同一批准环境重启；没有停止其他程序。后续停止脚本校验PID与启动时间，先取消活动任务。
+
+停止脚本曾因PowerShell自动将ISO日期转为DateTime而误拒绝归属；改用UTC ticks后实际启停/健康检查通过。缺配置曾把空路径当当前目录存在；修正后新增测试通过。
+
+## 未测试、未实现及下一步
+
+1. 未验收30分钟中文视频、长时间戳连续性、边界漏字/重复、专业词准确率和10分钟性能目标。当前20秒无重叠切片可能切词；优先加成熟VAD/边界策略，并用用户授权或公开长样本验证。
+2. 桌面进程启动已观察，桌面WebView中的上传、下载、播放器与关闭/后台退出尚需QA。集成受控后台生命周期与离线打包后才能称Phase3交付；关窗口当前不关API。
+3. SenseVoice通过Phase0短样本；本轮完整媒体/界面路径只测Nano。SenseVoice全文字无字幕退化仅做契约测试，未做本轮GPU端到端。
+4. Ollama不存在，摘要/章节/Qwen、Whisper、知识库未实现；失败/取消/空输出没有调用摘要。
+5. 磁盘配额、自动清理、删除历史、重试/恢复、长文件上传中取消、模型获取向导尚未实现。API单文件2GiB、提取/ASR各300秒超时为当前原型限制。
+6. 精确模型revision/权重digest、依赖SBOM/许可证文本、安装器分发许可与应用自有许可证尚需完成。现有模型、ffmpeg和第三方代码均不打包；详见docs/reuse.md。
+
+没有已知阻止当前短样本路径运行的阻塞。最小下一步为桌面内实际操作QA及后台启停整合；随后处理长音频边界并按原Phase1验收，不直接跳到摘要或伪UI进度。

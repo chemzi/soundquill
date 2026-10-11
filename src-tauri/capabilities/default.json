@@ -1,0 +1,1 @@
+{"identifier":"default","description":"Core desktop window only; no unrestricted filesystem or shell plugins.","windows":["main"],"permissions":["core:default"]}
