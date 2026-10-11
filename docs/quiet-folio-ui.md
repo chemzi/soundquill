@@ -1,10 +1,10 @@
 # 01 纸间 · Quiet Folio 前端交接
 
-这是用户选定 01 方向的真实前端实施首版。以 f126bb4743ea2710a4731073766d80d13e736a2a 建立独立工作树；只读取 9752dd7576a1e3a08ca9eaec2bd69b9c7e92e8d8 的长文接口文档与必要 schema，没有合并或修改后端。
+这是用户选定 01 方向的独立前端实施，现按后续要求增量调整为 Windows 11 Fluent。以 f126bb4743ea2710a4731073766d80d13e736a2a 建立独立工作树；前版读取9752dd长文契约，本次读取最新固定后端3091d4a的审核/预算契约，没有合并后端。
 
 ## 实际行为
 
-- 暖纸色、森林绿、原文阅读与对话双栏；较窄窗口改纵向排列。中文使用系统 Microsoft YaHei UI / Segoe UI，正文 15–16px。历史对话单独滚动，当前轮次显露；键盘 focus-visible 与 reduced-motion CSS 保留。
+- 保留选定品牌森林绿和原文阅读与对话双栏，背景改克制中性灰/白；较窄窗口改纵向排列。系统 Segoe UI Variable / Segoe UI / Microsoft YaHei UI，正文14px、标题20–28px、说明12px。历史对话单独滚动，当前轮次问题显露；键盘 focus-visible 与 reduced-motion CSS 保留。
 - 采用选定图的同一开口标记轮廓，重建为两条闭合 cubic path 的 SVG，无嵌入图片。favicon、前端品牌与 Tauri ICO/PNG 已接线。16/32px 和 ICO 七个尺寸独立从矢量生成并核对；清单在 src/assets/brand/brand-manifest.json。
 - 官方 Microsoft Fluent System Icons 20 Regular，本地打包。精确源 commit、哈希与 MIT 正文在 src/assets/icons；无远程图片/字体依赖，没有新 npm 依赖。
 - 保留本地健康/桌面实例核验、capability 鉴权 fetch、上传与转写轮询/取消、媒体和字幕、TXT/SRT/JSON 导出、历史、旧摘要回读及取消、模板版本 CRUD、项目聊天归属与 seq、AbortController 与同轮恢复。
@@ -40,10 +40,20 @@ node node_modules/vite/bin/vite.js --config tests/quiet-folio.vite.config.js --c
 
 ## 整合注意
 
-主实施线程应将本前端分支整合到包含9752dd后端增量的来源，再做真实 API 和原生 WebView 验收。本分支不是已验收安装包。
+主实施线程应将本前端分支整合到匹配的后端固定提交3091d4ad0c2c2c92b903f0e14fc8e9baa9f4596b，再做真实 API 和原生 WebView 验收。本分支不是已验收安装包，且未合并此后端。
 
-读取的固定后端与本机合成接口中 review 内置模板实际名为“复习”。前端动态采用服务返回的 name；主实施将其正文/版本更新为真正“审核”后，界面会随服务显示“审核”，不会靠标签伪装语义。旧 source-prefix 历史仍明确标注覆盖范围；新 full/full-chunked 的完整处理不保证结论或细节完整。
+最新固定后端3091d4a的 review 已更新为真正“审核”版本2，要求核对事实、依据与结论的一致性，指出矛盾、遗漏和需人工确认的问题。本机合成接口跟随该语义与版本；前端动态采用服务返回的 name，旧历史快照不重写。旧 source-prefix 历史仍明确标注覆盖范围；新 full/full-chunked 的完整处理不保证结论或细节完整。
 
 恢复工作后的补充回归通过：确认 dialog 打开时，已展开模板编辑器的名称、要求与保存按钮均锁定。取消后手动恢复，以及重新载入页面从 seq=0 重放 queued/stage/delta，均保留 cancelling 状态、隐藏 progress 并等待终止确认。没有再次提交分析。SVG/ICO 七个尺寸一致，主要文本颜色组合对比度 4.80–6.42。
 
 无推送、发布、新的外部上传或后端合并。首版不扩展额外动画，保留有意义的阶段活动提示、当前原文高亮、引用定位与克制控件过渡。
+
+## Windows 11 Fluent 增量与本轮证据
+
+复用现有 HTML 控件、React 组件和本地官方 Fluent 图标；没有引入组件框架或新依赖。侧栏突出“导入音视频”和最近文件，主动作明确“开始转写”；选中项目使用竖向标记，标准控件4px、内容面板与对话框8px圆角，文字遵循系统层级。参考 Microsoft 官方 [设计原则](https://learn.microsoft.com/en-us/windows/apps/design/design-principles)、[几何](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/geometry)、[排版](https://learn.microsoft.com/en-us/windows/apps/design/signature-experiences/typography) 与 [NavigationView](https://learn.microsoft.com/en-us/windows/apps/develop/ui/controls/navigationview)。HTML 实现没有伪称原生 WinUI、Mica 或系统窗口边框已完成。
+
+页面自审调整一轮：修复侧栏图标 flex 挤压标签；对话定位到当前轮次的问题与答案起点，避免默认只看到答案末尾。品牌 SVG/ICO 保持选定轮廓与字节不变，32px标记已在桌面截图核对；16px复用已验证资产。
+
+本轮生产构建43模块、292ms通过；直接 node 执行 tests/analysis-stream.test.mjs、tests/progress-view.test.mjs、tests/analysis-consent.test.mjs 共7项通过。1180×790双栏与780×650单栏实际浏览器内容截图、审核v2确认、计数进度、取消待确认与未知总量保存于独立设计交付目录 windows11_fluent_02。DOM scrollWidth 分别1163与763（竖滚动条17px），没有水平溢出；627.8px高的确认框在790px视口内完整显示。浏览器早期截图存在旧帧/缩放异常，已重新同步并替换，最终截图不编辑、不重画。截图只证明浏览器中的合成UI，不能冒称原生桌面EXE截图。
+
+实际操作验证审核角色与v2提示词、单次批准后仅一次模拟提交、Escape焦点返回、原文搜索和15秒播放器定位；计数阶段2/4与未知/取消不显示百分比，减少动画样式已检查，未更改用户系统偏好。无真实APIkey、真实API费用、ASR、Rust/EXE/安装器或长视频准确率验收。历史总计73.008秒的重复素材压力样本和27.565秒公开短视频只证明既有短样本链路，不能证明自然长音频或CER/WER准确率；30分钟/1小时、长片段边界、字幕精度仍待真实验证。

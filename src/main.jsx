@@ -2,6 +2,7 @@ import React,{useState,useEffect,useRef} from 'react';
 import {createRoot} from 'react-dom/client';
 import {invoke,isTauri} from '@tauri-apps/api/core';
 import './style.css';
+import './fluent.css';
 import AnalysisPanel from './AnalysisPanel';
 import StorageSettings from './StorageSettings';
 import ApiSettings from './ApiSettings';
@@ -44,18 +45,18 @@ function App(){
   <aside className="library-sidebar" aria-label="内容与设置">
    <div className="brand"><img src={brandMark} className="brand-mark" alt=""/><div>听见<small>SoundQuill</small></div></div>
    <div className="local">本地转写 · API 分析</div>
-   <button className="new" disabled={active||busy} onClick={()=>{setJob(null);setFile(null);setError('');}}><Icon name="add"/>新的听见</button>
-   <div className="label">最近的内容</div>
+   <button className="new" disabled={active||busy} onClick={()=>{setJob(null);setFile(null);setError('');}}><Icon name="add"/>导入音视频</button>
+   <div className="label">最近文件</div>
    <div className="history">{history.length?history.map(h=><button key={h.id} disabled={active&&job?.id!==h.id} className={job?.id===h.id?'selected':''} aria-current={job?.id===h.id?'page':undefined} onClick={()=>{if(!active){setJob(h);setFile(null);setTime(0);setError('');}}}><Icon name="document"/><span>{h.name}<small>{stages[h.stage]||h.stage}</small></span></button>):<p>你的第一份内容，<br/>从这里开始。</p>}</div>
    <div className="sidebar-settings"><ApiSettings request={request}/><StorageSettings request={request}/></div>
    <div className="aside-foot">音视频留在本机<br/>分析仅按确认范围发送文字</div>
   </aside>
-  <main><header className="app-toolbar"><span>内容工作台 <span className="slash">/</span> {job?'转写与理解':'新的听见'}</span><span className="chip">{health?.ready?'本地转写已就绪':'本地转写未就绪'}</span></header>
+  <main><header className="app-toolbar"><span>内容工作台 <span className="slash">/</span> {job?'转写与理解':'导入音视频'}</span><span className="chip">{health?.ready?'本地转写已就绪':'本地转写未就绪'}</span></header>
   {(error||health&&!health.ready)&&<div className="alert" role="alert">{error||health.error}</div>}
   {!job?<>
-   <section className="intro"><div className="eyebrow">SOUNDQUILL · 听见</div><h1>把听过的，变成自己的。</h1><p>在本地转写音视频，再用你选择的 API 整理与理解。<br/>每一条结论，都可以回到原话。</p></section>
+   <section className="intro"><div className="eyebrow">本地内容工作台</div><h1>导入音视频，开始转写</h1><p>音视频在本机转写。完成后阅读原文、定位片段，<br/>或通过你选择的 API 总结与分析。</p></section>
    <div className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();choose(e.dataTransfer.files[0]);}}><div className="drop-icon"><Icon name="document"/></div><h2>{file?file.name:'将音视频放到这里'}</h2><p>{file?`${(file.size/1024/1024).toFixed(1)} MB · 准备就绪`:'拖入文件，或从电脑选择一份内容。'}</p><button className="select" disabled={busy} onClick={()=>input.current.click()}>{file?'换一份内容':'选择文件'}</button><input ref={input} type="file" accept=".mp4,.mkv,.mov,.mp3,.wav" hidden onChange={e=>choose(e.target.files[0])}/><div className="formats">MP4 · MKV · MOV · MP3 · WAV</div></div>
-   <div className="bottom-row"><label>转写方式<select value={provider} onChange={e=>setProvider(e.target.value)}><option value="nano">中文与真实字幕 · Nano</option><option value="sensevoice">快速文字 · SenseVoice（无字幕）</option></select></label><button className="primary" disabled={!file||!health?.ready||busy} onClick={start}>{busy?'正在导入…':'开始听见'}<Icon name="chevron_right"/></button></div>
+   <div className="bottom-row"><label>转写方式<select value={provider} onChange={e=>setProvider(e.target.value)}><option value="nano">中文与真实字幕 · Nano</option><option value="sensevoice">快速文字 · SenseVoice（无字幕）</option></select></label><button className="primary" disabled={!file||!health?.ready||busy} onClick={start}>{busy?'正在导入…':'开始转写'}<Icon name="chevron_right"/></button></div>
    <div className="promise"><span>本地转写</span><span>可靠时间轴</span><span>多格式导出</span></div>
   </>:<>
    <div className="task-heading"><div><h1>{job.name}</h1><p>{stages[job.stage]||job.stage}{segments.length>0?` · ${segments.length} 条原文`:''}{duration>0?` · ${clock(duration)}`:''}{job.elapsed_s?` · 已用 ${job.elapsed_s.toFixed(1)} 秒`:''}</p></div><div className="task-actions">{active&&<button className="select" disabled={job.state==='cancelling'} onClick={cancel}>{job.state==='cancelling'?'正在停止…':'取消转写'}</button>}{job.state==='completed'&&<div className="exports">{['txt','srt','json'].map(ext=><button className="select" disabled={!job.exports.includes(ext)} key={ext} onClick={()=>download(ext)}>{ext.toUpperCase()}<Icon name="arrow_download"/></button>)}</div>}</div></div>

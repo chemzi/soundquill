@@ -14,7 +14,7 @@ export default function AnalysisPanel({projectId,request,authorizedFetch,seek}){
  const consentResolver=useRef(null),draftCall=useRef(null);
  const sendButton=useRef(null),hadConsent=useRef(false);
  const chatHistory=useRef(null);
- useEffect(()=>{const log=chatHistory.current;if(log)log.scrollTo({top:log.scrollHeight,behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});},[turns.length,run?.generation_id,run?.state]);
+ useEffect(()=>{const log=chatHistory.current,last=log?.lastElementChild;if(log&&last)log.scrollTo({top:last.getBoundingClientRect().top-log.getBoundingClientRect().top+log.scrollTop,behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'});},[turns.length,run?.generation_id,run?.state]);
  useEffect(()=>{if(consent)hadConsent.current=true;else if(hadConsent.current&&!sending){hadConsent.current=false;sendButton.current?.focus({preventScroll:true});}},[consent,sending]);
  useEffect(()=>{let alive=true;const load=()=>request('/api/settings/analysis').then(value=>{if(alive)setDestination(value);}).catch(()=>{if(alive)setDestination(null);});load();window.addEventListener('soundquill-api-configured',load);return()=>{alive=false;window.removeEventListener('soundquill-api-configured',load);};},[projectId]);
  function confirmUpload(preview){return new Promise(resolve=>{consentResolver.current=resolve;setConsent(preview);});}
