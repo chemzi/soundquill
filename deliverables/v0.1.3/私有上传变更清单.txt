@@ -1,0 +1,11 @@
+SoundQuill v0.1.3 私有上传前清单（未执行push）
+
+新增代码：backend/summary.py、summary_worker.py，packaging/backend_entry.py及两个有限构建脚本，scripts/build_provenance.py。
+修改：API摘要任务/取消/导出、冻结版每用户路径、Tauri sidecar入口与崩溃回收、摘要界面、版本号0.1.3、开发包来源检查、gitignore。
+新增验证：tests/test_summary.py、tests/frozen_smoke.py、Rust受控后代崩溃回收测试。
+新增锁定依赖：requirements-freeze.lock；只在G盘隔离环境安装，未改变全局Python。
+同步：README、HANDOFF、原OpenSpec架构补充、中文版本说明。
+
+不得上传：.local-runtime.json、用户目录runtime.json、evidence/、data/、dev-packages/、G盘构建目录、.runtime/、node_modules/、模型、媒体、凭证或个人绝对路径。
+本次未生成安装器；不把旧EXE贴本轮提交版本，不把受控摘要样本当真实模型质量证据。
+父任务应在私有push前检查暂存清单和敏感路径；当前只创建本地提交，未push。

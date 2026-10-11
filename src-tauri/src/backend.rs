@@ -115,6 +115,7 @@ impl Backend {
         if let Some(child)=self.child.as_mut(){
             if !matches!(child.try_wait(),Ok(None)){
                 self.status=Status::error("本地后端已退出，请关闭并重新打开听见。");
+                self.stop(); // Drop the owned Job immediately; a dead parent may leave descendants.
             }
         }
         self.status.clone()
@@ -164,6 +165,20 @@ pub fn start_project(root:&Path)->Backend{
     command.args(["-B","-m","backend.desktop"]).current_dir(root)
         .env("PYTHONPATH",paths).env("PYTHONDONTWRITEBYTECODE","1");
     Backend::launch(command,Duration::from_secs(15))
+}
+
+pub fn start_desktop_backend()->Backend{
+    if let Ok(exe)=std::env::current_exe(){
+        if let Some(folder)=exe.parent(){
+            let sidecar=folder.join("soundquill-backend.exe");
+            if sidecar.is_file(){
+                let mut command=Command::new(sidecar);
+                command.current_dir(folder);
+                return Backend::launch(command,Duration::from_secs(15));
+            }
+        }
+    }
+    match project_root(){Ok(root)=>start_project(&root),Err(error)=>Backend::failed(error)}
 }
 
 #[cfg(test)]
@@ -236,5 +251,31 @@ sys.stdin.readline()
         let mut second=start_project(root);
         assert!(second.current_status().ready);
         second.stop();
+    }
+    #[cfg(windows)]
+    #[test]
+    fn ready_parent_crash_immediately_reaps_owned_descendant(){
+        use windows_sys::Win32::{Foundation::{CloseHandle,WAIT_TIMEOUT},System::Threading::*};
+        let file=std::env::temp_dir().join(format!("soundquill-crash-{}.txt",std::process::id()));
+        let code=r#"import sys,json,subprocess,os,time
+sys.stdin.readline()
+child=subprocess.Popen([sys.executable,'-B','-c','import time;time.sleep(60)'],creationflags=0x08000000)
+open(os.environ['SOUNDQUILL_TREE_FILE'],'w').write(str(child.pid))
+print(json.dumps({'event':'ready','protocol':1,'url':'http://127.0.0.1:8765','instance':'c'*32}),flush=True)
+time.sleep(.2)
+os._exit(7)
+"#;
+        let mut cmd=command(code);cmd.env("SOUNDQUILL_TREE_FILE",&file);
+        let mut owned=Backend::launch(cmd,Duration::from_secs(5));
+        assert!(owned.status.ready);
+        let pid:u32=std::fs::read_to_string(&file).unwrap().parse().unwrap();
+        let process=unsafe{OpenProcess(PROCESS_SYNCHRONIZE,0,pid)};
+        assert!(!process.is_null());
+        let until=Instant::now()+Duration::from_secs(3);
+        while owned.current_status().ready && Instant::now()<until {thread::sleep(Duration::from_millis(30));}
+        assert!(!owned.status.ready && owned.child.is_none() && owned.job.is_none());
+        assert_ne!(unsafe{WaitForSingleObject(process,3000)},WAIT_TIMEOUT);
+        unsafe{CloseHandle(process);}
+        std::fs::remove_file(file).unwrap();
     }
 }

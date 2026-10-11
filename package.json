@@ -1,6 +1,6 @@
 {
   "name": "soundquill",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "type": "module",
   "scripts": {"dev": "vite --host 127.0.0.1 --configLoader native", "build": "vite build --configLoader native", "tauri": "tauri"},

@@ -11,9 +11,7 @@ fn backend_status(state:tauri::State<'_,Mutex<backend::Backend>>)->backend::Stat
 fn main() {
     let app=tauri::Builder::default()
         .setup(|app|{
-            let owned=match backend::project_root(){
-                Ok(root)=>backend::start_project(&root),Err(message)=>backend::Backend::failed(message)
-            };
+            let owned=backend::start_desktop_backend();
             app.manage(Mutex::new(owned));
             Ok(())
         })

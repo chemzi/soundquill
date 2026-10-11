@@ -8,6 +8,7 @@ import subprocess
 import threading
 import time
 import uuid
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 from fastapi import FastAPI, File, UploadFile, HTTPException, Request
@@ -15,7 +16,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from .config import ROOT, DATA, runtime_config, runtime_config_path, binary
+from .config import ROOT, DATA, ASR_WORKER, runtime_config, runtime_config_path, binary
 from .transcript import normalize, render_srt, render_vtt
 
 ALLOWED = {'.mp4','.mkv','.mov','.mp3','.wav'}
@@ -31,21 +32,25 @@ async def lifespan(app):
             if job['state'] in ('queued', 'running', 'cancelling'):
                 job.update(state='failed', stage='failed', exports=[], error='上次任务因服务中断而停止，请重新导入。')
                 con.execute('UPDATE jobs SET metadata=? WHERE id=?', (json.dumps(job,ensure_ascii=False),identifier))
+            if job.get('summary_status') in ('queued','running','cancelling'):
+                job.update(summary_status='failed',summary=None,summary_error='上次摘要因服务中断而停止，请重新生成。')
+                con.execute('UPDATE jobs SET metadata=? WHERE id=?',(json.dumps(job,ensure_ascii=False),identifier))
     yield
-    for job in list(jobs.values()):
+    for job in list(jobs.values())+list(summary_runs.values()):
         job['cancel_event'].set()
         process = job.get('process')
         if process:
             terminate_owned(process)
-    for job in list(jobs.values()):
+    for job in list(jobs.values())+list(summary_runs.values()):
         thread = job.get('thread')
         if thread:
             await asyncio.to_thread(thread.join, 15)
     app.state.session_capability = None
 
-app = FastAPI(title='SoundQuill', version='0.1.2', lifespan=lifespan)
-DATA.mkdir(exist_ok=True)
+app = FastAPI(title='SoundQuill', version='0.1.3', lifespan=lifespan)
+DATA.mkdir(parents=True,exist_ok=True)
 jobs = {}
+summary_runs = {}
 gpu_lock = threading.Lock()
 
 def db():
@@ -107,7 +112,7 @@ def terminate_owned(process):
             process.kill()
             process.wait(timeout=15)
 
-def run_process(job, command, stage, timeout=300):
+def run_process(job, command, stage, timeout=300, persist=None):
     log_path = job['folder']/f'{stage}.log'
     with log_path.open('wb') as log:
         child_env = os.environ.copy()
@@ -117,7 +122,7 @@ def run_process(job, command, stage, timeout=300):
             if job['cancel_event'].is_set():
                 raise InterruptedError('已取消')
             job['stage'] = stage
-            save(job)
+            (persist or save)(job)
             process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=child_env,
                                        creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
             job['process'] = process
@@ -173,7 +178,7 @@ def process_job(job):
             if job['cancel_event'].is_set():
                 raise InterruptedError('已取消')
         try:
-            run_process(job,[config['asr_python'],'-B',str(ROOT/'backend/asr_worker.py'),'--config',str(runtime_config_path()),
+            run_process(job,[config['asr_python'],'-B',str(ASR_WORKER),'--config',str(runtime_config_path()),
                              '--audio',str(audio),'--output',str(job['folder']/'raw.json'),'--provider',job['provider']],'transcribing',300)
         finally:
             gpu_lock.release()
@@ -206,10 +211,10 @@ def process_job(job):
 def health():
     try:
         config = runtime_config()
-        return {'ready':True,'version':'0.1.2','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
+        return {'ready':True,'version':'0.1.3','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
     except Exception as error:
-        return {'ready':False,'version':'0.1.2','error':str(error),'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
+        return {'ready':False,'version':'0.1.3','error':str(error),'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
 
 @app.get('/api/jobs')
 def history():
@@ -295,6 +300,75 @@ def export(identifier: str, extension: str):
 def job_media(identifier: str):
     job = lookup(identifier)
     return FileResponse(DATA/identifier/('input'+job['extension']))
+
+def save_summary(run):
+    fields={'summary_status':run['state'],'summary_error':run.get('error'),'summary_progress':run.get('progress'),
+            'summary_elapsed_s':run.get('elapsed_s')}
+    fields['summary']=run.get('result')
+    if run['id'] in jobs:jobs[run['id']].update(fields)
+    with db() as con:
+        row=con.execute('SELECT metadata FROM jobs WHERE id=?',(run['id'],)).fetchone()
+        if row:
+            metadata=json.loads(row[0]);metadata.update(fields)
+            con.execute('UPDATE jobs SET metadata=? WHERE id=?',(json.dumps(metadata,ensure_ascii=False),run['id']))
+
+def process_summary(run):
+    from .summary import render_summary
+    began=time.perf_counter()
+    try:
+        while not gpu_lock.acquire(timeout=.1):
+            if run['cancel_event'].is_set():raise InterruptedError()
+        try:
+            if run['cancel_event'].is_set():raise InterruptedError()
+            config=runtime_config()
+            if getattr(sys,'frozen',False):command=[sys.executable,'summary-worker']
+            else:command=[config.get('api_python',sys.executable),'-B','-m','backend.summary_worker']
+            run['state']='running';save_summary(run)
+            output=run['folder']/'summary.raw.json'
+            output.unlink(missing_ok=True)
+            run_process(run,command+['--config',str(runtime_config_path()),'--transcript',str(run['folder']/'transcript.json'),
+                                    '--output',str(output)],'summarizing',300,persist=save_summary)
+            result=json.loads(output.read_text(encoding='utf-8'))
+            with run['lock']:
+                if run['cancel_event'].is_set():raise InterruptedError()
+                for name,value in [('summary.json',json.dumps(result,ensure_ascii=False,indent=2)),('summary.md',render_summary(result))]:
+                    target=run['folder']/name
+                    temp=target.with_suffix('.tmp');temp.write_text(value,encoding='utf-8');temp.replace(target)
+                run.update(state='completed',result=result,elapsed_s=time.perf_counter()-began);save_summary(run)
+        finally:gpu_lock.release()
+    except InterruptedError:
+        run.update(state='cancelled',error='摘要已取消。');save_summary(run)
+    except Exception as error:
+        run.update(state='failed',error=str(error));save_summary(run)
+
+@app.post('/api/jobs/{identifier}/summary')
+def start_summary(identifier:str):
+    job=lookup(identifier)
+    if job['state']!='completed' or not job.get('transcript',{}).get('segments'):
+        raise HTTPException(409,'摘要需要成功且带可靠时间段的转写。')
+    old=summary_runs.get(identifier)
+    if old and old['thread'].is_alive():raise HTTPException(409,'摘要任务已在运行。')
+    run=dict(id=identifier,folder=DATA/identifier,state='queued',stage='waiting_gpu',error=None,
+             cancel_event=threading.Event(),lock=threading.Lock(),process=None)
+    summary_runs[identifier]=run;save_summary(run)
+    run['thread']=threading.Thread(target=process_summary,args=(run,),daemon=True);run['thread'].start()
+    return lookup(identifier)
+
+@app.post('/api/jobs/{identifier}/summary/cancel')
+def cancel_summary(identifier:str):
+    run=summary_runs.get(identifier)
+    if not run:raise HTTPException(409,'此摘要不在当前会话运行。')
+    with run['lock']:
+        if run['state'] in ('queued','running','cancelling'):
+            run['cancel_event'].set();run['state']='cancelling';save_summary(run)
+    return lookup(identifier)
+
+@app.get('/api/jobs/{identifier}/summary/export/{extension}')
+def summary_export(identifier:str,extension:str):
+    job=lookup(identifier)
+    if job.get('summary_status')!='completed':raise HTTPException(409,'摘要未成功完成。')
+    if extension not in ('md','json'):raise HTTPException(400,'未知摘要导出格式。')
+    return FileResponse(DATA/identifier/f'summary.{extension}',filename=f'SoundQuill-summary-{identifier[:8]}.{extension}')
 
 if (ROOT/'dist').is_dir():
     app.mount('/',StaticFiles(directory=ROOT/'dist',html=True),name='frontend')

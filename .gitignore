@@ -4,6 +4,7 @@
 data/
 evidence/
 dev-packages/
+packaging/staging/
 node_modules/
 dist/
 src-tauri/target/

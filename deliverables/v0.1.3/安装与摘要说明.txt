@@ -1,0 +1,51 @@
+SoundQuill（听见）v0.1.3 — 2026-10-11
+
+本轮状态
+已接入本地 Ollama 摘要代码、分块合并和原文引用校验。当前电脑没有 Ollama 可执行程序或11434服务，没有Ollama模型缓存，因此没有真实摘要或总结速度结果。
+已完成 PyInstaller 冻结后端及中文路径/位置搬移烟测。完整NSIS安装包构建失败，未交付新的桌面安装器；现有v0.1.2开发入口保留，未覆盖用户正在检查的程序。
+保留原 HearAI Tauri/React/Tailwind/Python/FastAPI/ffmpeg/FunASR/SQLite/Ollama 架构。本轮未重复GPU短音测试、未读私人视频、未下载模型、未改全局配置。
+
+验证证据
+16项pytest通过（4项新增摘要契约、12项原契约），4.36秒。摘要输出使用受控响应，验证缺服务/缺模型、请求流格式、分块合并、引用捏造拒绝、取消及未完成响应。不能证明真实模型准确率。
+新增Rust受控父进程异常退出→立即关闭Job→后代回收测试通过，0.68秒。
+冻结后端真实启动：中文/空格临时安装路径、另一个中文用户目录、随机端口；版本0.1.3、SQLite写用户目录、ASR外部worker文件存在、正常关闭均通过。没有进行GPU推理。
+完整桌面摘要操作、摘要API工作进程取消/重启整合、真实LLM显存卸载、安装后启动均未测。不能宣布Phase3/4完成。
+
+构建与实际产物
+新目录：G:\SoundQuill_Builds\v0.1.3_20261011
+冻结候选：frozen\soundquill-backend\soundquill-backend.exe 及其 _internal 目录，必须整体保留。94文件，共27,474,828字节。
+后端EXE SHA256：430cc1f7b05fe6458cf71ba00769ac34eb090d0d9ee9e08038aad552e25c52ce
+原始构建记录为未提交输入快照，基底提交53227076db5f24283845b55230ed9e9c0500f4b1，绝不称作由本轮最终提交编译。
+NSIS报错：resource path /SoundQuill_Builds\v0.1.3_20261011\sidecar\soundquill-backend-x86_64-pc-windows-msvc.exe doesn't exist。
+本地tauri-utils 2.10.1的normalize函数移除Windows盘符，实际G盘资源存在，但资源解析失效。
+20分钟构建/测试预算结束于10:46:45 UTC。之后修正脚本采用G盘源码暂存和相对路径，并增加前端先构建/哈希。未执行截止后脚本，旧冻结工件也未重新验证为最终代码；候选可能携带旧界面，只用于后端验证，不能作为整套发布包。
+构建来源检查拒绝缺记录、源码变动或EXE哈希变动；分别记录build_git_revision和validated_against_revision，不重新给旧EXE贴当前HEAD标签。
+
+安装版计划的运行约定
+每用户配置：%LOCALAPPDATA%\SoundQuill\runtime.json
+每用户数据：%LOCALAPPDATA%\SoundQuill\data
+仍需外部已验收的ASR Python、FunASR模型及Nano代码；ffmpeg/ffprobe需可用。不要把模型、个人配置或媒体放入安装包。
+runtime.json需填写asr_python、nano_model、nano_code的本机现存路径，可选summary_model默认qwen3:4b；摘要URL只允许http://127.0.0.1:11434。
+API Python拟随冻结包携带。安装器采用当前用户模式，WebView2下载关闭；WebView2是前置依赖，安装版尚未验证其检测/安装。
+
+模型方案：等待用户批准后再实施
+建议qwen3:4b，Q4_K_M，Ollama目录显示2.5GB，Apache-2.0，目录digest 359d7dd4bcda。下载约2.5GB；建议预留5–6GB磁盘供暂存/cache。这是估算，不是本机测量。
+8192上下文预计需要约4–5GiB空闲显存，实际受上下文和运行时影响。8GB GPU上应先等待ASR进程退出再总结；其他程序占用显存时可能不足，不擅自关闭其他程序。
+既有ASR模型内部Qwen3-0.6B组件：bfloat16、28层、约1.50GB权重，有chat_template；这不等于已部署可用总结模型。未做其摘要推理，不推荐直接认定质量合格。
+不安装Ollama、不下载Qwen、不变更模型之前，只能完成受控契约验证。
+官方来源：https://ollama.com/library/qwen3:4b
+https://huggingface.co/Qwen/Qwen3-4B
+https://docs.ollama.com/api/chat
+
+新增依赖与许可
+仅G盘隔离冻结环境安装PyInstaller6.22.3及requirements-freeze.lock的6个辅助依赖；复用已有API依赖，不装Torch/FunASR/模型进冻结环境。
+PyInstaller为GPL-2.0-or-later附特殊例外，允许冻结应用分发；hooks-contrib标准hook为GPL-2.0-or-later、runtime hook为Apache-2.0。altgraph MIT、packaging Apache-2.0或BSD-2-Clause、pefile MIT、pywin32-ctypes BSD-3-Clause、setuptools MIT。
+Python PSF；Tauri MIT/Apache-2.0；React MIT。实际安装器全载荷第三方许可证与应用自有许可仍待打包验收；目前仅本机开发验证，不宣称可公开分发。
+官方来源：https://pyinstaller.org/en/stable/license.html
+https://v2.tauri.app/develop/sidecar/
+https://v2.tauri.app/distribute/windows-installer/
+
+磁盘与下一步
+C/G/H剩余18.72/376.28/19.96GiB。G盘本轮约增加4.55GiB，主要为复制既有Rust缓存；未搬移/删除原文件，C盘本轮未观察明显下降。
+最小操作：给新构建留一个有限预算，运行修正后的build-freeze.ps1与build-installer.ps1；重新核对工件输入/载荷哈希、安装与关闭、中文用户目录、第三方许可。不额外拉取大模型。
+之后再由用户决定是否批准Ollama与上述Qwen模型下载，以及提供授权长课程用于原Phase1/4质量验收。

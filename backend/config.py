@@ -1,13 +1,16 @@
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = Path(os.environ.get('SOUNDQUILL_DATA_DIR', ROOT / 'data'))
+APP_HOME = Path(os.environ.get('SOUNDQUILL_APP_HOME',Path(os.environ.get('LOCALAPPDATA',str(ROOT)))/'SoundQuill')) if getattr(sys,'frozen',False) else ROOT
+DATA = Path(os.environ.get('SOUNDQUILL_DATA_DIR', APP_HOME / 'data'))
+ASR_WORKER = ROOT/'workers/asr_worker.py' if getattr(sys,'frozen',False) else ROOT/'backend/asr_worker.py'
 
 def runtime_config_path():
-    return Path(os.environ.get('SOUNDQUILL_CONFIG_PATH', ROOT / '.local-runtime.json'))
+    return Path(os.environ.get('SOUNDQUILL_CONFIG_PATH', APP_HOME/'runtime.json' if getattr(sys,'frozen',False) else ROOT/'.local-runtime.json'))
 
 def runtime_config():
     path = runtime_config_path()

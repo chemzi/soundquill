@@ -8,6 +8,8 @@ Local-first audio and video transcription, subtitles, and summaries for Windows.
 
 ## 开发状态
 
+v0.1.3 已实现本地 Ollama 摘要 provider、分块合并、原文引用校验和摘要取消/导出 API；仅受控测试通过，真实 Qwen 摘要尚未验收。PyInstaller 冻结后端中文路径与搬移检查通过；Tauri NSIS 构建失败，尚无 v0.1.3 安装器。构建脚本在预算截止后修正为 G 盘源码暂存和相对 sidecar 路径，尚未重新构建验证。详见 [安装与摘要说明](deliverables/v0.1.3/安装与摘要说明.txt)。旧 v0.1.2 开发入口保留。
+
 v0.1.2 开发包接入桌面所属后端生命周期：Tauri启动Python、验证就绪与实例归属、退出时回收进程树，端口冲突明确失败。入口和依赖见 [桌面开发包说明](deliverables/v0.1.2/桌面开发包说明.txt)。原生GUI仍待验收；尚非独立安装包。
 
 当前修复版本 v0.1.1：限制 Host、每次服务启动的临时访问凭证、可取消的媒体探测、真实切片时间边界校验。修复验证与桌面工具限制见 [本轮验收说明](deliverables/v0.1.1/验收说明.txt)。下列 v0.1.0 描述是已有功能基础，摘要与安装版验收仍未完成。
