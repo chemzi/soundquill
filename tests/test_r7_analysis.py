@@ -35,6 +35,12 @@ def test_multiline_sse_and_byte_split_chinese_crlf(ending):
     try:assert value.generate([],threading.Event())==answer
     finally:value.close()
 
+def test_single_utf8_bom_at_stream_start_is_ignored():
+    answer={'points':[],'uncertainty':'完整中文。'}
+    value=provider(b'\xef\xbb\xbf'+event(json.dumps(answer,ensure_ascii=False),'stop'))
+    try:assert value.generate([],threading.Event())==answer
+    finally:value.close()
+
 @pytest.mark.parametrize('reason,code',[('length','output_length'),('content_filter','content_filtered'),('tool_calls','provider_finish_error')])
 def test_finish_reason_preserves_safe_partial_without_complete_publication(reason,code):
     raw='{"points":[],"uncertainty":"尚未写完的中文';value=provider(event(raw,reason))

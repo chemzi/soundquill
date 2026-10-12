@@ -135,7 +135,7 @@ class OpenAICompatibleProvider:
             await asyncio.gather(request,cancelled,return_exceptions=True)
     async def _read_bytes(self,messages,cancel,deadline,state):
         if self.client.is_closed:self.client=self._new_client()
-        pending=b'';fields=[];event_bytes=0;finished=False
+        pending=b'';fields=[];event_bytes=0;finished=False;first_line=True
         def dispatch():
             nonlocal fields,event_bytes,finished
             if not fields:return
@@ -166,7 +166,8 @@ class OpenAICompatibleProvider:
                 elif reason=='length':raise AnalysisAPIError('模型达到输出token上限，回答尚未完整；已保留安全部分，可调整预算后重试。','output_length')
                 elif reason is not None:raise AnalysisAPIError('模型未正常完成回答；已保留安全部分。','content_filtered' if reason=='content_filter' else 'provider_finish_error')
         def line(raw):
-            nonlocal event_bytes
+            nonlocal event_bytes,first_line
+            if first_line:raw=raw.removeprefix(b'\xef\xbb\xbf');first_line=False
             if len(raw)>self.max_event_bytes:raise AnalysisAPIError('单个API事件达到保护上限；保留之前安全部分。','oversized_event')
             if raw==b'':dispatch();return
             if raw.startswith(b'data:'):
