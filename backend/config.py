@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
+from .initialization import initialize_default,validated_config,RuntimeSetupError
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_HOME = Path(os.environ.get('SOUNDQUILL_APP_HOME',Path(os.environ.get('LOCALAPPDATA',str(ROOT)))/'SoundQuill')) if getattr(sys,'frozen',False) else ROOT
@@ -14,13 +15,11 @@ def runtime_config_path():
 
 def runtime_config():
     path = runtime_config_path()
-    if not path.exists():
-        raise RuntimeError('请先配置本地 ASR Python 与模型路径。见用户测试说明。')
-    config = json.loads(path.read_text(encoding='utf-8-sig'))
-    for key in ('asr_python', 'nano_model', 'nano_code'):
-        if not config.get(key) or not Path(config[key]).exists():
-            raise RuntimeError(f'本地运行配置缺失或路径不可用：{key}')
-    return config
+    if path.exists():return validated_config(path)
+    if os.environ.get('SOUNDQUILL_CONFIG_PATH'):
+        raise RuntimeSetupError('指定的本地转写配置尚未准备好。请恢复已有环境后重新检测；不会覆盖指定配置。')
+    legacy=Path(os.environ.get('LOCALAPPDATA',str(ROOT)))/'SoundQuill/runtime.json'
+    return initialize_default(path,[legacy,ROOT/'runtime-hints.json'])
 
 def binary(name):
     found = shutil.which(name)

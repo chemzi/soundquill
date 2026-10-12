@@ -8,6 +8,11 @@ fn backend_status(state:tauri::State<'_,Mutex<backend::Backend>>)->backend::Stat
     match state.lock(){Ok(mut backend)=>backend.current_status(),Err(_)=>backend::Status::error("本地后端状态不可用，请重新打开应用。")}
 }
 
+#[tauri::command]
+fn backend_retry(state:tauri::State<'_,Mutex<backend::Backend>>)->backend::Status {
+    match state.lock(){Ok(mut backend)=>backend.retry_failed(backend::start_desktop_backend),Err(_)=>backend::Status::error("本地后端状态不可用，请稍后重新检测。")}
+}
+
 fn main() {
     let app=tauri::Builder::default()
         .setup(|app|{
@@ -15,7 +20,7 @@ fn main() {
             app.manage(Mutex::new(owned));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![backend_status])
+        .invoke_handler(tauri::generate_handler![backend_status,backend_retry])
         .build(tauri::generate_context!())
         .expect("SoundQuill desktop window could not be initialized");
     app.run(|handle,event|{

@@ -25,6 +25,8 @@ function App(){
  const [transcriptQuery,setTranscriptQuery]=useState(''),[mediaError,setMediaError]=useState(false),[duration,setDuration]=useState(0);
  useEffect(()=>{setMediaError(false);setDuration(0);setTranscriptQuery('');},[job?.id,file]);
  const [session,setSession]=useState('');
+ const [checking,setChecking]=useState(false);
+ async function recheckEngine(){setChecking(true);setError('');try{if(isTauri()){const status=await invoke('backend_retry');if(!status.ready)throw Error(status.error||'本地环境尚未就绪。');}sessionPromise=null;desktopInstance=null;const next=await readHealth();setHealth(next);if(next.ready)setHistory(await request('/api/jobs'));}catch(e){setHealth({ready:false,error:e.message});}finally{setChecking(false);}}
  useEffect(()=>{const listener=event=>setSession(event.detail);window.addEventListener('soundquill-session',listener);return()=>window.removeEventListener('soundquill-session',listener);},[]);
  const active=job&&!['completed','failed','cancelled'].includes(job.state);
  useEffect(()=>{request('/api/health').then(setHealth).catch(e=>setHealth({ready:false,error:isTauri()?e.message:'本地服务尚未启动。请运行启动脚本。'}));request('/api/jobs').then(setHistory).catch(e=>{if(isTauri())setError(e.message);});},[]);
@@ -52,7 +54,7 @@ function App(){
    <div className="aside-foot">音视频留在本机<br/>分析仅按确认范围发送文字</div>
   </aside>
   <main><header className="app-toolbar"><span>内容工作台 <span className="slash">/</span> {job?'转写与理解':'导入音视频'}</span><span className="chip">{health?.ready?'本地转写已就绪':'本地转写未就绪'}</span></header>
-  {(error||health&&!health.ready)&&<div className="alert" role="alert">{error||health.error}</div>}
+  {(error||health&&!health.ready)&&<div className="alert" role="alert">{error||health.error}{health&&!health.ready&&<><p>重新检测只恢复未就绪的本地服务，不会发送分析文字。服务恢复后请检查会话 API 配置。</p><button className="select" disabled={checking||busy} onClick={recheckEngine}>{checking?'正在重新检测…':'重新检测本地转写'}</button></>}</div>}
   {!job?<>
    <section className="intro"><div className="eyebrow">本地内容工作台</div><h1>导入音视频，开始转写</h1><p>音视频在本机转写。完成后阅读原文、定位片段，<br/>或通过你选择的 API 总结与分析。</p></section>
    <div className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();choose(e.dataTransfer.files[0]);}}><div className="drop-icon"><Icon name="document"/></div><h2>{file?file.name:'将音视频放到这里'}</h2><p>{file?`${(file.size/1024/1024).toFixed(1)} MB · 准备就绪`:'拖入文件，或从电脑选择一份内容。'}</p><button className="select" disabled={busy} onClick={()=>input.current.click()}>{file?'换一份内容':'选择文件'}</button><input ref={input} type="file" accept=".mp4,.mkv,.mov,.mp3,.wav" hidden onChange={e=>choose(e.target.files[0])}/><div className="formats">MP4 · MKV · MOV · MP3 · WAV</div></div>

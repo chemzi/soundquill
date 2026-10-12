@@ -46,29 +46,38 @@ impl Drop for OwnedJob {
 pub struct Backend {
     child:Option<Child>,
     pub status:Status,
+    diagnostics:Option<PathBuf>,
     #[cfg(windows)]
     job:Option<OwnedJob>,
 }
 impl Backend {
     pub fn failed(message:impl Into<String>)->Self{
-        Self{child:None,status:Status::error(message),#[cfg(windows)] job:None}
+        Self{child:None,status:Status::error(message),diagnostics:None,#[cfg(windows)] job:None}
+    }
+    fn record(&self,stage:&str,reason:&str,exit_code:Option<i32>){
+        if let Some(root)=&self.diagnostics {
+            let event=serde_json::json!({"timestamp_unix_ms":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis(),"stage":stage,"reason":reason,"exit_code":exit_code});
+            if std::fs::create_dir_all(root).is_ok(){if let Ok(mut file)=std::fs::OpenOptions::new().create(true).append(true).open(root.join("desktop.jsonl")){let _=writeln!(file,"{}",event);}}
+        }
     }
     pub fn launch(mut command:Command,timeout:Duration)->Self{
+        let diagnostics=command.get_envs().find(|(key,_)|*key=="SOUNDQUILL_DIAGNOSTICS_DIR").and_then(|(_,value)|value.map(PathBuf::from));
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         #[cfg(windows)] {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x08000000); // CREATE_NO_WINDOW: only the Python helper.
         }
-        let child=match command.spawn(){Ok(child)=>child,Err(_)=>return Self::failed("无法启动已有API Python，请检查本地配置。")};
-        let mut backend=Self{child:Some(child),status:Status::error("本地后端尚未就绪。"),#[cfg(windows)] job:None};
+        let child=match command.spawn(){Ok(child)=>child,Err(_)=>{let mut failed=Self::failed("无法启动本地后台。诊断类别：spawn_failed。");failed.diagnostics=diagnostics;failed.record("spawning","spawn_failed",None);return failed}};
+        let mut backend=Self{child:Some(child),status:Status::error("本地后端尚未就绪。"),diagnostics,#[cfg(windows)] job:None};
+        backend.record("spawning","started",None);
         #[cfg(windows)] {
             match OwnedJob::assign(backend.child.as_ref().unwrap()){
                 Ok(job)=>backend.job=Some(job),
-                Err(message)=>{backend.status=Status::error(message);backend.stop();return backend;}
+                Err(message)=>{backend.status=Status::error(message);backend.record("ownership","job_assignment_failed",None);backend.stop();return backend;}
             }
         }
         if backend.child.as_mut().unwrap().stdin.as_mut().unwrap().write_all(b"start\n").is_err(){
-            backend.status=Status::error("本地后端控制通道不可用。");backend.stop();return backend;
+            backend.status=Status::error("本地后端控制通道不可用。诊断类别：handshake_failed。");backend.record("handshake","handshake_failed",None);backend.stop();return backend;
         }
         let stdout=backend.child.as_mut().unwrap().stdout.take().unwrap();
         let (send,receive)=mpsc::channel();
@@ -86,6 +95,8 @@ impl Backend {
                 Ok(line)=>{
                     let Ok(event)=serde_json::from_str::<serde_json::Value>(&line) else {continue};
                     if event["event"]=="error" {
+                        let reason=match event["code"].as_str(){Some("runtime_unavailable")=>"runtime_unavailable",Some("port_in_use")=>"port_in_use",Some("startup_timeout")=>"startup_timeout",Some("lifespan_start_failed")=>"lifespan_start_failed",Some("backend_start_failed")=>"backend_start_failed",_=>"backend_reported_failure"};
+                        backend.record("readiness",reason,None);
                         backend.status=Status::error(event["message"].as_str().unwrap_or("本地后端启动失败。"));
                         break;
                     }
@@ -94,19 +105,20 @@ impl Backend {
                         let instance=event["instance"].as_str().unwrap_or("");
                         // Production uses the fixed, narrowly CSP-allowed port.
                         if url!="http://127.0.0.1:8765" || instance.len()!=32 || !instance.bytes().all(|b|b.is_ascii_hexdigit()){
-                            backend.status=Status::error("本地后端就绪信息无效，已拒绝连接。");
+                            backend.status=Status::error("本地后端就绪信息无效。诊断类别：invalid_ready。");backend.record("readiness","invalid_ready",None);
                             break;
                         }
                         backend.status=Status{ready:true,url:Some(url.into()),instance:Some(instance.into()),error:None};
+                        backend.record("readiness","ready",None);
                         return backend;
                     }
                 },
-                Err(mpsc::RecvTimeoutError::Disconnected)=>{backend.status=Status::error("本地后端未提供有效就绪信息。");break},
+                Err(mpsc::RecvTimeoutError::Disconnected)=>{backend.status=Status::error("本地后端在就绪前退出。诊断类别：early_exit。");backend.record("readiness","early_exit",None);break},
                 Err(mpsc::RecvTimeoutError::Timeout)=>{},
             }
         }
         if backend.status.error.as_deref()==Some("本地后端尚未就绪。"){
-            backend.status=Status::error("本地后端启动超时，已回收本次进程。");
+            backend.status=Status::error("本地后端启动超时。诊断类别：ready_timeout。");backend.record("readiness","ready_timeout",None);
         }
         backend.stop();
         backend
@@ -114,11 +126,15 @@ impl Backend {
     pub fn current_status(&mut self)->Status{
         if let Some(child)=self.child.as_mut(){
             if !matches!(child.try_wait(),Ok(None)){
-                self.status=Status::error("本地后端已退出，请关闭并重新打开听见。");
+                self.status=Status::error("本地后端已退出。诊断类别：unexpected_exit，请重新检测。");self.record("running","unexpected_exit",None);
                 self.stop(); // Drop the owned Job immediately; a dead parent may leave descendants.
             }
         }
         self.status.clone()
+    }
+    pub fn retry_failed<F:FnOnce()->Self>(&mut self,start:F)->Status{
+        if !self.current_status().ready {self.stop();*self=start();}
+        self.current_status()
     }
     pub fn stop(&mut self){
         if let Some(mut child)=self.child.take(){
@@ -126,7 +142,7 @@ impl Backend {
             let deadline=Instant::now()+Duration::from_secs(20);
             while Instant::now()<deadline && matches!(child.try_wait(),Ok(None)){thread::sleep(Duration::from_millis(30));}
             if matches!(child.try_wait(),Ok(None)){let _=child.kill();}
-            let _=child.wait();
+            let exit=child.wait().ok().and_then(|status|status.code());self.record("stopped","child_exit",exit);
         }
         #[cfg(windows)] {self.job.take();} // Kills remaining owned descendants, also on parent crash.
         if self.status.ready {self.status=Status::error("本地后端已停止。");}
@@ -162,6 +178,7 @@ pub fn start_project(root:&Path)->Backend{
         Ok(paths)=>paths,Err(_)=>return Backend::failed("项目依赖路径无效。")
     };
     let mut command=Command::new(python);
+    command.env("SOUNDQUILL_DIAGNOSTICS_DIR",diagnostics_root());
     command.args(["-B","-m","backend.desktop"]).current_dir(root)
         .env("PYTHONPATH",paths).env("PYTHONDONTWRITEBYTECODE","1");
     Backend::launch(command,Duration::from_secs(15))
@@ -173,12 +190,20 @@ pub fn start_desktop_backend()->Backend{
             let sidecar=folder.join("soundquill-backend.exe");
             if sidecar.is_file(){
                 let mut command=Command::new(sidecar);
+                command.env("SOUNDQUILL_DIAGNOSTICS_DIR",diagnostics_root());
                 command.current_dir(folder);
                 return Backend::launch(command,Duration::from_secs(15));
             }
         }
     }
-    match project_root(){Ok(root)=>start_project(&root),Err(error)=>Backend::failed(error)}
+    let mut owned=match project_root(){Ok(root)=>start_project(&root),Err(error)=>Backend::failed(error)};
+    if owned.diagnostics.is_none(){owned.diagnostics=Some(diagnostics_root());owned.record("prelaunch","project_or_runtime_unavailable",None);}
+    owned
+}
+
+fn diagnostics_root()->PathBuf{
+    if let Some(root)=std::env::var_os("SOUNDQUILL_APP_HOME"){return PathBuf::from(root).join("startup-diagnostics");}
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("SoundQuill/startup-diagnostics")
 }
 
 #[cfg(test)]
@@ -189,6 +214,37 @@ mod tests {
         let mut command=Command::new(python());
         command.args(["-B","-c",code]);
         command
+    }
+    #[test]
+    fn failure_reason_survives_and_failed_backend_can_recover_without_restarting_ready_backend(){
+        let mut failed=Backend::launch(command("import sys,json;sys.stdin.readline();print(json.dumps({'event':'error','message':'specific local engine failure'}),flush=True)"),Duration::from_secs(3));
+        assert_eq!(failed.current_status().error.as_deref(),Some("specific local engine failure"));
+        assert_eq!(failed.current_status().error.as_deref(),Some("specific local engine failure"));
+        let ready="import sys,json;sys.stdin.readline();print(json.dumps({'event':'ready','protocol':1,'url':'http://127.0.0.1:8765','instance':'d'*32}),flush=True);sys.stdin.readline()";
+        assert!(failed.retry_failed(||Backend::launch(command(ready),Duration::from_secs(3))).ready);
+        assert!(failed.retry_failed(||panic!("healthy backend must not restart")).ready);
+        failed.stop();assert!(failed.child.is_none());
+    }
+    #[test]
+    fn startup_diagnostics_are_categorical_and_record_timeout_exit_and_serial_retry(){
+        use std::sync::{Arc,Mutex,atomic::{AtomicUsize,Ordering}};
+        let root=std::env::temp_dir().join(format!("soundquill-diag-{}-{}",std::process::id(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let mut early=command("import sys,json;sys.stdin.readline();print(json.dumps({'event':'error','code':'Authorization: synthetic-secret','message':'private synthetic text'}),flush=True);sys.exit(7)");
+        early.env("SOUNDQUILL_DIAGNOSTICS_DIR",&root);
+        let failed=Backend::launch(early,Duration::from_secs(3));assert!(!failed.status.ready);
+        let text=std::fs::read_to_string(root.join("desktop.jsonl")).unwrap();
+        assert!(text.contains("backend_reported_failure")&&text.contains("child_exit"));
+        assert!(!text.contains("Authorization")&&!text.contains("synthetic-secret")&&!text.contains("private synthetic text"));
+        let mut silent=command("import sys,time;sys.stdin.readline();time.sleep(60)");silent.env("SOUNDQUILL_DIAGNOSTICS_DIR",&root);
+        let timed=Backend::launch(silent,Duration::from_millis(100));assert!(!timed.status.ready&&timed.child.is_none());
+        assert!(std::fs::read_to_string(root.join("desktop.jsonl")).unwrap().contains("ready_timeout"));
+        let shared=Arc::new(Mutex::new(failed));let calls=Arc::new(AtomicUsize::new(0));
+        let ready="import sys,json;sys.stdin.readline();print(json.dumps({'event':'ready','protocol':1,'url':'http://127.0.0.1:8765','instance':'e'*32}),flush=True);sys.stdin.readline()";
+        let mut threads=vec![];
+        for _ in 0..2{let state=shared.clone();let count=calls.clone();threads.push(std::thread::spawn(move||{assert!(state.lock().unwrap().retry_failed(||{count.fetch_add(1,Ordering::SeqCst);Backend::launch(command(ready),Duration::from_secs(3))}).ready);}));}
+        for thread in threads{thread.join().unwrap();}assert_eq!(calls.load(Ordering::SeqCst),1);
+        shared.lock().unwrap().stop();
+        std::fs::remove_dir_all(root).unwrap();
     }
     #[test]
     fn startup_failure_timeout_and_owned_shutdown(){
