@@ -17,6 +17,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from .config import ROOT, DATA, ASR_WORKER, runtime_config, runtime_config_path, binary
+from .external_process import spawn
 from .transcript import normalize, render_srt, render_vtt
 
 ALLOWED = {'.mp4','.mkv','.mov','.mp3','.wav'}
@@ -127,7 +128,7 @@ def run_process(job, command, stage, timeout=300, persist=None):
                 raise InterruptedError('已取消')
             job['stage'] = stage
             (persist or save)(job)
-            process = subprocess.Popen(command, stdout=log, stderr=subprocess.STDOUT, env=child_env,
+            process = spawn(command, external=stage in ('probing','extracting','transcribing'), stdout=log, stderr=subprocess.STDOUT, env=child_env,
                                        creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
             job['process'] = process
         start = time.monotonic()

@@ -29,6 +29,9 @@ def main():
     parser.add_argument('--output', required=True)
     parser.add_argument('--provider', choices=['nano', 'sensevoice'], default='nano')
     args = parser.parse_args()
+    stage_file=Path(args.output).parent/'asr_stage.json'
+    def stage(name):stage_file.write_text(json.dumps({'stage':name,'timestamp_unix_ms':int(time.time()*1000)}),encoding='utf-8')
+    stage('worker_entry')
     config = json.loads(Path(args.config).read_text(encoding='utf-8-sig'))
     if args.provider == 'nano':
         check_alignment_source(config)
@@ -41,16 +44,19 @@ def main():
     socket.socket.connect = blocked
     socket.socket.connect_ex = blocked
     socket.create_connection = blocked
+    stage('imports')
     import torch
     import soundfile as sf
     from funasr import AutoModel
     import funasr.utils.install_model_requirements as installer
     installer.install_requirements = blocked
+    stage('imports_complete')
     if not torch.cuda.is_available():
         raise RuntimeError('CUDA不可用；本版要求已验证的GPU环境，不自动切换到CPU。')
     free, _ = torch.cuda.mem_get_info()
     if free < (3500 if args.provider == 'nano' else 1600) * 1048576:
         raise RuntimeError('可用显存不足，请释放其他GPU应用后重试。')
+    stage('cuda_ready')
     model_path = Path(config[f'{args.provider}_model'])
     if not model_path.is_dir():
         raise RuntimeError('本地模型目录不存在，离线模式不会下载模型。')
@@ -64,7 +70,9 @@ def main():
         options['tokenizer_conf'] = {'init_param_path': qwen}
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats()
+    stage('model_loading')
     engine = AutoModel(**options)
+    stage('model_loaded')
     if not str(engine.kwargs.get('device')).startswith('cuda'):
         raise RuntimeError('ASR没有使用预期CUDA设备。')
     torch.cuda.synchronize()
@@ -77,12 +85,14 @@ def main():
         chunk_path = output.parent / 'asr_chunk.wav'
         sf.write(str(chunk_path), audio[begin:begin+rate*20], rate, subtype='PCM_16')
         with torch.inference_mode():
+            stage('chunk_inference')
             result = engine.generate(input=[str(chunk_path)], cache={}, language='中文' if args.provider == 'nano' else 'zh',
                                      itn=True, use_itn=True, batch_size=1, disable_pbar=True)
         torch.cuda.synchronize()
         chunks.append({'offset': begin/rate, 'duration':len(audio[begin:begin+rate*20])/rate, 'output': result})
         progress = {'completed_chunks': number+1, 'total_chunks': total}
         (output.parent / 'asr_progress.json').write_text(json.dumps(progress), encoding='utf-8')
+        stage('chunk_completed')
     revision = config.get(f'{args.provider}_revision', 'local-cache-revision-unverified')
     metadata = {'provider': args.provider, 'model': 'FunAudioLLM/Fun-ASR-Nano-2512' if args.provider=='nano' else 'SenseVoiceSmall', 'revision': revision,
                 'funasr_version': __import__('funasr').__version__, 'torch_version': torch.__version__,
@@ -97,6 +107,7 @@ def main():
                 'torch_peak_allocated_mib': torch.cuda.max_memory_allocated()/1048576,
                 'torch_peak_reserved_mib': torch.cuda.max_memory_reserved()/1048576}
     output.write_text(json.dumps({'chunks':chunks,'engine':metadata}, ensure_ascii=False, default=str), encoding='utf-8')
+    stage('completed')
 
 if __name__ == '__main__':
     main()
