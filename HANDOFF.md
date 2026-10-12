@@ -141,6 +141,8 @@ ExitRequested/Exit回调发送shutdown，Python执行现有lifespan取消/等待
 
 ## v0.1.4-r2 安全与预算修复
 
+2026-10-12 断线续建完成：主树未写入，既有独立候选bbc4f97b3a0b8687b5a0cd285a356a25a6f5ae25已离线冻结并构建NSIS，应用版本0.1.4/候选v0.1.4-r3 Fluent02。安装器14,405,575字节，SHA256 a82eb51643fc50eb8a2c1a86bd6fff1631465be7a3f237f4d70f616ec75ae321。源码provenance与资源门禁、95载荷、前端dist、478许可文件、Tauri标准三字节bundle戳校验通过；旧安装器和原未跟踪交付未变。真实冻结后台用既有公开Nano结果验证启动、鉴权、审核v2、5文件字节/Range、HTML原始字节与shutdown退出0，没有新ASR/API。首轮HTML比较因CRLF规范化失败，验收脚本改原始字节后通过，产品未改。CUA浏览器策略两次失败，无新GUI截图，native不可用；没有自动安装/上传/推送。完整工件、手动本机打开脚本、TXT和验证JSON在独立SoundQuill_Integrated_20261011_v0.1.4-r3交付目录。此记录是构建后的文档补充，构建源码仍固定bbc4f97。
+
 后续在既有独立工作树建立v0.1.4-r3整合候选，合入3091d4固定后端与10c6eb Fluent前端。生产主树合入被自动审批拒绝，主树保持3091d4，没有覆盖原未跟踪交付；不声称已更新生产。唯一README冲突保留双方内容，DeepSeek非秘密URL/模型只预填表单，key为空、无真实分析调用。构建及实际验证结果见独立交付TXT与docs/integrated-candidate-v0.1.4-r3.md；不覆盖旧候选/不自动安装/不上传。
 
 9752dd审查三项修复位于providers、long_analysis及其回归；review角色正文/版本同步更新。未合并独立UI分支、未推送、未下载模型、未用真实凭据或API。原未跟踪deliverables/v0.1.3-r2/保留。本轮真实TCP仅是本机隔离合成网络回归，不是实际服务商验收。固定提交SHA和最终测试记录在本机TXT交接，后续需独立复审后再进行UI整合/真实服务/原生验收。

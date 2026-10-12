@@ -11,3 +11,5 @@ DeepSeek Base URL `https://api.deepseek.com/v1`、模型 `deepseek-v4-flash`只�
 测试、工件来源、安装候选路径及哈希以交付TXT/manifest为准，尚未完成的检查不得标为通过。
 
 固定源码前验证：Python完整套件70 passed、1 skipped（26.82秒）；跳过项要求主树既有公开Nano结果与数据库，独立候选没有复制历史数据，不能算通过。前端7项JS通过，生产构建43模块220ms通过；后端相对3091d4无差异，README冲突消解、git diff检查通过。主树71项及独立复审55项是上游既有证据，不冒称在此候选重复通过。
+
+2026-10-12 的安装候选已完成：离线PyInstaller onedir和Tauri/NSIS从固定bbc4f97构建，应用0.1.4/候选v0.1.4-r3 Fluent02，14,405,575字节、SHA256 `a82eb51643fc50eb8a2c1a86bd6fff1631465be7a3f237f4d70f616ec75ae321`。解包所有95后台载荷、前端dist和478许可文件与构建记录一致；桌面bundle只含标准UNK→NSS三字节戳。真实冻结后台启动/鉴权/审核v2、已记录公开样本媒体及四种导出字节、Range、HTML原始字节和正常退出通过，没有新ASR/API。浏览器工具策略加载失败且native工具不可用，本轮没有新GUI或实际安装验收。NotSigned、本机外部ASR/ffmpeg/WebView2依赖、公共再分发许可及长音视频准确率限制保留。交付TXT给出安装器及本机手动打开入口；未自动执行安装或打开桌面窗口。
