@@ -53,7 +53,9 @@ class OpenAICompatibleProvider:
         for name,value in checked.items():setattr(self,name,value)
         if stream_budget_bytes is None:self.stream_budget_bytes=MAX_STREAM_BYTES
         if request_timeout_seconds is None:self.request_timeout_seconds=REQUEST_TOTAL_SECONDS
-        self.max_event_bytes=min(self.stream_budget_bytes,max(MAX_EVENT_BYTES,self.max_output_bytes))
+        # SSE JSON may escape each decoded byte; its encoded event is not the
+        # same measure as the selected decoded-answer budget.
+        self.max_event_bytes=min(self.stream_budget_bytes,max(MAX_EVENT_BYTES,self.max_output_bytes*6+65536))
         self.model=model.strip();self.base_url=base_url.strip().rstrip('/')
         self.fingerprint=hashlib.sha256((self.base_url+'\n'+self.model).encode()).hexdigest()
         self.has_key=isinstance(api_key,str) and 0<len(api_key)<=4096 and '\r' not in api_key and '\n' not in api_key

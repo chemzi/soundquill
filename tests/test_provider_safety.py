@@ -79,7 +79,9 @@ def slow_tcp(mode):
                     if mode=='line':self.wfile.write(b'data: ');self.wfile.flush()
                     elif mode=='oversized-event':
                         from backend.providers import MAX_EVENT_BYTES
-                        self.wfile.write(b'data: '+b'x'*(MAX_EVENT_BYTES+1));self.wfile.flush()
+                        from backend.analysis_budget import DEFAULTS
+                        event_limit=max(MAX_EVENT_BYTES,DEFAULTS['max_output_bytes']*6+65536)
+                        self.wfile.write(b'data: '+b'x'*(event_limit+1));self.wfile.flush()
                     elif mode=='oversized-stream':self.wfile.write(b': ignored\n'*300);self.wfile.flush()
                 self.connection.settimeout(.02)
                 while not stop.is_set():

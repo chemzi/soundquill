@@ -41,6 +41,16 @@ def test_single_utf8_bom_at_stream_start_is_ignored():
     try:assert value.generate([],threading.Event())==answer
     finally:value.close()
 
+def test_large_ascii_escaped_single_event_honors_decoded_answer_budget():
+    answer={'points':[],'uncertainty':'研究'*200000}
+    raw=json.dumps(answer,ensure_ascii=False)
+    body=('data: '+json.dumps({'choices':[{'delta':{'content':raw},'finish_reason':'stop'}]},ensure_ascii=True)+'\n\n').encode()
+    assert len(body)>2097152 and len(raw.encode())<2097152
+    value=OpenAICompatibleProvider('https://example.invalid/v1','mock',KEY,max_output_tokens=262144,
+        stream_budget_bytes=8388608,transport=httpx.MockTransport(lambda req:httpx.Response(200,stream=Bytes(body,65536))))
+    try:assert value.generate([],threading.Event())==answer
+    finally:value.close()
+
 @pytest.mark.parametrize('reason,code',[('length','output_length'),('content_filter','content_filtered'),('tool_calls','provider_finish_error')])
 def test_finish_reason_preserves_safe_partial_without_complete_publication(reason,code):
     raw='{"points":[],"uncertainty":"尚未写完的中文';value=provider(event(raw,reason))
