@@ -1,4 +1,4 @@
-// Consent is bound to the exact preview; no fallback digests or reusable approval.
+// Every request remains bound to its exact preview; setup consent is checked separately.
 export function bindAnalysisConsent(payload,preview){
  for(const field of ['transcript_digest','analysis_plan_digest'])if(typeof preview[field]!=='string'||!preview[field])throw Error('本地服务未提供完整分析计划，请使用与此界面匹配的服务版本。');
  if(!preview.destination?.configured||!preview.destination.destination_fingerprint)throw Error('请先配置本次分析服务。');

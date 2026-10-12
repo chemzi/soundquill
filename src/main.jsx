@@ -9,6 +9,7 @@ import ApiSettings from './ApiSettings';
 import Icon from './Icon';
 import StageProgress from './StageProgress';
 import brandMark from './assets/brand/soundquill-mark.svg';
+import './r7-layout.css';
 const API='http://127.0.0.1:8765';
 const stages={queued:'已加入队列',probing:'正在检查媒体',checking_audio:'正在核对已有音轨',extracting:'正在准备16kHz单声道音轨',waiting_gpu:'等待转写',starting_worker:'正在启动本地转写',transcribing:'正在听见与对齐',completed:'已完成',cancelled:'已取消',cancelling:'正在停止',failed:'处理失败'};
 let sessionPromise;
@@ -54,7 +55,7 @@ function App(){
    <div className="local">本地转写 · API 分析</div>
    <button className="new" disabled={active||busy} onClick={()=>{setJob(null);setFile(null);setError('');}}><Icon name="add"/>导入音视频</button>
    <div className="label">最近文件</div>
-   <div className="history">{history.length?history.map(h=><button key={h.id} disabled={active&&job?.id!==h.id} className={job?.id===h.id?'selected':''} aria-current={job?.id===h.id?'page':undefined} onClick={()=>{if(!active){setJob(h);setFile(null);setTime(0);setError('');}}}><Icon name="document"/><span>{h.name}<small>{stages[h.stage]||h.stage}</small></span></button>):<p>你的第一份内容，<br/>从这里开始。</p>}</div>
+   <div className="history">{history.length?history.map(h=><button key={h.id} disabled={active&&job?.id!==h.id} className={job?.id===h.id?'selected':''} aria-current={job?.id===h.id?'page':undefined} onClick={()=>{if(!active){setJob(h);setFile(null);setTime(0);setError('');}}}><Icon name="document"/><span className="history-caption"><span className="history-name" title={h.name}>{h.name}</span><small>{stages[h.stage]||h.stage}</small></span></button>):<p>你的第一份内容，<br/>从这里开始。</p>}</div>
    <div className="sidebar-settings"><ApiSettings request={request}/><StorageSettings request={request}/></div>
    <div className="aside-foot">音视频留在本机<br/>分析仅按确认范围发送文字</div>
   </aside>
@@ -66,7 +67,7 @@ function App(){
    <div className="bottom-row"><label>转写方式<select value={provider} onChange={e=>setProvider(e.target.value)}><option value="nano">中文与真实字幕 · Nano</option><option value="sensevoice">快速文字 · SenseVoice（无字幕）</option></select></label><button className="primary" disabled={!file||!health?.ready||busy} onClick={start}>{busy?'正在导入…':'开始转写'}<Icon name="chevron_right"/></button></div>
    <div className="promise"><span>本地转写</span><span>可靠时间轴</span><span>多格式导出</span></div>
   </>:<>
-   <div className="task-heading"><div><h1>{job.name}</h1><p>{stages[job.stage]||job.stage}{segments.length>0?` · ${segments.length} 条原文`:''}{duration>0?` · ${clock(duration)}`:''}{job.elapsed_s?` · 已用 ${job.elapsed_s.toFixed(1)} 秒`:''}</p></div><div className="task-actions">{active&&<button className="select" disabled={job.state==='cancelling'} onClick={cancel}>{job.state==='cancelling'?'正在停止…':'取消转写'}</button>}{job.state==='completed'&&<div className="exports">{['txt','srt','json'].map(ext=><button className="select" disabled={!job.exports.includes(ext)} key={ext} onClick={()=>download(ext)}>{ext.toUpperCase()}<Icon name="arrow_download"/></button>)}</div>}</div></div>
+   <div className="task-heading"><div><h1 title={job.name}>{job.name}</h1><p>{stages[job.stage]||job.stage}{segments.length>0?` · ${segments.length} 条原文`:''}{duration>0?` · ${clock(duration)}`:''}{job.elapsed_s?` · 已用 ${job.elapsed_s.toFixed(1)} 秒`:''}</p></div><div className="task-actions">{active&&<button className="select" disabled={job.state==='cancelling'} onClick={cancel}>{job.state==='cancelling'?'正在停止…':'取消转写'}</button>}{job.state==='completed'&&<div className="exports">{['txt','srt','json'].map(ext=><button className="select" disabled={!job.exports.includes(ext)} key={ext} onClick={()=>download(ext)}>{ext.toUpperCase()}<Icon name="arrow_download"/></button>)}</div>}</div></div>
    {active&&<StageProgress label={stages[job.stage]||'正在处理'} completed={job.progress?.completed_chunks} total={job.progress?.total_chunks} stopping={job.state==='cancelling'}/>}
    {job.state==='failed'&&<div className="alert" role="alert">{job.error}</div>}{resumeInfo?.available&&<div className="notice"><p>{resumeInfo.message}{resumeInfo.legacy_unrecoverable_chunks>0?` 旧版本有 ${resumeInfo.legacy_unrecoverable_chunks} 段未落盘，不能恢复文字。`:''}</p><button className="select" disabled={resuming} onClick={resume}>{resuming?'正在继续…':resumeInfo.durable_chunks>0?`继续剩余转写（保留 ${resumeInfo.durable_chunks} 段）`:resumeInfo.audio_available?'复用音轨重新识别':'重新检查转写'}</button></div>}{job.warnings?.map(w=><div className="notice" key={w}>{w}</div>)}
    <div className="workspace workspace--paper">

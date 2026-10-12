@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 from .summary import SummaryUnavailable
 from .providers import OpenAICompatibleProvider
 from .long_analysis import AnalysisPlan,DEFAULT_INPUT_BYTES
+from .analysis_budget import DEFAULTS,budgets
 
 BUILTINS=(('analyst','分析','提炼观点、论据与联系，区分资料事实和推断。'),
           ('summary','摘要','概括主题、章节与核心要点，保留原文依据。'),
@@ -34,23 +35,41 @@ class AnalysisService:
         self.data,self.lookup,self.folder,self.gpu_lock=data,lookup,folder,gpu_lock
         self.lock=threading.RLock();self.runs={};self.provider_factory=self.default_provider
         self.api_config={}
+        self.preferences={};self.preferences_root=None;self.approved_destination=None
+    def load_preferences(self):
+        root=str(self.data().resolve())
+        if self.preferences_root==root:return
+        with self.db() as con:row=con.execute('SELECT document FROM analysis_settings WHERE id=1').fetchone()
+        self.preferences=json.loads(row[0]) if row else {}
+        self.api_config={};self.approved_destination=None;self.preferences_root=root
     def default_provider(self):
-        if not self.api_config:raise SummaryUnavailable('请先配置用户选择的云API地址、模型和本次会话密钥。')
+        self.load_preferences()
+        if not self.api_config.get('api_key'):raise SummaryUnavailable('请先配置用户选择的云API地址、模型和本次会话密钥。')
         return OpenAICompatibleProvider(**self.api_config)
     def configuration(self):
         with self.lock:
-            value={k:v for k,v in self.api_config.items() if k!='api_key'}
-            value.update(provider='openai-compatible',configured=bool(self.api_config),auth_source='session-memory',persistent=False)
-            if self.api_config:value['destination_fingerprint']=hashlib.sha256((self.api_config['base_url'].rstrip('/')+'\n'+self.api_config['model']).encode()).hexdigest()
+            self.load_preferences()
+            value={**DEFAULTS,**self.preferences,**{k:v for k,v in self.api_config.items() if k!='api_key'}}
+            value.update(provider='openai-compatible',configured=bool(self.api_config.get('api_key')),auth_source='session-memory',persistent=False,preferences_persistent=True)
+            if value.get('base_url') and value.get('model'):value['destination_fingerprint']=hashlib.sha256((value['base_url'].rstrip('/')+'\n'+value['model']).encode()).hexdigest()
+            value['text_upload_approved']=bool(value.get('configured') and self.approved_destination==value.get('destination_fingerprint'))
             return value
     def configure(self,payload:dict):
-        provider=OpenAICompatibleProvider(payload.get('base_url'),payload.get('model'),payload.get('api_key'),input_budget_bytes=payload.get('input_budget_bytes',DEFAULT_INPUT_BYTES),max_output_tokens=payload.get('max_output_tokens',1536))
+        with self.lock:
+            self.load_preferences()
+            same_destination=payload.get('base_url','').rstrip('/')==self.api_config.get('base_url') and payload.get('model')==self.api_config.get('model')
+            key=payload.get('api_key') or (self.api_config.get('api_key') if same_destination else None)
+            limits=budgets({**self.preferences,**payload})
+        provider=OpenAICompatibleProvider(payload.get('base_url'),payload.get('model'),key,**limits)
         try:provider.check_ready()
         except (ValueError,RuntimeError) as error:raise HTTPException(400,str(error))
         finally:provider.close()
         with self.lock:
-            self.api_config=dict(base_url=provider.base_url,model=provider.model,api_key=payload['api_key'])
-            self.api_config.update(input_budget_bytes=provider.input_budget_bytes,max_output_tokens=provider.max_output_tokens)
+            self.api_config=dict(base_url=provider.base_url,model=provider.model,api_key=key,**limits)
+            self.preferences={k:v for k,v in self.api_config.items() if k!='api_key'}
+            with self.db() as con:con.execute('INSERT OR REPLACE INTO analysis_settings VALUES (1,?)',(encode(self.preferences),))
+            if payload.get('allow_text_upload') is True:self.approved_destination=provider.fingerprint
+            elif payload.get('allow_text_upload') is False or not same_destination:self.approved_destination=None
         return self.configuration()
     @contextmanager
     def db(self):
@@ -61,6 +80,7 @@ class AnalysisService:
                 con.execute('CREATE TABLE IF NOT EXISTS chat_sessions(id TEXT PRIMARY KEY,project TEXT NOT NULL,created TEXT NOT NULL)')
                 con.execute('CREATE TABLE IF NOT EXISTS chat_turns(id TEXT PRIMARY KEY,project TEXT NOT NULL,session TEXT NOT NULL,request_id TEXT NOT NULL,payload TEXT NOT NULL,document TEXT NOT NULL,UNIQUE(project,session,request_id))')
                 con.execute('CREATE TABLE IF NOT EXISTS generation_events(generation TEXT NOT NULL,project TEXT NOT NULL,seq INTEGER NOT NULL,document TEXT NOT NULL,PRIMARY KEY(generation,seq))')
+                con.execute('CREATE TABLE IF NOT EXISTS analysis_settings(id INTEGER PRIMARY KEY,document TEXT NOT NULL)')
                 yield con
         finally:con.close()
     def templates(self):
@@ -129,12 +149,14 @@ class AnalysisService:
         plan=self.plan(job,question,template,history)
         return plan.message('map',sources=plan.chunks[0],output_bytes=plan.report_budget),plan.sources,plan.coverage
     def plan(self,job,question,template,history):
-        try:return AnalysisPlan(job['transcript'],question,template,history,self.api_config.get('input_budget_bytes',DEFAULT_INPUT_BYTES),self.api_config.get('max_output_tokens',1536))
+        self.load_preferences()
+        limits=budgets({**self.preferences,**self.api_config})
+        try:return AnalysisPlan(job['transcript'],question,template,history,limits['input_budget_bytes'],limits['max_output_tokens'],limits['max_output_bytes'],limits)
         except ValueError as error:raise HTTPException(400,str(error))
     def start(self,project,session,payload):
         self.session(project,session)
         question=text(payload.get('question'),'问题',4000);request_id=text(payload.get('request_id'),'请求标识',100)
-        original=dict(question=question,template_id=payload.get('template_id','analyst'),template_version=payload.get('template_version'),allow_text_upload=payload.get('allow_text_upload'),destination_fingerprint=payload.get('destination_fingerprint'),transcript_digest=payload.get('transcript_digest'),analysis_plan_digest=payload.get('analysis_plan_digest'))
+        original=dict(question=question,template_id=payload.get('template_id','analyst'),template_version=payload.get('template_version'),allow_text_upload=payload.get('allow_text_upload'),consent_mode=payload.get('consent_mode'),destination_fingerprint=payload.get('destination_fingerprint'),transcript_digest=payload.get('transcript_digest'),analysis_plan_digest=payload.get('analysis_plan_digest'))
         with self.lock:
             with self.db() as con:existing=con.execute('SELECT payload,document FROM chat_turns WHERE project=? AND session=? AND request_id=?',(project,session,request_id)).fetchone()
             if existing:
@@ -151,6 +173,8 @@ class AnalysisService:
             except (SummaryUnavailable,RuntimeError,ValueError) as error:
                 provider.close();raise HTTPException(409,str(error))
             digest=hashlib.sha256(encode(job['transcript']).encode()).hexdigest()
+            if payload.get('consent_mode')=='configured' and self.approved_destination!=getattr(provider,'fingerprint',None):
+                provider.close();raise HTTPException(409,'请在分析服务设置中同意向当前目的地发送文字；未发送内容。')
             if getattr(provider,'requires_text_consent',False) and (payload.get('allow_text_upload') is not True or payload.get('destination_fingerprint')!=provider.fingerprint or payload.get('transcript_digest')!=digest or payload.get('analysis_plan_digest')!=plan.digest):
                 provider.close();raise HTTPException(409,'请先确认本项目文字范围及当前API目的地；未发送内容。')
             identifier=uuid.uuid4().hex
@@ -198,7 +222,9 @@ class AnalysisService:
             with self.lock:
                 cancelled=run['cancel'].is_set() or isinstance(error,InterruptedError)
                 run['document'].update(state='cancelled' if cancelled else 'failed',stage='cancelled' if cancelled else 'failed',result=None,error='分析已取消。' if cancelled else str(error),error_code=getattr(error,'code','cancelled' if cancelled else 'analysis_failed'),retryable=getattr(error,'retryable',False),retry_after_s=getattr(error,'retry_after_s',None))
-                self.terminal(run,run['document']['state'],error=run['document']['error'],error_code=run['document']['error_code'],retryable=run['document']['retryable'],retry_after_s=run['document']['retry_after_s'])
+                partial=getattr(error,'partial_result',None)
+                if partial:run['document']['partial_result']=partial
+                self.terminal(run,run['document']['state'],error=run['document']['error'],error_code=run['document']['error_code'],retryable=run['document']['retryable'],retry_after_s=run['document']['retry_after_s'],partial_result=partial)
         finally:
             try:run['provider'].close()
             finally:
@@ -225,7 +251,7 @@ class AnalysisService:
             runs=list(self.runs.values())
             for run in runs:run['cancel'].set()
         for run in runs:run['thread'].join(15)
-        with self.lock:self.api_config={}
+        with self.lock:self.api_config={};self.preferences_root=None;self.approved_destination=None
 
 def install_analysis(app,data,lookup,folder,gpu_lock):
     service=AnalysisService(data,lookup,folder,gpu_lock)

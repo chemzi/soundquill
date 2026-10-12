@@ -12,3 +12,14 @@ test('fragmented NDJSON stream decodes UTF8 and rejects interrupted line',async(
  await readEvents(response,event=>seen.push(event),new AbortController().signal);assert.deepEqual(seen,[{text:'中文',seq:1}]);
  await assert.rejects(readEvents(new Response('{"seq":1}'),()=>{},new AbortController().signal),/不完整/);
 });
+test('large complete events and batches preserve text beyond old 150k event cap',async()=>{
+ const text='中文完整结果。'.repeat(30000),events=[{text,seq:1},{text,seq:2}];
+ const body=events.map(e=>JSON.stringify(e)+'\n').join(''),seen=[];
+ await readEvents(new Response(body),e=>seen.push(e),new AbortController().signal,{maxEventBytes:2097152});
+ assert.deepEqual(seen,events);
+ await assert.rejects(readEvents(new Response(body),()=>{},new AbortController().signal,{maxEventBytes:1024}),/预算/);
+});
+test('incomplete UTF8 is rejected instead of silently replacing Chinese bytes',async()=>{
+ const raw=new Uint8Array([123,34,120,34,58,34,228,184]);
+ await assert.rejects(readEvents(new Response(raw),()=>{},new AbortController().signal));
+});

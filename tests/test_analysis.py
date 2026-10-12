@@ -134,6 +134,7 @@ def test_storage_changes_only_new_projects_and_legacy_exports(analysis,monkeypat
 def test_context_coverage_and_external_configuration_error(analysis,monkeypatch):
     module,service,client,ids,release,_,_,_=analysis
     job=module.lookup(ids[0]);job['transcript']={'duration':40,'segments':[{'text':'项目讨论'+('内容'*150),'start':i*2,'end':i*2+2} for i in range(20)]};module.save(job)
+    service.load_preferences();service.api_config={'input_budget_bytes':4096}
     messages,sources,coverage=service.messages(job,'问题',service.template('analyst'),[])
     assert coverage['included_segments']==20 and coverage['mode']=='full-chunked' and coverage['source_chunks']>1
     assert len(json.dumps(messages,ensure_ascii=False))<4000
@@ -160,7 +161,7 @@ def test_long_cloud_consent_snapshot_retry_replay_and_secret_exclusion(analysis,
     module,service,client,ids,_,_,_,tmp=analysis
     from backend.providers import OpenAICompatibleProvider
     job=module.lookup(ids[0]);job['transcript']={'duration':4,'segments':[{'text':'首段事实。'*1000,'start':0,'end':2},{'text':'后段事实。'*1000+'最终确认API。','start':2,'end':4}]};module.save(job)
-    client.post('/api/settings/analysis',json={'base_url':'https://example.invalid/v1','model':'user-model','api_key':'mock-only-key'})
+    client.post('/api/settings/analysis',json={'base_url':'https://example.invalid/v1','model':'user-model','api_key':'mock-only-key','input_budget_bytes':8192})
     calls=[]
     def handler(request):
         payload=json.loads(json.loads(request.content)['messages'][1]['content']);calls.append(payload)

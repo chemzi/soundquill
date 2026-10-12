@@ -77,14 +77,14 @@ def source_chunks(transcript,limit=2800):
     if current:groups.append(current)
     return sources,groups
 
-def validate(output,sources):
-    if not isinstance(output,dict) or not isinstance(output.get('points'),list) or not 1<=len(output['points'])<=40:
+def validate(output,sources,max_points=40,max_claim_chars=1000):
+    if not isinstance(output,dict) or not isinstance(output.get('points'),list) or not 1<=len(output['points'])<=max_points:
         raise ValueError('摘要结构无效，未发布结果。')
     points=[]
     for point in output['points']:
         claim=point.get('claim') if isinstance(point,dict) else None
         citations=point.get('citations') if isinstance(point,dict) else None
-        if not isinstance(claim,str) or not claim.strip() or len(claim)>1000 or not isinstance(citations,list) or not 1<=len(citations)<=8:
+        if not isinstance(claim,str) or not claim.strip() or len(claim)>max_claim_chars or not isinstance(citations,list) or not 1<=len(citations)<=8:
             raise ValueError('摘要必须为每条结论提供来源引用。')
         verified=[]
         for citation in citations:

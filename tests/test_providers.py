@@ -49,7 +49,7 @@ def test_partial_stream_model_error_truncation_cancel_and_disconnect():
         provider=OpenAICompatibleProvider('https://example.invalid/v1','user-model','mock-only-key',transport=httpx.MockTransport(lambda request:httpx.Response(200,text=body)))
         with pytest.raises((AnalysisAPIError,ValueError)):provider.generate([],threading.Event())
         provider.close()
-    cancel=threading.Event();body='data: {"choices":[{"delta":{"content":"{}"}}]}\n\ndata: [DONE]\n'
+    cancel=threading.Event();body='data: {"choices":[{"delta":{"content":"{}"}}]}\n\ndata: [DONE]\n\n'
     provider=OpenAICompatibleProvider('https://example.invalid/v1','user-model','mock-only-key',transport=httpx.MockTransport(lambda request:httpx.Response(200,text=body)))
     with pytest.raises(InterruptedError):provider.generate_stream([],cancel,lambda value:cancel.set())
     provider.close()

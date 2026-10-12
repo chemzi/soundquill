@@ -77,7 +77,9 @@ def slow_tcp(mode):
                 if mode!='silent-headers':
                     self.send_response(200);self.send_header('Content-Type','text/event-stream');self.end_headers();self.wfile.flush()
                     if mode=='line':self.wfile.write(b'data: ');self.wfile.flush()
-                    elif mode=='oversized-event':self.wfile.write(b'data: '+b'x'*150001);self.wfile.flush()
+                    elif mode=='oversized-event':
+                        from backend.providers import MAX_EVENT_BYTES
+                        self.wfile.write(b'data: '+b'x'*(MAX_EVENT_BYTES+1));self.wfile.flush()
                     elif mode=='oversized-stream':self.wfile.write(b': ignored\n'*300);self.wfile.flush()
                 self.connection.settimeout(.02)
                 while not stop.is_set():
@@ -125,9 +127,10 @@ def test_cancel_real_tcp_stops_without_line_and_releases_scheduler(analysis,monk
 @pytest.mark.parametrize('mode',['line','silent-body','silent-headers'])
 def test_independent_total_deadline_closes_real_tcp(analysis,monkeypatch,mode):
     import backend.providers as module
-    monkeypatch.setattr(module,'REQUEST_TOTAL_SECONDS',.25)
     with slow_tcp(mode) as (port,entered,closed):
-        service,client,project,sid=configure(analysis,monkeypatch,lambda config:OpenAICompatibleProvider(**config,transport=LoopbackTransport(port)))
+        def bounded(config):
+            provider=OpenAICompatibleProvider(**config,transport=LoopbackTransport(port));provider.request_timeout_seconds=.25;return provider
+        service,client,project,sid=configure(analysis,monkeypatch,bounded)
         began=time.monotonic();gid=submit(client,project,sid,**approve(client,project,sid)).json()['generation_id']
         assert entered.wait(2);wait(service,gid)
         assert time.monotonic()-began<2 and closed.wait(1)
