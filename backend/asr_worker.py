@@ -52,9 +52,9 @@ import wave
 from importlib.metadata import version, PackageNotFoundError
 from pathlib import Path
 try:
-    from .asr_checkpoint import ChunkStore, atomic_json, file_sha, model_identity, read_json, require_active
+    from .asr_checkpoint import ChunkStore, atomic_json, encode, file_sha, model_identity, read_json, require_active
 except ImportError:
-    from asr_checkpoint import ChunkStore, atomic_json, file_sha, model_identity, read_json, require_active
+    from asr_checkpoint import ChunkStore, atomic_json, encode, file_sha, model_identity, read_json, require_active
 
 def blocked(*args, **kwargs):
     raise RuntimeError('SoundQuill offline worker: network/install disabled')
@@ -78,6 +78,8 @@ def main():
     parser.add_argument('--provider', choices=['nano', 'sensevoice'], default='nano')
     parser.add_argument('--job-root')
     parser.add_argument('--attempt-id')
+    parser.add_argument('--input-receipt')
+    parser.add_argument('--fingerprint-only',action='store_true')
     args = parser.parse_args()
     job_root=Path(args.job_root or Path(args.output).parent)
     job_root.mkdir(parents=True,exist_ok=True)
@@ -116,6 +118,15 @@ def main():
                 'worker_sha256':file_sha(__file__),'torch_version':package_version('torch'),'funasr_version':package_version('funasr')}
     if args.provider=='nano':
         descriptor['alignment_code_sha256']={name:file_sha(Path(config['nano_code'])/name) for name in REVIEWED_ALIGNMENT}
+    receipt=read_json(args.input_receipt) if args.input_receipt else None
+    if receipt:
+        if receipt.get('audio_sha256')!=descriptor['audio_sha256'] or receipt.get('frames')!=frames:
+            raise ValueError('输入准备凭据与实际音轨不一致，未复用检查点。')
+        bound={key:receipt.get(key) for key in ('source_sha256','strategy','audio_sha256','frames')}
+        if not isinstance(receipt.get('strategy'),dict) or receipt.get('prepared_identity')!=hashlib.sha256(encode(bound)).hexdigest():
+            raise ValueError('输入准备凭据的策略/帧身份不完整，未复用检查点。')
+        descriptor['input_preparation']={key:receipt.get(key) for key in ('source_sha256','strategy','prepared_identity')}
+    else:descriptor['input_preparation']={'mode':'legacy-unbound-v1'}
     previous=read_json(job_root/'asr_checkpoint_current.json')
     store=ChunkStore(job_root,descriptor)
     chunks=[store.load(i,begin,min(chunk_frames,frames-begin),rate) for i,begin in enumerate(range(0,frames,chunk_frames))]
@@ -126,6 +137,9 @@ def main():
                     'total_chunks':total,'resumed_chunks':resumed,'checkpoint_signature':store.signature,
                     'checkpoint_configuration_changed':bool(previous and previous.get('signature')!=store.signature)})
     progress()
+    if args.fingerprint_only:
+        stage('fingerprint_ready')
+        return
     saved_engine=store.engine()
     if resumed==total and saved_engine:
         stage('serializing')

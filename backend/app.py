@@ -22,6 +22,7 @@ from .external_process import spawn
 from .process_diagnostics import record as record_process
 from .asr_checkpoint import atomic_json, read_json, file_sha, durable_count, cancel_attempt, ProgressWatchdog
 from .transcript import normalize, render_srt, render_vtt
+from .media_integrity import prepare_audio,playback_media,AudioIntegrityError
 
 ALLOWED = {'.mp4','.mkv','.mov','.mp3','.wav'}
 ORIGINS = {'http://127.0.0.1:1420','http://localhost:1420','http://127.0.0.1:8765','tauri://localhost','http://tauri.localhost'}
@@ -54,7 +55,7 @@ async def lifespan(app):
             await asyncio.to_thread(thread.join, 15)
     app.state.session_capability = None
 
-app = FastAPI(title='SoundQuill', version='0.1.5-r7', lifespan=lifespan)
+app = FastAPI(title='SoundQuill', version='0.1.6-r8', lifespan=lifespan)
 DATA.mkdir(parents=True,exist_ok=True)
 jobs = {}
 jobs_registry_lock = threading.RLock()
@@ -239,30 +240,13 @@ def process_job(job):
             job['probe_reused']=True
         if not any(s.get('codec_type')=='audio' for s in media.get('streams',[])):
             raise ValueError('该文件没有音轨，未调用ASR或生成导出。')
-        audio = job['folder']/'audio.wav'
         job['stage']='checking_audio';save(job)
-        reuse=False
-        if job.get('reuse_audio') and audio.is_file():
-            receipt=read_json(job['folder']/'audio-receipt.json')
-            if receipt:
-                reuse=receipt.get('source_sha256')==file_sha(source) and receipt.get('audio_sha256')==file_sha(audio)
-            else:
-                # Legacy job media is immutable; verify its original probe size
-                # and ordering before accepting an r6 WAV without a receipt.
-                reuse=str(source.stat().st_size)==str(media.get('format',{}).get('size')) and source.stat().st_mtime_ns<=audio.stat().st_mtime_ns
-        if not reuse:
-            run_process(job,[binary('ffmpeg'),'-v','error','-nostdin','-y','-i',str(source),'-map','0:a:0','-ac','1','-ar','16000','-c:a','pcm_s16le',str(audio)],'extracting',300)
-        import wave
-        with wave.open(str(audio),'rb') as wav:
-            if wav.getnchannels()!=1 or wav.getframerate()!=16000 or wav.getsampwidth()!=2:
-                raise ValueError('已有音轨不是有效16kHz单声道PCM，未自动覆盖；请检查音轨。')
-            duration = wav.getnframes()/wav.getframerate()
-        if duration <= 0:
-            raise ValueError('音轨为空，已停止。')
+        audio,input_receipt,preparation,reuse=prepare_audio(job['folder'],source,media,
+            lambda args,stage,timeout:run_process(job,args,stage,timeout),binary,reuse=job.get('reuse_audio',False))
+        duration=preparation['duration_s']
         job['duration'] = duration
         job['audio_reused'] = reuse
-        atomic_json(job['folder']/'audio-receipt.json',{'source_sha256':file_sha(source),'audio_sha256':file_sha(audio),
-                    'sample_rate':16000,'channels':1,'sample_width':2})
+        job['input_preparation']=preparation
         job['stage'] = 'waiting_gpu'
         save(job)
         while not gpu_lock.acquire(timeout=0.1):
@@ -276,7 +260,8 @@ def process_job(job):
             atomic_json(job['folder']/'asr_attempt.json',{'attempt_id':attempt_id})
             run_process(job,[config['asr_python'],'-B',str(ASR_WORKER),'--config',str(runtime_config_path()),
                              '--audio',str(audio),'--output',str(output),'--provider',job['provider'],
-                             '--job-root',str(job['folder']),'--attempt-id',attempt_id],'transcribing',None)
+                             '--job-root',str(job['folder']),'--attempt-id',attempt_id,
+                             '--input-receipt',str(input_receipt)],'transcribing',None)
         finally:
             gpu_lock.release()
         raw = json.loads(output.read_text(encoding='utf-8'))
@@ -311,10 +296,10 @@ def process_job(job):
 def health():
     try:
         config = runtime_config()
-        return {'ready':True,'version':'0.1.5-r7','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
+        return {'ready':True,'version':'0.1.6-r8','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
     except Exception as error:
-        return {'ready':False,'version':'0.1.5-r7','error':str(error),'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
+        return {'ready':False,'version':'0.1.6-r8','error':str(error),'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
 
 @app.get('/api/jobs')
 def history():
@@ -402,7 +387,7 @@ def resume_info(identifier: str):
     legacy=old_progress.get('completed_chunks',0) if not old_progress.get('attempt_id') else 0
     return {
         'available':public['state'] in ('failed','cancelled') and (folder/('input'+public['extension'])).is_file(),
-        'audio_available':(folder/'audio.wav').is_file(),'durable_chunks':durable,
+        'audio_available':(folder/'audio.wav').is_file() or bool(read_json(folder/'audio_current.json')),'durable_chunks':durable,
         'legacy_unrecoverable_chunks':max(0,legacy-durable),
         'mode':'checkpoint' if durable else 'audio-only',
         'message':'仅补未完成段；开始前校验音轨与模型配置。' if durable else
@@ -449,7 +434,9 @@ def export(identifier: str, extension: str):
 @app.get('/api/jobs/{identifier}/media')
 def job_media(identifier: str):
     job = lookup(identifier)
-    return FileResponse(project_folder(job)/('input'+job['extension']))
+    try:path=playback_media(project_folder(job),job['extension'])
+    except AudioIntegrityError as error:raise HTTPException(409,str(error)) from None
+    return FileResponse(path)
 
 def save_summary(run):
     fields={'summary_status':run['state'],'summary_error':run.get('error'),'summary_progress':run.get('progress'),
