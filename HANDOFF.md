@@ -141,6 +141,10 @@ ExitRequested/Exit回调发送shutdown，Python执行现有lifespan取消/等待
 
 ## v0.1.4-r2 安全与预算修复
 
+r6有限真实可用性验证完成：构建来源固定2e3bd3716c9c62c166884ca243bb77850e66dd62，冻结代码验证ASR stdin=DEVNULL及早期入口/Popen/PID/serialize标记。只跑一次原公开5.632秒媒体，32.156秒完成；非空可读文字、单段0.78–5.16真实CTC时间戳、raw3184字节/transcript6122字节/SRT80字节验证通过。阶段采样约1秒imports、17.8秒model_loading、28秒chunk_inference、30.6秒worker completed；快速chunk_completed/serializing未分别采到，实际结果文件证明序列化完成，未伪造时刻。所有保留子进程句柄及分类退出记录均0，后台正常关闭；未重复无关测试或无模型对照。
+
+真实ASR通过后才构建独立r6 NSIS内部候选，14,411,943字节，SHA256 f1a2c2c0c50c2a8d0154a5e2df150b3727b5aea232911dfec3a67dbe3dfad8c1。离线复用官方既有工具/依赖；独立复制编译缓存，不复用旧desktop exe硬链接，旧r3/r4/r5 installer哈希保持。源码/资源provenance、96解包载荷、前端dist、notice与标准NSS戳一致，包内后台逐字节等于此次实测后台。源码构建SHA仍2e3，后续仅文档提交不重标安装器。交付安装器/TXT/公开转写/时间戳/SRT/manifest在本机醒目r6目录；完整原始证据保留。未运行安装器/部署/上传/推送/模型下载或分析API，不动用户GUI/密钥/数据/系统设置。产品版本0.1.4、r6候选标签，debug/NotSigned、已有本机ASR环境依赖；原生GUI/现装升级/长音视频/综合准确率/真实API/公开再分发及旧首次GUI失败触发仍未验收。
+
 stdin对照及源码修复：恢复后先确认无已有stdin对照工件/进程，使用ba3bba4既有冻结exe与同一个无模型worker，两组各一次且各45秒上限；不经过API，真实backend读取控制pipe，控制器从PYZ提取原样external_process边界并按同一DLL目录/工作目录创建worker。此机制对照不等于冻结backend的API任务调度或ASR验收。继承组15秒无入口，关闭owner writer后78ms入口；DEVNULL组入口在Popen返回后154ms出现、仍未关闭owner。两组后台/venv启动器/基解释器均退出0（完整PID仅在本机证据）。Popen持有venv启动器process handle，实际Python基进程另有PID/handle；不表示重复worker。两个原stdin句柄对应同一底层owner管道，DEVNULL解除共享。
 
 仅在对照证实后修改app.run_process：transcribing的stdin=DEVNULL，其他stage仍None；无交互ASR只需文件参数，不读取所属生命周期管道。追加真实Windows管道回归，使用已有外部Python和无模型脚本，owner reader仍阻塞时worker完成并退出0，证明是实际执行行为而非只断言mock参数。目标套件11 passed/1.70秒。无依赖/系统设置/用户GUI/Key改动，无模型/推理/API/完整转写重跑，无打包或安装。源码修复尚未进入原冻结包；本机stdin-boundary-ab包含原始events/result、输出和两层进程退出证据，未提交日志/个人路径。
