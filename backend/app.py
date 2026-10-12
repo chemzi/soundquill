@@ -132,6 +132,7 @@ def run_process(job, command, stage, timeout=300, persist=None):
             record_process(job['folder'], stage, 'creating')
             try:
                 process = spawn(command, external=stage in ('probing','extracting','transcribing'), stdout=log, stderr=subprocess.STDOUT, env=child_env,
+                                           stdin=subprocess.DEVNULL if stage == 'transcribing' else None,
                                            creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
             except Exception:
                 record_process(job['folder'], stage, 'launch_failed', reason='spawn_error')

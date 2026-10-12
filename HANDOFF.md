@@ -141,6 +141,10 @@ ExitRequested/Exit回调发送shutdown，Python执行现有lifespan取消/等待
 
 ## v0.1.4-r2 安全与预算修复
 
+stdin对照及源码修复：恢复后先确认无已有stdin对照工件/进程，使用ba3bba4既有冻结exe与同一个无模型worker，两组各一次且各45秒上限；不经过API，真实backend读取控制pipe，控制器从PYZ提取原样external_process边界并按同一DLL目录/工作目录创建worker。此机制对照不等于冻结backend的API任务调度或ASR验收。继承组15秒无入口，关闭owner writer后78ms入口；DEVNULL组入口在Popen返回后154ms出现、仍未关闭owner。两组后台/venv启动器/基解释器均退出0（完整PID仅在本机证据）。Popen持有venv启动器process handle，实际Python基进程另有PID/handle；不表示重复worker。两个原stdin句柄对应同一底层owner管道，DEVNULL解除共享。
+
+仅在对照证实后修改app.run_process：transcribing的stdin=DEVNULL，其他stage仍None；无交互ASR只需文件参数，不读取所属生命周期管道。追加真实Windows管道回归，使用已有外部Python和无模型脚本，owner reader仍阻塞时worker完成并退出0，证明是实际执行行为而非只断言mock参数。目标套件11 passed/1.70秒。无依赖/系统设置/用户GUI/Key改动，无模型/推理/API/完整转写重跑，无打包或安装。源码修复尚未进入原冻结包；本机stdin-boundary-ab包含原始events/result、输出和两层进程退出证据，未提交日志/个人路径。
+
 恢复连接后的单次ASR结论：没有遗留进程/旧提交后，复用已完成ba3bba4冻结产物，来源/96载荷/实际early-entry与Popen/PID/serializing模块门禁通过，未重建或重复已过单测。公开短样本295.484秒无结果，受控退出；worker入口延迟294.920秒、仅在关闭阶段出现，随后imports、208ms内取消，没有进入模型加载/推理/序列化。后台栈在run_process监控子进程，control线程读取owner stdin；启动器和基解释器真实创建已证实。全部测试进程结束，基解释器退出码未留存但PID清理后不存在；没有SRT/时间戳验收。下一步建议仅无模型、同形stdin与DEVNULL启动对照，未执行或改依赖，不再自动延长ASR。本机报告包含到限与收尾阶段区别、公开样本哈希、实际命令行与access violation官方解释；日志和个人路径未入Git。冻结来源固定ba3bba4，后续仅文档提交不能把EXE重标为新源码。
 
 后续一次后台端到端授权：38e67f之后只补默认关闭的SOUNDQUILL_ASR_TRACE_STACK诊断开关，冻结后台/worker在明确指定的本次隔离目录保存20秒周期栈，结束时取消并释放；worker新增serializing阶段并刷新结果文件。10项针对性回归通过。后台重新冻结到独立目录，不打完整安装器；同一公开短样本/已有模型最多300秒只跑一次，失败按确切阶段/栈停止。旧无模型诊断的Windows异常报告需按线程、后续阶段与退出0解释，不更换依赖；结果与固定源码/产物门禁在本机交接，不提前声称可用。

@@ -28,6 +28,7 @@ def test_creation_boundary_and_file_output_are_observable(tmp_path, monkeypatch)
         assert [r['event'] for r in rows(tmp_path)]==['creating']
         assert options['stdout'].fileno() >= 0
         assert options['stderr']==module.subprocess.STDOUT
+        assert options['stdin']==module.subprocess.DEVNULL
         return Process()
     monkeypatch.setattr(module,'spawn',spawn)
     module.run_process(job,['synthetic-private-argv'],'transcribing',persist=lambda j:persisted.append(j['stage']))
@@ -128,3 +129,32 @@ def test_stack_setup_failure_closes_its_file(tmp_path,monkeypatch):
     monkeypatch.setitem(sys.modules,'faulthandler',types.SimpleNamespace(enable=fail))
     with pytest.raises(RuntimeError):asr_worker.start_stack_diagnostics(str(tmp_path/'raw.json'))
     assert streams[0].closed
+
+@pytest.mark.skipif(os.name!='nt',reason='Windows inherited pipe startup regression')
+def test_asr_starts_while_owner_stdin_reader_remains_blocked(tmp_path):
+    import ctypes,msvcrt
+    from ctypes import wintypes
+    module,job=fixture(tmp_path)
+    python=os.environ.get('SOUNDQUILL_TEST_ASR_PYTHON',sys.executable)
+    assert Path(python).is_file()
+    script=tmp_path/'no_model.py';entry=tmp_path/'entry.json'
+    script.write_text("import json,os,sys\nwith open(sys.argv[1],'w') as f:\n f.write(json.dumps({'pid':os.getpid()}));f.flush();os.fsync(f.fileno())\n",encoding='utf-8')
+    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+    kernel.GetStdHandle.argtypes=[wintypes.DWORD];kernel.GetStdHandle.restype=wintypes.HANDLE
+    kernel.SetStdHandle.argtypes=[wintypes.DWORD,wintypes.HANDLE];kernel.SetStdHandle.restype=wintypes.BOOL
+    original=kernel.GetStdHandle(wintypes.DWORD(-10).value)
+    read_fd,write_fd=os.pipe();reader=os.fdopen(read_fd,'rb',buffering=0);writer=os.fdopen(write_fd,'wb',buffering=0)
+    reading=threading.Event();released=threading.Event()
+    def owner():
+        reading.set();reader.read(1);released.set()
+    thread=threading.Thread(target=owner,daemon=True);thread.start();assert reading.wait(1)
+    try:
+        assert kernel.SetStdHandle(wintypes.DWORD(-10).value,wintypes.HANDLE(msvcrt.get_osfhandle(reader.fileno())))
+        module.run_process(job,[python,'-B','-u',str(script),str(entry)],'transcribing',timeout=5,persist=lambda j:None)
+        assert entry.is_file() and json.loads(entry.read_text())['pid']>0
+        assert not released.is_set()  # Worker completed before owner stdin EOF.
+        assert rows(tmp_path)[-1]['reason']=='normal_exit' and rows(tmp_path)[-1]['exit_code']==0
+    finally:
+        kernel.SetStdHandle(wintypes.DWORD(-10).value,original)
+        writer.close();thread.join(1);reader.close()
+    assert released.is_set()
