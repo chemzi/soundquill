@@ -104,7 +104,8 @@ def test_worker_entry_precedes_argparse_or_heavy_imports(tmp_path,monkeypatch):
     with pytest.raises(RuntimeError,match='stop before argparse'):exec(compile(source.read_text(encoding='utf-8'),str(source),'exec'),namespace)
     entry=json.loads((tmp_path/'asr_entry.json').read_text())
     assert entry['stage']=='python_entry' and entry['pid']==os.getpid()
-    assert set(entry)=={'stage','pid','timestamp_unix_ms'}
+    assert set(entry)=={'stage','pid','timestamp_unix_ms','attempt_id'}
+    assert entry['attempt_id']==''
     assert not (tmp_path/'asr-stacks.txt').exists()
 
 def test_opt_in_stack_timer_is_non_exiting_and_released(tmp_path,monkeypatch):

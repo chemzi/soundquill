@@ -28,8 +28,12 @@ _trace_stream = None
 if __name__ == '__main__':
     try:
         _output = sys.argv[sys.argv.index('--output') + 1]
-        with open(os.path.join(os.path.dirname(_output), 'asr_entry.json'), 'w', encoding='utf-8') as _entry:
-            _entry.write('{"stage":"python_entry","pid":%d,"timestamp_unix_ms":%d}' % (os.getpid(), int(time.time()*1000)))
+        _root = sys.argv[sys.argv.index('--job-root') + 1] if '--job-root' in sys.argv else os.path.dirname(_output)
+        _attempt = sys.argv[sys.argv.index('--attempt-id') + 1] if '--attempt-id' in sys.argv else ''
+        if any(c not in '0123456789abcdef' for c in _attempt):
+            _attempt = ''
+        with open(os.path.join(_root, 'asr_entry.json'), 'w', encoding='utf-8') as _entry:
+            _entry.write('{"stage":"python_entry","pid":%d,"timestamp_unix_ms":%d,"attempt_id":"%s"}' % (os.getpid(), int(time.time()*1000), _attempt))
             _entry.flush()
             os.fsync(_entry.fileno())
     except (ValueError, IndexError, OSError):
@@ -43,7 +47,14 @@ import argparse
 import hashlib
 import json
 import socket
+import uuid
+import wave
+from importlib.metadata import version, PackageNotFoundError
 from pathlib import Path
+try:
+    from .asr_checkpoint import ChunkStore, atomic_json, file_sha, model_identity, read_json, require_active
+except ImportError:
+    from asr_checkpoint import ChunkStore, atomic_json, file_sha, model_identity, read_json, require_active
 
 def blocked(*args, **kwargs):
     raise RuntimeError('SoundQuill offline worker: network/install disabled')
@@ -65,17 +76,63 @@ def main():
     parser.add_argument('--audio', required=True)
     parser.add_argument('--output', required=True)
     parser.add_argument('--provider', choices=['nano', 'sensevoice'], default='nano')
+    parser.add_argument('--job-root')
+    parser.add_argument('--attempt-id')
     args = parser.parse_args()
-    stage_file=Path(args.output).parent/'asr_stage.json'
-    def stage(name):
-        with stage_file.open('w',encoding='utf-8') as target:
-            target.write(json.dumps({'stage':name,'pid':os.getpid(),'timestamp_unix_ms':int(time.time()*1000)}))
-            target.flush();os.fsync(target.fileno())
+    job_root=Path(args.job_root or Path(args.output).parent)
+    job_root.mkdir(parents=True,exist_ok=True)
+    attempt_id=args.attempt_id or uuid.uuid4().hex
+    if args.attempt_id is None:
+        atomic_json(job_root/'asr_attempt.json',{'attempt_id':attempt_id})
+    require_active(job_root,attempt_id)
+    def stage(name,**fields):
+        require_active(job_root,attempt_id)
+        value={'stage':name,'pid':os.getpid(),'timestamp_unix_ms':int(time.time()*1000),'attempt_id':attempt_id,**fields}
+        atomic_json(job_root/'asr_stage.json',value)
+        with (job_root/'asr-stage-events.jsonl').open('a',encoding='utf-8') as target:
+            target.write(json.dumps(value)+'\n');target.flush();os.fsync(target.fileno())
     stage('worker_entry')
     config = json.loads(Path(args.config).read_text(encoding='utf-8-sig'))
     if args.provider == 'nano':
         check_alignment_source(config)
     output = Path(args.output)
+    output.parent.mkdir(parents=True,exist_ok=True)
+    stage('fingerprinting')
+    with wave.open(args.audio,'rb') as source:
+        rate,frames,channels=source.getframerate(),source.getnframes(),source.getnchannels()
+    if channels!=1 or rate!=16000 or frames<=0:
+        raise ValueError('转写音轨必须是有效16kHz单声道PCM，不沿用其他音轨的检查点。')
+    chunk_frames=rate*20
+    total=(frames+chunk_frames-1)//chunk_frames
+    def package_version(name):
+        try:return version(name)
+        except PackageNotFoundError:return 'unavailable'
+    model_path=Path(config[f'{args.provider}_model'])
+    descriptor={'audio_sha256':file_sha(args.audio),'frames':frames,'sample_rate':rate,'channels':channels,
+                'chunk_frames':chunk_frames,'provider':args.provider,'model_path':str(model_path.resolve()),
+                'model_config_sha256':file_sha(model_path/'config.yaml'),
+                'model_content_sha256':model_identity(model_path),
+                'model_revision':config.get(f'{args.provider}_revision','local-cache-revision-unverified'),
+                'worker_sha256':file_sha(__file__),'torch_version':package_version('torch'),'funasr_version':package_version('funasr')}
+    if args.provider=='nano':
+        descriptor['alignment_code_sha256']={name:file_sha(Path(config['nano_code'])/name) for name in REVIEWED_ALIGNMENT}
+    previous=read_json(job_root/'asr_checkpoint_current.json')
+    store=ChunkStore(job_root,descriptor)
+    chunks=[store.load(i,begin,min(chunk_frames,frames-begin),rate) for i,begin in enumerate(range(0,frames,chunk_frames))]
+    resumed=sum(chunk is not None for chunk in chunks)
+    def progress():
+        completed=sum(chunk is not None for chunk in chunks)
+        atomic_json(job_root/'asr_progress.json',{'attempt_id':attempt_id,'completed_chunks':completed,
+                    'total_chunks':total,'resumed_chunks':resumed,'checkpoint_signature':store.signature,
+                    'checkpoint_configuration_changed':bool(previous and previous.get('signature')!=store.signature)})
+    progress()
+    saved_engine=store.engine()
+    if resumed==total and saved_engine:
+        stage('serializing')
+        require_active(job_root,attempt_id)
+        atomic_json(output,{'chunks':chunks,'engine':saved_engine,'attempt_id':attempt_id,'resumed_chunks':resumed})
+        stage('completed')
+        return
     cache = output.parent / 'cache'
     for key in ('HF_HOME','HUGGINGFACE_HUB_CACHE','MODELSCOPE_CACHE','TORCH_HOME','NUMBA_CACHE_DIR','MPLCONFIGDIR','XDG_CACHE_HOME'):
         os.environ[key] = str(cache / key.lower())
@@ -117,22 +174,24 @@ def main():
         raise RuntimeError('ASR没有使用预期CUDA设备。')
     torch.cuda.synchronize()
     load_s = time.perf_counter() - started
-    audio, rate = sf.read(args.audio, dtype='float32')
-    total = (len(audio) + rate * 20 - 1) // (rate * 20)
-    chunks = []
     infer_started = time.perf_counter()
-    for number, begin in enumerate(range(0, len(audio), rate * 20)):
-        chunk_path = output.parent / 'asr_chunk.wav'
-        sf.write(str(chunk_path), audio[begin:begin+rate*20], rate, subtype='PCM_16')
-        with torch.inference_mode():
-            stage('chunk_inference')
-            result = engine.generate(input=[str(chunk_path)], cache={}, language='中文' if args.provider == 'nano' else 'zh',
-                                     itn=True, use_itn=True, batch_size=1, disable_pbar=True)
-        torch.cuda.synchronize()
-        chunks.append({'offset': begin/rate, 'duration':len(audio[begin:begin+rate*20])/rate, 'output': result})
-        progress = {'completed_chunks': number+1, 'total_chunks': total}
-        (output.parent / 'asr_progress.json').write_text(json.dumps(progress), encoding='utf-8')
-        stage('chunk_completed')
+    with sf.SoundFile(args.audio) as source:
+        for number,begin in enumerate(range(0,frames,chunk_frames)):
+            if chunks[number] is not None:
+                continue
+            require_active(job_root,attempt_id)
+            count=min(chunk_frames,frames-begin)
+            source.seek(begin);audio=source.read(count,dtype='float32')
+            chunk_path=output.parent/'asr_chunk.wav'
+            sf.write(str(chunk_path),audio,rate,subtype='PCM_16')
+            with torch.inference_mode():
+                stage('chunk_inference',chunk_index=number,total_chunks=total)
+                result=engine.generate(input=[str(chunk_path)],cache={},language='中文' if args.provider=='nano' else 'zh',
+                                       itn=True,use_itn=True,batch_size=1,disable_pbar=True)
+            torch.cuda.synchronize()
+            require_active(job_root,attempt_id)
+            chunks[number]=store.save(number,begin,count,rate,result)
+            progress();stage('chunk_completed',chunk_index=number,total_chunks=total)
     revision = config.get(f'{args.provider}_revision', 'local-cache-revision-unverified')
     metadata = {'provider': args.provider, 'model': 'FunAudioLLM/Fun-ASR-Nano-2512' if args.provider=='nano' else 'SenseVoiceSmall', 'revision': revision,
                 'funasr_version': __import__('funasr').__version__, 'torch_version': torch.__version__,
@@ -146,10 +205,10 @@ def main():
                 'load_s': load_s, 'inference_s': time.perf_counter()-infer_started,
                 'torch_peak_allocated_mib': torch.cuda.max_memory_allocated()/1048576,
                 'torch_peak_reserved_mib': torch.cuda.max_memory_reserved()/1048576}
+    store.engine(metadata)
     stage('serializing')
-    with output.open('w', encoding='utf-8') as target:
-        target.write(json.dumps({'chunks':chunks,'engine':metadata}, ensure_ascii=False, default=str))
-        target.flush(); os.fsync(target.fileno())
+    require_active(job_root,attempt_id)
+    atomic_json(output,{'chunks':chunks,'engine':metadata,'attempt_id':attempt_id,'resumed_chunks':resumed})
     stage('completed')
 
 if __name__ == '__main__':

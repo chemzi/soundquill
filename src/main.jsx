@@ -10,7 +10,7 @@ import Icon from './Icon';
 import StageProgress from './StageProgress';
 import brandMark from './assets/brand/soundquill-mark.svg';
 const API='http://127.0.0.1:8765';
-const stages={queued:'已加入队列',probing:'正在检查媒体',extracting:'正在提取音轨',waiting_gpu:'等待转写',starting_worker:'正在启动本地转写',transcribing:'正在听见与对齐',completed:'已完成',cancelled:'已取消',cancelling:'正在停止',failed:'处理失败'};
+const stages={queued:'已加入队列',probing:'正在检查媒体',checking_audio:'正在核对已有音轨',extracting:'正在准备16kHz单声道音轨',waiting_gpu:'等待转写',starting_worker:'正在启动本地转写',transcribing:'正在听见与对齐',completed:'已完成',cancelled:'已取消',cancelling:'正在停止',failed:'处理失败'};
 let sessionPromise;
 let desktopInstance;
 async function ensureDesktop(){if(!isTauri())return;const status=await invoke('backend_status');if(!status.ready||!status.instance)throw Error(status.error||'桌面后端尚未就绪，请重新打开应用。');if(desktopInstance&&desktopInstance!==status.instance)throw Error('桌面后端已更换，请重新打开应用。');desktopInstance=status.instance;}
@@ -22,6 +22,9 @@ function clock(s){return `${Math.floor(s/60).toString().padStart(2,'0')}:${Math.
 function App(){
  const [health,setHealth]=useState(null),[file,setFile]=useState(null),[history,setHistory]=useState([]),[job,setJob]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[provider,setProvider]=useState('nano'),[time,setTime]=useState(0),[localUrl,setLocalUrl]=useState('');
  const input=useRef(),media=useRef();
+ const resumeLock=useRef(false),jobIdentity=useRef(null);
+ jobIdentity.current=job?.id;
+ const [resumeInfo,setResumeInfo]=useState(null),[resuming,setResuming]=useState(false);
  const [transcriptQuery,setTranscriptQuery]=useState(''),[mediaError,setMediaError]=useState(false),[duration,setDuration]=useState(0);
  useEffect(()=>{setMediaError(false);setDuration(0);setTranscriptQuery('');},[job?.id,file]);
  const [session,setSession]=useState('');
@@ -35,6 +38,8 @@ function App(){
  function choose(next){if(active||busy)return;if(!next)return;if(!/\.(mp4|mkv|mov|mp3|wav)$/i.test(next.name)){setError('请选择 MP4、MKV、MOV、MP3 或 WAV。');return;}setFile(next);setJob(null);setError('');setTime(0);}
  async function start(){setBusy(true);setError('');try{const form=new FormData();form.append('file',file);const value=await request(`/api/jobs?provider=${provider}`,{method:'POST',body:form});setJob(value);setFile(null);request('/api/jobs').then(setHistory);}catch(e){setError(e.message);}finally{setBusy(false);}}
  async function cancel(){try{setJob(await request(`/api/jobs/${job.id}/cancel`,{method:'POST'}));}catch(e){setError(e.message);}}
+ useEffect(()=>{setResumeInfo(null);if(!job||!['failed','cancelled'].includes(job.state))return;let mounted=true;request(`/api/jobs/${job.id}/resume-info`).then(value=>{if(mounted)setResumeInfo(value);}).catch(()=>{});return()=>{mounted=false;};},[job?.id,job?.state]);
+ async function resume(){if(resumeLock.current||!job)return;resumeLock.current=true;setResuming(true);const id=job.id;try{const value=await request(`/api/jobs/${id}/resume`,{method:'POST'});if(jobIdentity.current===id){setJob(value);setError('');}request('/api/jobs').then(setHistory);}catch(e){if(jobIdentity.current===id)setError(e.message);}finally{resumeLock.current=false;setResuming(false);}}
  async function startSummary(){try{setJob(await request(`/api/jobs/${job.id}/summary`,{method:'POST'}));setError('');}catch(e){setError(e.message);}}
  async function cancelSummary(){try{setJob(await request(`/api/jobs/${job.id}/summary/cancel`,{method:'POST'}));}catch(e){setError(e.message);}}
  useEffect(()=>{if(!job||!['queued','running','cancelling'].includes(job.summary_status))return;const timer=setInterval(()=>request(`/api/jobs/${job.id}`).then(setJob).catch(e=>setError(e.message)),700);return()=>clearInterval(timer);},[job?.id,job?.summary_status]);
@@ -63,7 +68,7 @@ function App(){
   </>:<>
    <div className="task-heading"><div><h1>{job.name}</h1><p>{stages[job.stage]||job.stage}{segments.length>0?` · ${segments.length} 条原文`:''}{duration>0?` · ${clock(duration)}`:''}{job.elapsed_s?` · 已用 ${job.elapsed_s.toFixed(1)} 秒`:''}</p></div><div className="task-actions">{active&&<button className="select" disabled={job.state==='cancelling'} onClick={cancel}>{job.state==='cancelling'?'正在停止…':'取消转写'}</button>}{job.state==='completed'&&<div className="exports">{['txt','srt','json'].map(ext=><button className="select" disabled={!job.exports.includes(ext)} key={ext} onClick={()=>download(ext)}>{ext.toUpperCase()}<Icon name="arrow_download"/></button>)}</div>}</div></div>
    {active&&<StageProgress label={stages[job.stage]||'正在处理'} completed={job.progress?.completed_chunks} total={job.progress?.total_chunks} stopping={job.state==='cancelling'}/>}
-   {job.state==='failed'&&<div className="alert" role="alert">{job.error}</div>}{job.warnings?.map(w=><div className="notice" key={w}>{w}</div>)}
+   {job.state==='failed'&&<div className="alert" role="alert">{job.error}</div>}{resumeInfo?.available&&<div className="notice"><p>{resumeInfo.message}{resumeInfo.legacy_unrecoverable_chunks>0?` 旧版本有 ${resumeInfo.legacy_unrecoverable_chunks} 段未落盘，不能恢复文字。`:''}</p><button className="select" disabled={resuming} onClick={resume}>{resuming?'正在继续…':resumeInfo.durable_chunks>0?`继续剩余转写（保留 ${resumeInfo.durable_chunks} 段）`:resumeInfo.audio_available?'复用音轨重新识别':'重新检查转写'}</button></div>}{job.warnings?.map(w=><div className="notice" key={w}>{w}</div>)}
    <div className="workspace workspace--paper">
     <section className="reading-column" aria-label="媒体与原文">
      <div className="player"><div className="player-label"><span><Icon name="video"/>原始内容</span><small>本地播放</small></div><video ref={media} src={source} crossOrigin="anonymous" controls preload="metadata" onLoadedMetadata={e=>{if(Number.isFinite(e.currentTarget.duration))setDuration(e.currentTarget.duration);}} onError={()=>setMediaError(true)} onTimeUpdate={e=>setTime(e.currentTarget.currentTime)} key={job.id}><track kind="subtitles" src={job.exports?.includes('vtt')?fileUrl(`/api/jobs/${job.id}/export/vtt`):undefined} srcLang="zh" label="中文" default/></video>{mediaError?<p className="media-warning" role="status">暂时无法播放媒体。请检查文件，或继续查看可用的转写与导出。</p>:<p>点击原文或引用时间，回到那一句。</p>}</div>
