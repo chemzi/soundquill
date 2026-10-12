@@ -3,6 +3,26 @@ import os
 import sys
 import time
 
+def start_stack_diagnostics(output):
+    import faulthandler
+    stream = open(os.path.join(os.path.dirname(output), 'asr-stacks.txt'), 'a', encoding='utf-8')
+    try:
+        faulthandler.enable(file=stream, all_threads=True)
+        faulthandler.dump_traceback_later(20, repeat=True, file=stream, exit=False)
+    except Exception:
+        stream.close()
+        raise
+    return stream
+
+def stop_stack_diagnostics(stream):
+    if stream is not None:
+        import faulthandler
+        faulthandler.cancel_dump_traceback_later()
+        faulthandler.disable()
+        stream.flush(); os.fsync(stream.fileno()); stream.close()
+
+_trace_stream = None
+
 # Write before argparse, hashing, config validation or any heavy import.  The
 # parent supplies --output; record only time/PID, never argv or config content.
 if __name__ == '__main__':
@@ -14,6 +34,11 @@ if __name__ == '__main__':
             os.fsync(_entry.fileno())
     except (ValueError, IndexError, OSError):
         pass
+    if os.environ.get('SOUNDQUILL_ASR_TRACE_STACK') == '1':
+        try:
+            _trace_stream = start_stack_diagnostics(sys.argv[sys.argv.index('--output') + 1])
+        except (ValueError, IndexError, OSError):
+            pass
 import argparse
 import hashlib
 import json
@@ -121,8 +146,14 @@ def main():
                 'load_s': load_s, 'inference_s': time.perf_counter()-infer_started,
                 'torch_peak_allocated_mib': torch.cuda.max_memory_allocated()/1048576,
                 'torch_peak_reserved_mib': torch.cuda.max_memory_reserved()/1048576}
-    output.write_text(json.dumps({'chunks':chunks,'engine':metadata}, ensure_ascii=False, default=str), encoding='utf-8')
+    stage('serializing')
+    with output.open('w', encoding='utf-8') as target:
+        target.write(json.dumps({'chunks':chunks,'engine':metadata}, ensure_ascii=False, default=str))
+        target.flush(); os.fsync(target.fileno())
     stage('completed')
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    finally:
+        stop_stack_diagnostics(_trace_stream)

@@ -92,6 +92,7 @@ def test_diagnostic_fields_are_allowlisted_and_flushed(tmp_path,monkeypatch):
     assert all(value not in text for value in ('secret stage','private text','token','Authorization'))
 
 def test_worker_entry_precedes_argparse_or_heavy_imports(tmp_path,monkeypatch):
+    monkeypatch.delenv('SOUNDQUILL_ASR_TRACE_STACK',raising=False)
     source=Path(__file__).resolve().parents[1]/'backend/asr_worker.py'
     monkeypatch.setattr(sys,'argv',['asr_worker.py','--output',str(tmp_path/'raw.json')])
     def guarded(name,*args,**kwargs):
@@ -103,3 +104,27 @@ def test_worker_entry_precedes_argparse_or_heavy_imports(tmp_path,monkeypatch):
     entry=json.loads((tmp_path/'asr_entry.json').read_text())
     assert entry['stage']=='python_entry' and entry['pid']==os.getpid()
     assert set(entry)=={'stage','pid','timestamp_unix_ms'}
+    assert not (tmp_path/'asr-stacks.txt').exists()
+
+def test_opt_in_stack_timer_is_non_exiting_and_released(tmp_path,monkeypatch):
+    import types
+    from backend import asr_worker
+    calls=[]
+    fake=types.SimpleNamespace(enable=lambda **k:calls.append(('enable',k)),
+        dump_traceback_later=lambda delay,**k:calls.append(('timer',delay,k)),
+        cancel_dump_traceback_later=lambda:calls.append(('cancel',)),
+        disable=lambda:calls.append(('disable',)))
+    monkeypatch.setitem(sys.modules,'faulthandler',fake)
+    stream=asr_worker.start_stack_diagnostics(str(tmp_path/'raw.json'))
+    assert calls[1][1]==20 and calls[1][2]['repeat'] is True and calls[1][2]['exit'] is False
+    asr_worker.stop_stack_diagnostics(stream)
+    assert stream.closed and calls[-2:]==[('cancel',),('disable',)]
+
+def test_stack_setup_failure_closes_its_file(tmp_path,monkeypatch):
+    import types
+    from backend import asr_worker
+    streams=[]
+    def fail(**options):streams.append(options['file']);raise RuntimeError('synthetic')
+    monkeypatch.setitem(sys.modules,'faulthandler',types.SimpleNamespace(enable=fail))
+    with pytest.raises(RuntimeError):asr_worker.start_stack_diagnostics(str(tmp_path/'raw.json'))
+    assert streams[0].closed
