@@ -108,6 +108,8 @@ def choose_policy(timing,media):
            and selected.get('codec_name')=='aac' and zero(selected) and zero(videos[0]) and zero_edit(track) and zero_edit(video_tracks[0])
            and len(stts['deltas'])==1 and abs(edits[0]['duration']/movie_scale-mdhd['duration_ticks']/scale)<.002
            and abs(raw_duration-timing['movie']['duration_ticks']/movie_scale)<.1
+           and abs(raw_duration-video_tracks[0].get('stts',{}).get('ticks',0)/video_tracks[0].get('mdhd',{}).get('timescale',1))<.1
+           and abs(raw_duration-video_tracks[0]['edits'][0]['duration']/movie_scale)<.1
            and video_tracks[0].get('mdhd',{}).get('duration_ticks')==video_tracks[0].get('stts',{}).get('ticks'))
     if not valid:raise AudioIntegrityError('音轨时长与完整样本时间表不一致，恢复模式未确认；已停止，避免静默截断。')
     strategy={'mode':'mp4-audio-duration-wrap32-zero-origin-v1','policy_version':1,'stream_index':selected['index'],

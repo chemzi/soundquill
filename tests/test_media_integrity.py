@@ -20,7 +20,7 @@ def test_legal_nonzero_edit_and_nonzero_start_keep_default():
     audio['edits'][0]['media_time']=10240;media['streams'][1]['start_time']='.02322'
     plan=choose_policy(timing,media);assert not plan['recovered'] and plan['input_args']==[]
 
-@pytest.mark.parametrize('mutation',['nonzero','rate','empty','difference','version','identity'])
+@pytest.mark.parametrize('mutation',['nonzero','rate','empty','difference','version','identity','video-trim'])
 def test_unsupported_mismatch_stops_instead_of_silent_trim(mutation):
     timing,media=fixture();audio=timing['tracks'][1]
     if mutation=='nonzero':audio['edits'][0]['media_time']=10240
@@ -29,6 +29,7 @@ def test_unsupported_mismatch_stops_instead_of_silent_trim(mutation):
     if mutation=='difference':audio['mdhd']['duration_ticks']+=1
     if mutation=='version':audio['mdhd']['version']=1
     if mutation=='identity':media['streams'][1]['id']='0x3'
+    if mutation=='video-trim':timing['tracks'][0]['edits'][0]['duration']=100000
     with pytest.raises(AudioIntegrityError):choose_policy(timing,media)
 
 def test_packet_count_and_continuity_must_match(tmp_path):
