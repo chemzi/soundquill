@@ -1,6 +1,6 @@
 import copy,hashlib,json,struct,wave
 import pytest
-from backend.media_integrity import AudioIntegrityError,choose_policy,validate_recovery_packets,preparation_paths,validate_wave,reusable_preparation,inspect_mp4,playback_media
+from backend.media_integrity import AudioIntegrityError,choose_policy,validate_recovery_packets,preparation_paths,validate_wave,reusable_preparation,inspect_mp4,inspect_policy,prepare_audio,playback_media
 from backend.asr_checkpoint import ChunkStore,encode,file_sha,atomic_json
 
 def fixture():
@@ -54,13 +54,41 @@ def test_strategy_and_output_frames_isolate_audio_and_asr_caches(tmp_path):
     value['frames']=32000;atomic_json(receipt,value);assert not reusable_preparation(audio,receipt,'source',policy)
     with pytest.raises(AudioIntegrityError):validate_wave(audio,{**policy,'expected_duration_s':2})
 
-def test_fragmented_and_unknown_duration_sentinel_are_rejected(tmp_path):
+@pytest.mark.parametrize('kind',[b'moof',b'mvex'])
+def test_fragmented_uses_default_without_special_recovery(tmp_path,kind):
     def box(kind,data):return struct.pack('>I4s',8+len(data),kind)+data
-    path=tmp_path/'input.mp4';path.write_bytes(box(b'moof',b''))
-    with pytest.raises(AudioIntegrityError):inspect_mp4(path)
+    content=box(b'moof',b'') if kind==b'moof' else box(b'moov',box(b'trak',box(b'mdia',box(b'mdhd',b'')))+box(b'mvex',b''))
+    path=tmp_path/'input.mp4';path.write_bytes(content)
+    timing=inspect_mp4(path);assert timing=={'fragmented':True}
+    _,media=fixture();policy=choose_policy(timing,media)
+    assert not policy['recovered'] and policy['input_args']==[] and policy['expected_duration_s'] is None
+    assert policy['strategy']['recovery_check']=='not-applicable-fragmented-v1'
+
+def test_nonfragmented_unknown_duration_sentinel_is_rejected(tmp_path):
+    def box(kind,data):return struct.pack('>I4s',8+len(data),kind)+data
+    path=tmp_path/'input.mp4'
     mvhd=b'\0'*4+struct.pack('>IIII',0,0,1000,0xffffffff)
     path.write_bytes(box(b'moov',box(b'mvhd',mvhd)))
     with pytest.raises(AudioIntegrityError):inspect_mp4(path)
+
+def test_real_normal_fragmented_mp4_decodes_with_default_demux(tmp_path):
+    import shutil,subprocess
+    ffmpeg,ffprobe=shutil.which('ffmpeg'),shutil.which('ffprobe')
+    if not ffmpeg or not ffprobe:pytest.skip('Requires existing FFmpeg installation')
+    source=tmp_path/'input.mp4'
+    subprocess.run([ffmpeg,'-v','error','-y','-f','lavfi','-i','color=size=64x64:rate=5','-f','lavfi','-i','sine=frequency=440:sample_rate=16000',
+                    '-t','1','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-movflags','empty_moov+frag_keyframe+default_base_moof',str(source)],check=True,capture_output=True)
+    media=json.loads(subprocess.check_output([ffprobe,'-v','error','-show_streams','-show_format','-of','json',str(source)]))
+    policy=inspect_policy(source,media);assert not policy['recovered'] and policy['input_args']==[]
+    commands=[]
+    def run(command,stage,timeout):
+        commands.append(command);log=tmp_path/(stage+'.log')
+        with log.open('wb') as out:subprocess.run(command,stdout=out,stderr=subprocess.STDOUT,check=True,timeout=timeout)
+        return log
+    audio,receipt,current,reused=prepare_audio(tmp_path,source,media,run,lambda name:shutil.which(name))
+    with wave.open(str(audio),'rb') as w:assert w.getnframes()>16000 and w.getframerate()==16000
+    assert not reused and all('-ignore_editlist' not in command for command in commands)
+    assert playback_media(tmp_path,'.mp4')==source and current['strategy']['recovery_check']=='not-applicable-fragmented-v1'
 
 def test_media_route_only_selects_verified_recovery_namespace(tmp_path):
     original=tmp_path/'input.mp4';original.write_bytes(b'original')

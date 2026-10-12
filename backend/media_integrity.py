@@ -65,11 +65,12 @@ def inspect_mp4(path):
                         track['stts']={'count':sum(a for a,b in entries),'ticks':sum(a*b for a,b in entries),'deltas':sorted({b for a,b in entries})}
         try:
             root=list(boxes(0,Path(path).stat().st_size))
-            if any(kind==b'moof' for kind,a,b in root):raise AudioIntegrityError('分片MP4时间轴尚未支持完整性恢复，已停止。')
+            if any(kind==b'moof' for kind,a,b in root):return {'fragmented':True}
             moovs=[(a,b) for kind,a,b in root if kind==b'moov']
             if len(moovs)!=1:raise AudioIntegrityError('媒体时间轴缺失或重复，完整性未确认。')
-            for kind,start,end in boxes(*moovs[0]):
-                if kind==b'mvex':raise AudioIntegrityError('分片MP4时间轴尚未支持完整性恢复，已停止。')
+            children=list(boxes(*moovs[0]))
+            if any(kind==b'mvex' for kind,a,b in children):return {'fragmented':True}
+            for kind,start,end in children:
                 if kind==b'mvhd':movie=duration(data(start,end))
                 elif kind==b'trak':track={};track_boxes(start,end,track,1);tracks.append(track)
             if not movie:raise AudioIntegrityError('媒体时间轴缺失，完整性未确认。')
@@ -81,6 +82,9 @@ def choose_policy(timing,media):
     if not audios:raise AudioIntegrityError('该文件没有音轨。')
     selected=audios[0]
     base={'mode':'ffmpeg-default-v1','policy_version':1,'stream_index':selected['index']}
+    if timing is not None and timing.get('fragmented'):
+        base['recovery_check']='not-applicable-fragmented-v1'
+        return {'strategy':base,'input_args':[],'expected_duration_s':None,'recovered':False}
     if timing is None:return {'strategy':base,'input_args':[],'expected_duration_s':None,'recovered':False}
     tracks=[t for t in timing['tracks'] if t.get('handler')=='soun']
     explicit_id=True
