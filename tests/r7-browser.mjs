@@ -2,7 +2,7 @@
 import {spawn} from 'node:child_process';import {mkdir,writeFile,readFile} from 'node:fs/promises';import path from 'node:path';import assert from 'node:assert/strict';
 const output=path.resolve(process.argv[2]);await mkdir(output,{recursive:true});
 const chrome=process.env.SOUNDQUILL_QA_CHROME||path.join(process.env.LOCALAPPDATA,'ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-win64/chrome-headless-shell.exe');
-const processChild=spawn(chrome,['--headless','--remote-debugging-port=0','--user-data-dir='+path.join(output,'profile'),'--disable-background-networking','--disable-component-update','--no-first-run','--disable-extensions','--host-resolver-rules=MAP * 127.0.0.1, EXCLUDE localhost','about:blank'],{windowsHide:true,stdio:['ignore','pipe','pipe']});
+const processChild=spawn(chrome,['--headless','--disable-gpu','--remote-debugging-port=0','--user-data-dir='+path.join(output,'profile'),'--disable-background-networking','--disable-component-update','--no-first-run','--disable-extensions','--host-resolver-rules=MAP * 127.0.0.1, EXCLUDE localhost','about:blank'],{windowsHide:true,stdio:['ignore','pipe','pipe']});
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 let endpoint;processChild.stderr.on('data',chunk=>{const match=chunk.toString().match(/DevTools listening on (ws:\/\/[^\s]+)/);if(match)endpoint=match[1];});
 async function until(check,seconds=12){const deadline=Date.now()+seconds*1000;while(Date.now()<deadline){const value=await check();if(value)return value;await pause(80);}throw Error('Controlled UI condition did not arrive');}
@@ -15,9 +15,11 @@ async function clickRole(index){await evaluate('(()=>{const b=document.querySele
 async function finished(){await until(()=>evaluate('!document.querySelector(".role-selector button")?.disabled'),12);}
 async function screenshot(name){const result=await send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});await writeFile(path.join(output,name),Buffer.from(result.data,'base64'));}
 const report={browserOnly:true,nativeGuiVerified:false,protocol:'local synthetic fixture',interactions:[],layouts:[],errors:[]};
-const layoutOnly=process.argv[3]==='layout';
+const aggregateOnly=process.argv[3]==='aggregate';
+const layoutOnly=process.argv[3]==='layout'||aggregateOnly;
 const continuing=process.argv[3]==='continue'||layoutOnly;
 if(continuing)report.interactions=JSON.parse(await readFile(path.join(output,layoutOnly?'results.json':'first-browser-attempt.json'),'utf8')).interactions;
+if(aggregateOnly){const previous=JSON.parse(await readFile(path.join(output,'results.json'),'utf8'));for(const key of ['layouts','expandedSettings','beforeRepair'])if(previous[key])report[key]=previous[key];}
 try{
  await until(()=>endpoint,12);socket=new WebSocket(endpoint);await new Promise((resolve,reject)=>{socket.onopen=resolve;socket.onerror=reject;});
  socket.onmessage=event=>{const value=JSON.parse(event.data);if(value.id){const task=pending.get(value.id);pending.delete(value.id);if(value.error)task.reject(Error(JSON.stringify(value.error)));else task.resolve(value.result);}else if(value.method==='Runtime.exceptionThrown')report.errors.push(value.params.exceptionDetails.text);};
@@ -41,6 +43,7 @@ try{
  await until(()=>evaluate('document.querySelector(".settings-status")?.textContent.includes("已保存")'));await clickRole(1);await until(async()=>((await evidence()).submitted===1));await finished();
  report.interactions.push({name:'setup consent once, no per-turn dialog',submitted:(await evidence()).submitted});
  }
+ if(!aggregateOnly){
  await reset('long-names');await send('Emulation.setDeviceMetricsOverride',{width:1536,height:864,deviceScaleFactor:1.25,mobile:false});await pause(200);
  const baseline=await evaluate('(()=>{const style=[...document.querySelectorAll("style")].find(s=>s.dataset.viteDevId?.endsWith("/src/r7-layout.css"));style.sheet.disabled=true;const h=document.querySelector(".history"),s=document.querySelector(".sidebar-settings"),last=h.lastElementChild;return {overflow:getComputedStyle(h).overflowY,childrenExtendIntoSettings:last.getBoundingClientRect().bottom>s.getBoundingClientRect().top};})()');
  report.beforeRepair=baseline;await screenshot('03-before-layout-repair.png');await evaluate('[...document.querySelectorAll("style")].find(s=>s.dataset.viteDevId?.endsWith("/src/r7-layout.css")).sheet.disabled=false');
@@ -55,6 +58,8 @@ try{
  for(const scale of [1,2]){await send('Emulation.setDeviceMetricsOverride',{width:Math.floor(1920/scale),height:Math.floor(1080/scale),deviceScaleFactor:scale,mobile:false});await evaluate('(()=>{const d=document.querySelector(".sidebar-detail");d.open=true;d.querySelector(".budget-settings").open=true;d.querySelector("button[type=submit]").scrollIntoView();})()');await pause(180);
   const bounds=await evaluate('(()=>{const sidebar=document.querySelector(".library-sidebar").getBoundingClientRect(),form=document.querySelector(".sidebar-detail form");return {sidebarLeft:sidebar.left,sidebarRight:sidebar.right,controls:[...form.querySelectorAll("input,button")].map(e=>({left:e.getBoundingClientRect().left,right:e.getBoundingClientRect().right})),scrollable:document.querySelector(".library-sidebar").scrollHeight>document.querySelector(".library-sidebar").clientHeight};})()');assert.ok(bounds.controls.every(e=>e.left>=bounds.sidebarLeft&&e.right<=bounds.sidebarRight));report.expandedSettings.push({scale,...bounds});await screenshot('settings-expanded-'+Math.round(scale*100)+'.png');}
  await reset('partial-error');await clickRole(1);await until(()=>evaluate('!!document.querySelector(".partial-results")'));const preserved=await evaluate('document.querySelector(".partial-results .draft pre").textContent.length');assert.equal(preserved,'中文草稿完整保留。'.repeat(10000).length);report.interactions.push({name:'failed turn keeps validated maps and unvalidated draft',draftCharacters:preserved});await screenshot('04-partial-retained.png');
+ }
+ if(aggregateOnly)for(const scenario of ['aggregate-terminal','legacy-aggregate-terminal']){await reset(scenario);await clickRole(1);await until(()=>evaluate('document.querySelector(".partial-results")?.textContent.includes("全文分析尚未完成")'),15);await finished();const partial=await evaluate('(()=>{const p=document.querySelector(".partial-results");return {reports:[...p.children].filter(e=>e.tagName==="DIV").length,textCharacters:p.textContent.length};})()');assert.equal(partial.reports,8);assert.ok(partial.textCharacters>=480000);const ready=await evaluate('[...document.querySelectorAll(".role-selector button")].every(b=>!b.disabled)');assert.ok(ready);assert.equal((await evidence()).submitted,1);report.interactions.push({name:scenario,terminal:'failed',partialReports:partial.reports,partialCharacters:partial.textCharacters,buttonsEnabled:ready,requests:1});}
  assert.deepEqual(report.errors,[]);report.passed=true;
 }catch(error){report.passed=false;report.error=String(error);process.exitCode=1;}
 finally{await writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2));if(socket?.readyState===1){await send('Browser.close',{},null).catch(()=>{});socket.close();}await pause(300);if(processChild.exitCode===null)processChild.kill();}

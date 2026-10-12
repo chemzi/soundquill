@@ -1,4 +1,4 @@
-param([string]$BuildRoot='G:\SoundQuill_Builds\v0.1.3_20261011')
+param([string]$BuildRoot='G:\SoundQuill_Builds\v0.1.3_20261011',[string]$EngineHintsSource='')
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
@@ -16,7 +16,8 @@ if($LASTEXITCODE -ne 0){throw '前端构建失败，未冻结旧界面。'}
 $marker=Join-Path $BuildRoot 'backend-build-provenance.json'
 $exe=Join-Path $BuildRoot 'frozen\soundquill-backend\soundquill-backend.exe'
 $hints=Join-Path $BuildRoot 'runtime-hints.json'
-& $python -B packaging/runtime_hints.py $hints
+if($EngineHintsSource){& $python -B packaging/runtime_hints.py $hints --source $EngineHintsSource}
+else{& $python -B packaging/runtime_hints.py $hints}
 if($LASTEXITCODE -ne 0){throw '本机环境提示生成失败，未冻结。'}
 & $python -B scripts/build_provenance.py begin --marker $marker --exe $exe --asset-file $hints
 & $python -B -m PyInstaller --noconfirm --onedir --name soundquill-backend --distpath (Join-Path $BuildRoot 'frozen') --workpath (Join-Path $BuildRoot 'freeze-work') --specpath (Join-Path $BuildRoot 'spec') --paths $root --add-data ((Join-Path $root 'backend/asr_worker.py')+';workers') --add-data ((Join-Path $root 'backend/asr_checkpoint.py')+';workers') --add-data ((Join-Path $root 'dist')+';dist') --add-data ($hints+';.') --hidden-import backend.summary_worker --collect-submodules uvicorn --exclude-module torch --exclude-module torchaudio --exclude-module funasr --exclude-module transformers --exclude-module numpy --exclude-module pytest packaging/backend_entry.py

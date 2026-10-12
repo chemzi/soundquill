@@ -25,6 +25,7 @@ BUILTINS=(('analyst','分析','提炼观点、论据与联系，区分资料事�
           ('review','审核','审核内容中的事实陈述、证据与结论是否一致；标出来源不足、矛盾、遗漏及需要人工核实的风险，不虚构证据或作合规认证。'),
           ('challenge','质疑','审视论据缺口、隐含前提及不确定性，不虚构反证。'))
 ACTIVE=('queued','running','cancelling')
+MAX_INLINE_TERMINAL_BYTES=65536
 def encode(value):return json.dumps(value,ensure_ascii=False,separators=(',',':'))
 def text(value,name,maximum):
     if not isinstance(value,str) or not value.strip() or len(value)>maximum:raise HTTPException(400,f'{name}为空或超过{maximum}字符。')
@@ -142,9 +143,17 @@ class AnalysisService:
     def terminal(self,run,kind,**fields):
         run['seq']+=1;doc=run['document'];event={k:doc[k] for k in ('project_id','session_id','turn_id','generation_id')}
         event.update(seq=run['seq'],type=kind,timestamp=datetime.now(timezone.utc).isoformat(),elapsed_s=round(time.monotonic()-run['began'],3),**fields)
+        event=self.compact_terminal(event,doc)
         with self.db() as con:
             con.execute('UPDATE chat_turns SET document=? WHERE id=?',(encode(doc),doc['generation_id']))
             con.execute('INSERT INTO generation_events VALUES (?,?,?,?)',(doc['generation_id'],doc['project_id'],run['seq'],encode(event)))
+    def compact_terminal(self,event,document):
+        event['document_state']=document['state']
+        if len(encode(event).encode('utf-8'))>MAX_INLINE_TERMINAL_BYTES:
+            event.pop('result',None);event.pop('partial_result',None)
+            event.update(document_ref=True,result_available=bool(document.get('result')),
+                         partial_result_available=bool(document.get('partial_result')))
+        return event
     def messages(self,job,question,template,history):
         plan=self.plan(job,question,template,history)
         return plan.message('map',sources=plan.chunks[0],output_bytes=plan.report_budget),plan.sources,plan.coverage
@@ -210,19 +219,23 @@ class AnalysisService:
                     if run['cancel'].is_set():raise InterruptedError()
                     run['document'].update(stage=name,progress=dict(completed_units=completed,total_units=total,**fields));self.persist(run)
                     self.emit(run,'stage',stage_name=name,completed_units=completed,total_units=total,**fields)
-            result=run['plan'].execute(run['provider'],run['cancel'],stage,delta)
+            def checkpoint(value):
+                with self.lock:
+                    run['document']['partial_result']=value
+                    self.persist(run)
+            result=run['plan'].execute(run['provider'],run['cancel'],stage,delta,checkpoint)
             with self.lock:
                 if run['cancel'].is_set():raise InterruptedError()
                 self.emit(run,'stage',stage_name='validating',completed_units=0,total_units=1)
                 self.emit(run,'stage',stage_name='saving',completed_units=1,total_units=1)
-                run['document'].update(state='completed',stage='completed',result=result)
+                run['document'].update(state='completed',stage='completed',result=result,partial_result=None)
                 # Result and terminal event commit together: cancellation cannot race publication.
                 self.terminal(run,'completed',result=result)
         except Exception as error:
             with self.lock:
                 cancelled=run['cancel'].is_set() or isinstance(error,InterruptedError)
                 run['document'].update(state='cancelled' if cancelled else 'failed',stage='cancelled' if cancelled else 'failed',result=None,error='分析已取消。' if cancelled else str(error),error_code=getattr(error,'code','cancelled' if cancelled else 'analysis_failed'),retryable=getattr(error,'retryable',False),retry_after_s=getattr(error,'retry_after_s',None))
-                partial=getattr(error,'partial_result',None)
+                partial=getattr(error,'partial_result',None) or run['document'].get('partial_result')
                 if partial:run['document']['partial_result']=partial
                 self.terminal(run,run['document']['state'],error=run['document']['error'],error_code=run['document']['error_code'],retryable=run['document']['retryable'],retry_after_s=run['document']['retry_after_s'],partial_result=partial)
         finally:
@@ -244,7 +257,8 @@ class AnalysisService:
                 if value['state'] not in ACTIVE:continue
                 value.update(state='interrupted',stage='interrupted',result=None,error='服务中断，请用新请求重新分析。')
                 seq=con.execute('SELECT COALESCE(MAX(seq),0)+1 FROM generation_events WHERE generation=?',(identifier,)).fetchone()[0]
-                event={k:value[k] for k in ('project_id','session_id','turn_id','generation_id')};event.update(seq=seq,type='failed',error=value['error'],timestamp=datetime.now(timezone.utc).isoformat())
+                event={k:value[k] for k in ('project_id','session_id','turn_id','generation_id')};event.update(seq=seq,type='failed',error=value['error'],partial_result=value.get('partial_result'),timestamp=datetime.now(timezone.utc).isoformat())
+                event=self.compact_terminal(event,value)
                 con.execute('UPDATE chat_turns SET document=? WHERE id=?',(encode(value),identifier));con.execute('INSERT INTO generation_events VALUES (?,?,?,?)',(identifier,project,seq,encode(event)))
     def shutdown(self):
         with self.lock:
