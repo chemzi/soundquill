@@ -1,11 +1,23 @@
 """Separate killable GPU worker wrapping existing FunASR; no model downloads."""
+import os
+import sys
+import time
+
+# Write before argparse, hashing, config validation or any heavy import.  The
+# parent supplies --output; record only time/PID, never argv or config content.
+if __name__ == '__main__':
+    try:
+        _output = sys.argv[sys.argv.index('--output') + 1]
+        with open(os.path.join(os.path.dirname(_output), 'asr_entry.json'), 'w', encoding='utf-8') as _entry:
+            _entry.write('{"stage":"python_entry","pid":%d,"timestamp_unix_ms":%d}' % (os.getpid(), int(time.time()*1000)))
+            _entry.flush()
+            os.fsync(_entry.fileno())
+    except (ValueError, IndexError, OSError):
+        pass
 import argparse
 import hashlib
 import json
-import os
 import socket
-import sys
-import time
 from pathlib import Path
 
 def blocked(*args, **kwargs):
@@ -30,7 +42,10 @@ def main():
     parser.add_argument('--provider', choices=['nano', 'sensevoice'], default='nano')
     args = parser.parse_args()
     stage_file=Path(args.output).parent/'asr_stage.json'
-    def stage(name):stage_file.write_text(json.dumps({'stage':name,'timestamp_unix_ms':int(time.time()*1000)}),encoding='utf-8')
+    def stage(name):
+        with stage_file.open('w',encoding='utf-8') as target:
+            target.write(json.dumps({'stage':name,'pid':os.getpid(),'timestamp_unix_ms':int(time.time()*1000)}))
+            target.flush();os.fsync(target.fileno())
     stage('worker_entry')
     config = json.loads(Path(args.config).read_text(encoding='utf-8-sig'))
     if args.provider == 'nano':

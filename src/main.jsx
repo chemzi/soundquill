@@ -10,7 +10,7 @@ import Icon from './Icon';
 import StageProgress from './StageProgress';
 import brandMark from './assets/brand/soundquill-mark.svg';
 const API='http://127.0.0.1:8765';
-const stages={queued:'已加入队列',probing:'正在检查媒体',extracting:'正在提取音轨',waiting_gpu:'等待转写',transcribing:'正在听见与对齐',completed:'已完成',cancelled:'已取消',cancelling:'正在停止',failed:'处理失败'};
+const stages={queued:'已加入队列',probing:'正在检查媒体',extracting:'正在提取音轨',waiting_gpu:'等待转写',starting_worker:'正在启动本地转写',transcribing:'正在听见与对齐',completed:'已完成',cancelled:'已取消',cancelling:'正在停止',failed:'处理失败'};
 let sessionPromise;
 let desktopInstance;
 async function ensureDesktop(){if(!isTauri())return;const status=await invoke('backend_status');if(!status.ready||!status.instance)throw Error(status.error||'桌面后端尚未就绪，请重新打开应用。');if(desktopInstance&&desktopInstance!==status.instance)throw Error('桌面后端已更换，请重新打开应用。');desktopInstance=status.instance;}

@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from .config import ROOT, DATA, ASR_WORKER, runtime_config, runtime_config_path, binary
 from .external_process import spawn
+from .process_diagnostics import record as record_process
 from .transcript import normalize, render_srt, render_vtt
 
 ALLOWED = {'.mp4','.mkv','.mov','.mp3','.wav'}
@@ -126,28 +127,50 @@ def run_process(job, command, stage, timeout=300, persist=None):
         with job['lock']:
             if job['cancel_event'].is_set():
                 raise InterruptedError('已取消')
-            job['stage'] = stage
+            job['stage'] = 'starting_worker' if stage == 'transcribing' else stage
             (persist or save)(job)
-            process = spawn(command, external=stage in ('probing','extracting','transcribing'), stdout=log, stderr=subprocess.STDOUT, env=child_env,
-                                       creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+            record_process(job['folder'], stage, 'creating')
+            try:
+                process = spawn(command, external=stage in ('probing','extracting','transcribing'), stdout=log, stderr=subprocess.STDOUT, env=child_env,
+                                           creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+            except Exception:
+                record_process(job['folder'], stage, 'launch_failed', reason='spawn_error')
+                raise
             job['process'] = process
+            record_process(job['folder'], stage, 'created', pid=process.pid)
+            job['stage'] = stage
+            try:
+                (persist or save)(job)
+            except Exception:
+                terminate_owned(process)
+                record_process(job['folder'], stage, 'exited', pid=process.pid,
+                               exit_code=process.returncode, reason='state_error')
+                job['process'] = None
+                raise
         start = time.monotonic()
+        exit_reason = 'normal_exit'
         try:
             while process.poll() is None:
                 if job['cancel_event'].is_set():
+                    exit_reason = 'cancelled'
                     terminate_owned(process)
                     raise InterruptedError('已取消')
                 if time.monotonic()-start > timeout:
+                    exit_reason = 'timeout'
                     process.kill()
                     process.wait()
                     raise TimeoutError(f'{stage}超时，任务已停止。')
                 time.sleep(0.1)
             if job['cancel_event'].is_set():
+                exit_reason = 'cancelled'
                 raise InterruptedError('已取消')
             if process.returncode != 0:
+                exit_reason = 'nonzero_exit'
                 message = log_path.read_text(encoding='utf-8', errors='replace')[-2000:]
                 raise RuntimeError(f'{stage}失败：{message}')
         finally:
+            record_process(job['folder'], stage, 'exited', pid=process.pid,
+                           exit_code=process.returncode, reason=exit_reason)
             with job['lock']:
                 job['process'] = None
     return log_path
