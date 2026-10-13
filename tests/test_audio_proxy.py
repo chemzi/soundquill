@@ -150,7 +150,7 @@ def test_cancelled_queued_work_and_restart_marker_never_ready(tmp_path, tools):
     atomic_json(tmp_path/'audio_proxy.json',{'state':'encoding','generation':'old'})
     assert AudioProxyService(tools).snapshot(tmp_path)['state']=='interrupted'
 
-@pytest.mark.parametrize('field,value',[('output_file',123),('duration_s','broken')])
+@pytest.mark.parametrize('field,value',[('output_file',123),('duration_s','broken'),('duration_s',10**400)])
 def test_malformed_receipt_is_miss_and_preserves_old_asset(tmp_path,tools,field,value):
     source=tmp_path/'input.wav'
     run([tools('ffmpeg'),'-v','error','-y','-f','lavfi','-i','sine=sample_rate=48000','-t','1','-c:a','pcm_s16le',str(source)])

@@ -141,7 +141,7 @@ class AudioProxyService:
             if not target.is_file() or saved.get('output_sha256') != file_sha(target):
                 return None
             return saved
-        except (OSError, ValueError, TypeError):
+        except (OSError, ValueError, TypeError, OverflowError):
             return None
 
     def _check(self, task):
