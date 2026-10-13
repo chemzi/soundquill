@@ -1,0 +1,47 @@
+听见项目制 AI 团队试点 · 任务 001 · v1
+基线源码：ae72d103803a40296d23ebb1bcb95057dd54bcbf（R9）。
+基线版本：0.1.7-r9；安装器SHA256 e907933644895e3fa9466a1edb73605c9cd893ed8ddcf9f1b0a21d80bbf63806。
+基线安装器：https://drive.google.com/file/d/1_sWxDimZ9R03ff_-LDJ4tdkBs84ZkLoR/view
+基线交付保留，原用户数据不改，不自动安装。
+
+团队职责
+项目负责人/唯一工程修改者：主代理。负责需求裁决、实现、版本化证据、交接。
+架构评审 audio_architecture：只读基线，交付进程/缓存/选轨/媒体完整性设计与真实测试矩阵。
+交互评审 audio_interaction：只读基线，交付独立代理状态文案和轮询/终态验收契约。
+异见审查 audio_dissent：只读基线，交付反例、拒绝的捷径和发布门槛。
+验收角色：实现提交固定后独立运行定向测试、审代码与证据；不修改源码。原生collaboration子代理已成功启动；继承本会话模型，不新增平台或重复工具。
+
+500k核查（配置未修改）
+本机CLI 0.147.0，用户默认模型字段gpt-6.1-sol；仅白名单读取模型与上下文字段，不读取凭据。
+本项目原.codex/config.toml不存在；用户配置model_context_window和model_auto_compact_token_limit未显式设置。
+本机模型目录gpt-6.1-sol的context_window=500000、effective_context_window_percent=95。目录记录不是本会话实际有效窗口的读回证明。
+官方配置支持model_context_window数字项；官方API模型页说明gpt-6.1-sol窗口1050000，但不能据API规格推断桌面客户端有效窗口。
+当前工具没有本运行会话上下文配置读写/生效验证接口；没有用提示词声称扩容，也没有修改全局、模型、凭据、安全策略或信任设置。保留已有500k模型目录默认，不写无法验证生效的项目覆盖。
+官方来源：https://learn.chatgpt.com/docs/config-file/config-reference
+官方来源：https://developers.openai.com/api/docs/models/gpt-6.1-sol
+官方子代理：https://learn.chatgpt.com/docs/agent-configuration/subagents
+
+方案（评审基线ae72d103；尚非实现/验收）
+首轮所选轨仍为现有第一音轨，明确绝对stream index；不引入新的选轨流程。
+音轨合法正整数平均bit_rate>320000bps才生成独立AAC代理，编码目标256000bps；实际平均音轨码率校验<=320000才能发布。<=320000直接复用，未知不猜、不用容器总码率推断。
+高码率流复制不会降低码率；本轮低码率原轨直接复用，高码率才转码。没有无意义复制或提高低码率。
+ASR仍读取原完整性策略准备的16k/mono/s16 PCM（256000bps），不改media_integrity.py/asr_worker.py/receipt/checkpoint。代理仅旁路资产，不替换视频播放器、不承诺模型提速。
+代理独立目录/状态/运行身份/线程/进程句柄/取消事件；最多一条编码，限制线程。不借用ASR的job.process或stage，不等待代理再启动ASR。资源竞争可能影响耗时，不声称零影响。
+恢复模式使用已验证recovered.mp4，拒绝从截短原件生成完整代理；不扩大ignore_editlist策略。只完成完整校验和receipt的文件可复用，旧线程/半成品不得发布。
+独立状态行，转写结束后代理仍活跃则继续查询；未知阶段不用假百分比。代理失败不更改转写终态或导出。
+
+风险及裁决
+三位评审一致：并发复用run_process会覆盖ASR所有权，禁止；改media_integrity.py会改变策略SHA，禁止；高码率copy无法降码率，禁止；音频代理替换video会丢画面，禁止。
+反例：高视频低音轨、多音轨、恰好320000、未知/非法bit_rate、编码实际超标、回绕媒体、编辑列表、取消半截、源/缓存篡改、旧线程晚发布、代理失败而ASR成功、转写终态后代理仍活动。均进入定向门槛。
+
+实际验收计划（待固定实现commit）
+真实FFmpeg短合成样本：高/低码率、双轨、未知、正常MP4；输出平均码率/时长/首尾可解码、源SHA保持。
+真实代理进程取消和关闭，重新开始及有效缓存复用；半成品不公开，旧输出/ASR检查点保持。
+受控延迟/失败代理与ASR编排验证，区分真实FFmpeg和ASR调用替身证据；需要时用现有公开短语音做有限真实ASR取消/恢复，不重跑788段全片。
+UI状态契约/前端构建；原生GUI未执行时明确未验收。
+
+当前状态
+方案：三角色已完成基线只读评审。
+实现：未开始。
+实际验收：未开始。
+交付：R9为既有基线；任务001未交付安装器。
