@@ -41,4 +41,4 @@ body { min-width:0; }
  .transcript-search { width:100%; }
  .promise { flex-wrap:wrap; gap:10px; }
 }
-.audio-proxy-status{font-size:12px;line-height:1.7;color:var(--sq-text-secondary,#64748b);margin:8px 0 18px}
+.audio-proxy-status{display:flex;align-items:center;gap:12px;flex-wrap:wrap;font-size:12px;line-height:1.7;color:var(--sq-text-secondary,#64748b);margin:8px 0 18px}.audio-proxy-status p{margin:0}

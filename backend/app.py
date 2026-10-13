@@ -384,10 +384,10 @@ def cancel(identifier: str):
     if not job:
         raise HTTPException(409,'此任务不在当前会话运行。')
     with job['lock']:
-        if job['state'] in ('completed','failed','cancelled'):
-            return lookup(identifier)
-        job['cancel_event'].set()
         audio_proxy_service.cancel(job['folder'])
+        if job['state'] in ('completed','failed','cancelled'):
+            return get_job(identifier)
+        job['cancel_event'].set()
         cancel_attempt(job['folder'],job.get('asr_attempt_id'))
         job.update(state='cancelling',stage='cancelling',exports=[])
         save(job)

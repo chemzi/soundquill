@@ -18,4 +18,4 @@ export function proxyMessage(value){
   default:return '';
  }
 }
-export default function AudioProxyStatus({value}){const message=proxyMessage(value);return message?<p className="audio-proxy-status" role="status">{message}</p>:null;}
+export default function AudioProxyStatus({value,onCancel}){const message=proxyMessage(value);return message?<div className="audio-proxy-status"><p role="status">{message}</p>{onCancel&&proxyActive(value)&&<button className="select" disabled={value.state==='cancelling'} onClick={onCancel}>{value.state==='cancelling'?'正在停止…':'停止轻量音轨'}</button>}</div>:null;}

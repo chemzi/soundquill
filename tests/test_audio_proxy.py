@@ -149,3 +149,35 @@ def test_cancelled_queued_work_and_restart_marker_never_ready(tmp_path, tools):
         service.slot.release();service.shutdown()
     atomic_json(tmp_path/'audio_proxy.json',{'state':'encoding','generation':'old'})
     assert AudioProxyService(tools).snapshot(tmp_path)['state']=='interrupted'
+
+@pytest.mark.parametrize('field,value',[('output_file',123),('duration_s','broken')])
+def test_malformed_receipt_is_miss_and_preserves_old_asset(tmp_path,tools,field,value):
+    source=tmp_path/'input.wav'
+    run([tools('ffmpeg'),'-v','error','-y','-f','lavfi','-i','sine=sample_rate=48000','-t','1','-c:a','pcm_s16le',str(source)])
+    media,audio,receipt,current=prepare(tmp_path,source,tools);service=AudioProxyService(tools)
+    try:
+        service.start(tmp_path,source,media,current,source);ready=wait(service,tmp_path);assert ready['state']=='ready'
+        path=tmp_path/'audio-proxy'/ready['identity']/'receipt.json';old=read_json(path)
+        output=path.parent/old['output_file'];sha=file_sha(output)
+        old[field]=value;atomic_json(path,old)
+        service.start(tmp_path,source,media,current,source)
+        ready=wait(service,tmp_path);assert ready['state']=='ready' and not ready['cache_reused']
+        assert file_sha(output)==sha
+    finally:service.shutdown()
+
+def test_actual_old_generation_replace_then_shutdown_reaps_every_process(tmp_path,tools):
+    source=tmp_path/'input.wav'
+    run([tools('ffmpeg'),'-v','error','-y','-f','lavfi','-i','sine=sample_rate=48000','-t','3','-c:a','pcm_s16le',str(source)])
+    media,audio,receipt,current=prepare(tmp_path,source,tools);owned=[]
+    def realtime(command,**options):
+        if '-c:a' in command:command=list(command);command.insert(command.index('-i'),'-re')
+        child=spawn(command,**options);owned.append(child);return child
+    service=AudioProxyService(tools,launcher=realtime)
+    service.start(tmp_path,source,media,current,source)
+    deadline=time.monotonic()+5
+    while not owned and time.monotonic()<deadline:time.sleep(.01)
+    assert owned and owned[0].poll() is None
+    service.start(tmp_path,source,media,current,source)
+    service.shutdown()
+    assert all(child.poll() is not None for child in owned) and not service.live
+    assert not list((tmp_path/'audio-proxy').rglob('receipt.json'))

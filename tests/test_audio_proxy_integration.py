@@ -49,3 +49,19 @@ def test_real_preparation_asr_can_complete_while_proxy_waits(tmp_path,monkeypatc
     finally:
         if service.slot.locked() and not started:service.slot.release()
         service.shutdown()
+
+def test_proxy_can_be_cancelled_after_asr_completed_without_changing_success(tmp_path,monkeypatch,tools):
+    app=importlib.import_module('backend.app');data=tmp_path/'db';data.mkdir();monkeypatch.setattr(app,'DATA',data)
+    folder=tmp_path/'done';folder.mkdir();service=AudioProxyService(tools);service.slot.acquire()
+    monkeypatch.setattr(app,'audio_proxy_service',service)
+    job={'id':'done','folder':folder,'storage_root':str(folder.parent),'extension':'.wav','state':'completed',
+         'stage':'completed','exports':['txt'],'transcript':{'text':'保留'},'lock':threading.Lock(),'cancel_event':threading.Event()}
+    monkeypatch.setattr(app,'jobs',{'done':job})
+    try:
+        service.start(folder,folder/'missing',{'streams':[{'index':0,'codec_type':'audio','bit_rate':'900000'}]},
+                      {'strategy':{'stream_index':0}},folder/'missing')
+        response=app.cancel('done')
+        assert response['state']=='completed' and response['exports']==['txt']
+        assert response['audio_proxy']['state'] in ('cancelling','cancelled')
+        assert wait(service,folder)['state']=='cancelled' and not job['cancel_event'].is_set()
+    finally:service.slot.release();service.shutdown()

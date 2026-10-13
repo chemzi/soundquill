@@ -34,6 +34,7 @@ class AudioProxyService:
         self.lock = threading.RLock()
         self.slot = threading.Lock()
         self.tasks = {}
+        self.live = []  # Includes obsolete generations until their owned work exits.
         self.closed = False
 
     def _set(self, task, state, **fields):
@@ -88,10 +89,15 @@ class AudioProxyService:
         elif rate <= LIMIT_BPS:
             self._set(task, 'reused')
         else:
-            if not self._set(task, 'queued'):
-                return self.snapshot(folder)
-            task['thread'] = threading.Thread(target=self._work, args=(task,), daemon=True)
-            task['thread'].start()
+            with self.lock:
+                if self.closed or self.tasks.get(key) is not task:
+                    self._set(task, 'cancelled')
+                    return self.snapshot(folder)
+                if not self._set(task, 'queued'):
+                    return self.snapshot(folder)
+                task['thread'] = threading.Thread(target=self._work, args=(task,), daemon=True)
+                self.live.append(task)
+                task['thread'].start()
         return self.snapshot(folder)
 
     def cancel(self, folder):
@@ -104,13 +110,39 @@ class AudioProxyService:
     def shutdown(self):
         with self.lock:
             self.closed = True
-            tasks = list(self.tasks.values())
+            tasks = list(self.live)
             for task in tasks:
                 task['cancel'].set()
         for task in tasks:
             thread = task.get('thread')
             if thread:
                 thread.join(10)
+            process = task.get('process')
+            if process and process.poll() is None:
+                process.kill()
+                process.wait(5)
+                thread.join(2)
+
+    def _cached(self, root, binding, expected_duration):
+        """Malformed receipts are misses, not failures of a fresh generation."""
+        try:
+            saved = read_json(root / 'receipt.json')
+            if not isinstance(saved, dict):
+                return None
+            name, rate, duration = saved.get('output_file'), saved.get('verified_bit_rate'), saved.get('duration_s')
+            if (not isinstance(name, str) or len(name) != 45 or not name.endswith('/complete.m4a')
+                    or any(c not in '0123456789abcdef' for c in name[:32])
+                    or isinstance(rate, bool) or not isinstance(rate, int) or not 0 < rate <= LIMIT_BPS
+                    or isinstance(duration, bool) or not isinstance(duration, (int, float)) or not math.isfinite(duration)
+                    or abs(duration - expected_duration) > .25 or saved.get('binding') != binding
+                    or saved.get('complete_decode_verified') is not True):
+                return None
+            target = root / name
+            if not target.is_file() or saved.get('output_sha256') != file_sha(target):
+                return None
+            return saved
+        except (OSError, ValueError, TypeError):
+            return None
 
     def _check(self, task):
         with self.lock:
@@ -172,15 +204,8 @@ class AudioProxyService:
             root = task['folder'] / 'audio-proxy' / identity
             root.mkdir(parents=True, exist_ok=True)
             receipt = root / 'receipt.json'
-            saved = read_json(receipt)
-            output_name = saved.get('output_file', '') if isinstance(saved, dict) else ''
-            target = root / output_name
-            valid_name = len(output_name) == 45 and output_name.endswith('/complete.m4a') and all(c in '0123456789abcdef' for c in output_name[:32])
-            if (isinstance(saved, dict) and saved.get('binding') == binding and valid_name and target.is_file()
-                    and saved.get('complete_decode_verified') is True
-                    and saved.get('output_sha256') == file_sha(target)
-                    and isinstance(saved.get('verified_bit_rate'), int) and 0 < saved['verified_bit_rate'] <= LIMIT_BPS
-                    and abs(saved.get('duration_s', -1) - preparation['duration_s']) <= .25):
+            saved = self._cached(root, binding, preparation['duration_s'])
+            if saved:
                 self._check(task)
                 self._set(task, 'ready', identity=identity, verified_bit_rate=saved['verified_bit_rate'],
                           duration_s=saved['duration_s'], cache_reused=True)
@@ -230,3 +255,5 @@ class AudioProxyService:
         finally:
             if acquired:
                 self.slot.release()
+            with self.lock:
+                self.live = [owned for owned in self.live if owned is not task]
