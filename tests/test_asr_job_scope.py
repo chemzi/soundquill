@@ -281,3 +281,20 @@ def test_normal_drain_deadline_with_live_member_preserves_guard(tmp_path,monkeyp
     assert not m.finish_asr_owner(j,close=False)
     assert m.asr_blocked() and not closed and j['process'] is p
     assert '退出未确认' in j['asr_finish_error']
+
+def test_proved_exit_with_failed_durable_release_reports_commit_failure(tmp_path,monkeypatch):
+    m,j,p,o,q,s,closed=fixture(tmp_path,monkeypatch)
+    monkeypatch.setattr(m,'atomic_json',lambda *a:(_ for _ in ()).throw(OSError('write fault')))
+    assert not m.stop_owned(j,p,tree=True)
+    message=m.asr_cancel_error(p)
+    assert '已确认退出' in message and '门禁的提交未完成' in message
+    assert '完整进程树退出未确认' not in message and m.asr_blocked()
+
+def test_new_attempt_clears_stale_normal_finish_message_before_launch(tmp_path,monkeypatch):
+    m,j,p,o,q,s,closed=fixture(tmp_path,monkeypatch)
+    j['cancel_event'].clear();j['asr_finish_error']='old attempt may continue'
+    del p.scope  # Legacy stub: no native creation or Resume is executed.
+    monkeypatch.setattr(m,'spawn',lambda *a,**k:p)
+    monkeypatch.setattr(m,'ObservedASR',lambda *a,**k:o)
+    m.run_process(j,['synthetic'],'transcribing',persist=m.save)
+    assert 'asr_finish_error' not in j

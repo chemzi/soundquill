@@ -42,6 +42,9 @@ that bound, publish only after the full proof. If it does not, request the
 existing stop and retain a failed result; a subsequently proved stop may release
 the gate but cannot turn that stopped task into completed. Its error must
 describe the actual confirmed/unconfirmed gate state.
+Each new attempt clears the earlier attempt's normal-finish message. A complete
+exit proof with an incomplete durable commit is reported as an exit-confirmed
+commit failure, not as unknown process membership; its gate remains blocked.
 If Assign fails, an empty Job alone proves nothing: the finite no-user-code
 abort exception also requires actual suspended creation, ResumeThread never
 attempted, and the matching retained root handle signaled. Resume requested but

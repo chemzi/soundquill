@@ -299,10 +299,14 @@ def finish_asr_owner(job,close=True):
 
 def asr_cancel_error(process, timeout=False):
     observer = getattr(process, '_soundquill_observer', None)
+    action = '转写超时' if timeout else '已请求取消转写'
+    if observer and getattr(observer,'exit_verified',False):
+        return f'{action}；本次所属进程已确认退出，本次门禁已解除；检查点已保留。'
     evidence = observer.evidence() if observer else {}
+    if evidence.get('tree_complete'):
+        return f'{action}；本次所属进程已确认退出，但退出证明及门禁的提交未完成。新转写与继续任务已阻止；检查点已保留。'
     observed = ('已观察且身份匹配的进程均已退出' if evidence.get('all_observed_exited') and
                 evidence.get('worker_identity_bound') else '仍有进程存活或身份、退出状态未知')
-    action = '转写超时' if timeout else '已请求取消转写'
     return f'{action}；{observed}，完整进程树退出未确认。新转写与继续任务已阻止；检查点已保留。'
 
 def db():
@@ -413,6 +417,8 @@ def run_process(job, command, stage, timeout=300, persist=None):
         with job['lock']:
             if job['cancel_event'].is_set():
                 raise InterruptedError('已取消')
+            if stage=='transcribing' and job.get('asr_attempt_id'):
+                job.pop('asr_finish_error',None)  # Never reuse another attempt's gate message.
             job['stage'] = 'starting_worker' if stage == 'transcribing' else stage
             if stage=='transcribing' and os.name=='nt' and job.get('asr_attempt_id'):
                 job['asr_exit_guard_pending']=True
