@@ -337,6 +337,9 @@ def recover_failed_asr_owner(job,observer,seconds=ASR_FAILED_RECOVERY_SECONDS,al
                     not getattr(observer.process,'scope',None) or not observer.cancel_started):
                     return False
                 if asr_shutdown_requested.is_set() and not allow_shutdown:return False
+                if allow_shutdown:
+                    if getattr(observer,'failed_recovery_shutdown_checked',False):return False
+                    observer.failed_recovery_shutdown_checked=True
                 # One window per retained owner: callers cannot renew the budget.
                 first_check=not hasattr(observer,'failed_recovery_deadline')
                 if first_check:
@@ -357,7 +360,7 @@ def recover_failed_asr_owner(job,observer,seconds=ASR_FAILED_RECOVERY_SECONDS,al
                         observer.event('failed_owner_recovered_without_state_change',state='failed')
                         return True
                 if time.monotonic()>=deadline or asr_shutdown_requested.is_set():
-                    observer.failed_recovery_expired=True
+                    if time.monotonic()>=deadline:observer.failed_recovery_expired=True
                     observer.event('failed_owner_readonly_recovery_finished',reason='shutdown' if asr_shutdown_requested.is_set() else 'deadline',**evidence)
                     return False
         # Wait outside all locks. Shutdown wakes the finite window immediately.

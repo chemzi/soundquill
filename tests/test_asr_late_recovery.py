@@ -101,6 +101,25 @@ def test_shutdown_interrupts_and_only_allows_one_explicit_nonwaiting_check(tmp_p
     assert m.recover_failed_asr_owner(j,o,seconds=0,allow_shutdown=True)
     assert j['state']=='failed' and not m.asr_blocked()
 
+def test_shutdown_during_observe_does_not_expire_the_original_window(tmp_path,monkeypatch):
+    m,j,p,o,q,s,c=failed(tmp_path,monkeypatch);s.active=1;observe=o.observe
+    def closing_during_observe():
+        observe();m.asr_shutdown_requested.set()
+    o.observe=closing_during_observe
+    assert not m.recover_failed_asr_owner(j,o,seconds=.5)
+    assert not getattr(o,'failed_recovery_expired',False)
+    s.active=0
+    assert m.recover_failed_asr_owner(j,o,seconds=0,allow_shutdown=True)
+    assert j['state']=='failed' and not m.asr_blocked()
+
+def test_shutdown_has_only_one_immediate_check_without_extending_deadline(tmp_path,monkeypatch):
+    m,j,p,o,q,s,c=failed(tmp_path,monkeypatch);s.active=1
+    o.failed_recovery_deadline=time.monotonic()+.1;m.asr_shutdown_requested.set()
+    assert not m.recover_failed_asr_owner(j,o,seconds=0,allow_shutdown=True)
+    s.active=0
+    assert not m.recover_failed_asr_owner(j,o,seconds=0,allow_shutdown=True)
+    assert not c and m.asr_blocked()
+
 @pytest.mark.parametrize('fault',['proof','db','audit','legacy'])
 def test_persistence_failure_keeps_gate_and_failure_until_safe_retry(tmp_path,monkeypatch,fault):
     m,j,p,o,q,s,c=failed(tmp_path,monkeypatch);real=m.atomic_json;realdb=m.db
