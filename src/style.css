@@ -1238,3 +1238,5 @@ body {
   padding:8px 0;
   color:var(--green)
 }
+/* Failed history stays readable separately from the current safety state. */
+.asr-recovery p{margin:0 0 10px}.asr-recovery details{margin-top:8px}.asr-recovery summary{cursor:pointer;font-size:13px}.asr-recovery pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit;font-size:13px;line-height:1.65;margin:10px 0}.asr-recovery .select{margin-top:10px}

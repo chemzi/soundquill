@@ -84,7 +84,7 @@ async def lifespan(app):
             await asyncio.to_thread(thread.join, 15)
     app.state.session_capability = None
 
-app = FastAPI(title='SoundQuill', version='0.1.8-r10', lifespan=lifespan)
+app = FastAPI(title='SoundQuill', version='0.1.9-r11', lifespan=lifespan)
 DATA.mkdir(parents=True,exist_ok=True)
 jobs = {}
 jobs_registry_lock = threading.RLock()
@@ -378,6 +378,45 @@ def asr_cancel_error(process, timeout=False):
     observed = ('已观察且身份匹配的进程均已退出' if evidence.get('all_observed_exited') and
                 evidence.get('worker_identity_bound') else '仍有进程存活或身份、退出状态未知')
     return f'{action}；{observed}，完整进程树退出未确认。新转写与继续任务已阻止；检查点已保留。'
+
+def asr_recovery_view(public):
+    """Response-only state: never observes processes or changes any safety gate."""
+    attempt=public.get('asr_attempt_id')
+    if public.get('state')!='failed' or not attempt:return None
+    if not isinstance(attempt,str) or not re.fullmatch('[0-9a-f]{32}',attempt):
+        return {'status':'unconfirmed','scope_resolved':False,'can_start_new_task':False,'poll_remaining_ms':0}
+    with asr_gate_lock:
+        try:
+            with db() as con:row=con.execute('SELECT metadata FROM jobs WHERE id=?',(public.get('id'),)).fetchone()
+            current=json.loads(row[0]) if row else {}
+            if not isinstance(current,dict) or current.get('asr_attempt_id')!=attempt:
+                return {'status':'unconfirmed','scope_resolved':False,'can_start_new_task':False,'poll_remaining_ms':0}
+        except (OSError,ValueError,TypeError,sqlite3.Error):
+            return {'status':'unconfirmed','scope_resolved':False,'can_start_new_task':False,'poll_remaining_ms':0}
+        digest=public.get('asr_exit_proof_sha256')
+        audit=read_json(DATA/'asr-gates'/(attempt+'.json')) or {}
+        legacy=read_json(DATA/'asr-exit-unconfirmed.json') or {}
+        audit=audit if isinstance(audit,dict) else {}
+        legacy=legacy if isinstance(legacy,dict) else {}
+        verified=public.get('asr_verified_attempts');verified=verified if isinstance(verified,dict) else {}
+        resolved=bool(digest and not public.get('asr_exit_guard_pending') and not public.get('asr_exit_unconfirmed') and
+            not current.get('asr_exit_guard_pending') and not current.get('asr_exit_unconfirmed') and
+            current.get('asr_exit_proof_sha256')==digest and
+            verified.get(attempt)==digest and audit.get('job_id')==public.get('id') and
+            audit.get('attempt_id')==attempt and audit.get('proof_sha256')==digest and verified_gate(audit) and
+            (legacy.get('attempt_id')!=attempt or verified_gate(legacy)))
+        if resolved:
+            allowed=not _asr_blocked()
+            return {'status':'resolved' if allowed else 'resolved_blocked','scope_resolved':True,
+                'can_start_new_task':allowed,'proof_sha256':digest,'poll_remaining_ms':0}
+        owner=jobs.get(public.get('id'));observer=unconfirmed_asr.get(public.get('id'))
+        managed=bool(owner and observer and owner.get('process') is getattr(observer,'process',None) and
+            owner.get('asr_attempt_id')==attempt and observer.attempt_id==attempt and not observer.closed and
+            observer.cancel_started and getattr(observer.process,'scope',None) and not asr_shutdown_requested.is_set() and
+            not getattr(observer,'failed_recovery_expired',False) and owner.get('thread') and owner['thread'].is_alive())
+        remaining=max(0,min(30,getattr(observer,'failed_recovery_deadline',time.monotonic()+30)-time.monotonic())) if managed else 0
+        return {'status':'checking' if remaining>0 else 'unconfirmed','scope_resolved':False,
+            'can_start_new_task':False,'poll_remaining_ms':round(remaining*1000)}
 
 def db():
     con = sqlite3.connect(DATA/'soundquill.sqlite3')
@@ -740,10 +779,10 @@ def process_job(job):
 def health():
     try:
         config = runtime_config()
-        return {'ready':True,'version':'0.1.8-r10','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
+        return {'ready':True,'version':'0.1.9-r11','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
     except Exception as error:
-        return {'ready':False,'version':'0.1.8-r10','error':str(error),'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
+        return {'ready':False,'version':'0.1.9-r11','error':str(error),'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
 
 @app.get('/api/jobs')
 def history():
@@ -809,6 +848,8 @@ def lookup(identifier):
 @app.get('/api/jobs/{identifier}')
 def get_job(identifier: str):
     public=lookup(identifier)
+    recovery=asr_recovery_view(public)
+    if recovery:public['asr_recovery']=recovery
     proxy=audio_proxy_service.snapshot(project_folder(public))
     if proxy:public['audio_proxy']=proxy
     return public
@@ -976,7 +1017,7 @@ def new_storage_root():
     with storage_lock:
         settings=DATA/'storage_settings.json'
         if settings.exists():directory=Path(json.loads(settings.read_text(encoding='utf-8'))['directory'])
-        else:directory=Path('G:/SoundQuill_Data/v0.1.4') if os.name=='nt' and DATA==DEFAULT_DATA and not os.environ.get('SOUNDQUILL_DATA_DIR') and Path('G:/').is_dir() else DATA
+        else:directory=DATA  # R11 candidate never defaults into an older shared media directory.
         directory.mkdir(parents=True,exist_ok=True)
         return directory
 

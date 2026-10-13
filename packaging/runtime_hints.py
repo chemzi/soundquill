@@ -5,9 +5,11 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT))
 from backend.initialization import ENGINE_FIELDS,validated_config,RuntimeSetupError
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('target');parser.add_argument('--source');args=parser.parse_args()
+    parser=argparse.ArgumentParser();parser.add_argument('target');parser.add_argument('--source');parser.add_argument('--empty',action='store_true');args=parser.parse_args()
     target=Path(args.target)
-    if args.source:
+    if args.empty:
+        sources=[]
+    elif args.source:
         sources=[Path(args.source)]
         if not sources[0].is_file():raise RuntimeError('Explicit engine hint source is missing; no fallback configuration is read.')
     else:

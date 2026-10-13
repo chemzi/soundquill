@@ -1,4 +1,4 @@
-param([string]$BuildRoot='G:\SoundQuill_Builds\v0.1.3_20261011',[string]$EngineHintsSource='')
+param([string]$BuildRoot='G:\SoundQuill_Builds\v0.1.3_20261011',[string]$EngineHintsSource='',[switch]$EmptyEngineHints)
 $ErrorActionPreference='Stop'
 $root=Split-Path -Parent $PSScriptRoot
 Set-Location -LiteralPath $root
@@ -16,7 +16,8 @@ if($LASTEXITCODE -ne 0){throw '前端构建失败，未冻结旧界面。'}
 $marker=Join-Path $BuildRoot 'backend-build-provenance.json'
 $exe=Join-Path $BuildRoot 'frozen\soundquill-backend\soundquill-backend.exe'
 $hints=Join-Path $BuildRoot 'runtime-hints.json'
-if($EngineHintsSource){& $python -B packaging/runtime_hints.py $hints --source $EngineHintsSource}
+if($EmptyEngineHints){& $python -B packaging/runtime_hints.py $hints --empty}
+elseif($EngineHintsSource){& $python -B packaging/runtime_hints.py $hints --source $EngineHintsSource}
 else{& $python -B packaging/runtime_hints.py $hints}
 if($LASTEXITCODE -ne 0){throw '本机环境提示生成失败，未冻结。'}
 & $python -B scripts/build_provenance.py begin --marker $marker --exe $exe --asset-file $hints

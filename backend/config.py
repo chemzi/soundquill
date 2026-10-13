@@ -6,7 +6,7 @@ from pathlib import Path
 from .initialization import initialize_default,validated_config,RuntimeSetupError
 
 ROOT = Path(__file__).resolve().parents[1]
-APP_HOME = Path(os.environ.get('SOUNDQUILL_APP_HOME',Path(os.environ.get('LOCALAPPDATA',str(ROOT)))/'SoundQuill')) if getattr(sys,'frozen',False) else ROOT
+APP_HOME = Path(os.environ.get('SOUNDQUILL_APP_HOME',Path(os.environ.get('LOCALAPPDATA',str(ROOT)))/'SoundQuill-R11')) if getattr(sys,'frozen',False) else ROOT
 DATA = Path(os.environ.get('SOUNDQUILL_DATA_DIR', APP_HOME / 'data'))
 ASR_WORKER = ROOT/'workers/asr_worker.py' if getattr(sys,'frozen',False) else ROOT/'backend/asr_worker.py'
 

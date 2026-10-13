@@ -165,6 +165,7 @@ pub fn project_root()->Result<PathBuf,String>{
 }
 
 pub fn start_project(root:&Path)->Backend{
+    if !candidate_profile_available(){return Backend::failed("R11候选缺少有效的LOCALAPPDATA目录，已停止启动；不会使用当前目录或旧版本数据。");}
     let config=match std::fs::read(root.join(".local-runtime.json")).ok().and_then(|bytes|{
         serde_json::from_slice::<serde_json::Value>(bytes.strip_prefix(&[239,187,191]).unwrap_or(&bytes)).ok()
     }){
@@ -185,30 +186,58 @@ pub fn start_project(root:&Path)->Backend{
 }
 
 pub fn start_desktop_backend()->Backend{
+    if !candidate_profile_available(){return Backend::failed("R11候选缺少有效的LOCALAPPDATA目录，已停止启动；不会使用当前目录或旧版本数据。");}
     if let Ok(exe)=std::env::current_exe(){
         if let Some(folder)=exe.parent(){
             let sidecar=folder.join("soundquill-backend.exe");
             if sidecar.is_file(){
                 let mut command=Command::new(sidecar);
+                candidate_environment(&mut command);
                 command.env("SOUNDQUILL_DIAGNOSTICS_DIR",diagnostics_root());
                 command.current_dir(folder);
                 return Backend::launch(command,Duration::from_secs(15));
             }
         }
     }
-    let mut owned=match project_root(){Ok(root)=>start_project(&root),Err(error)=>Backend::failed(error)};
-    if owned.diagnostics.is_none(){owned.diagnostics=Some(diagnostics_root());owned.record("prelaunch","project_or_runtime_unavailable",None);}
+    // Packaged R11 never falls through to a foreign project/configuration.
+    let mut owned=Backend::failed("R11候选的本地后台资源缺失，请重新解压或安装此候选；不会启动旧版本或其他项目后台。");
+    owned.diagnostics=Some(diagnostics_root());owned.record("prelaunch","candidate_sidecar_missing",None);
     owned
 }
 
 fn diagnostics_root()->PathBuf{
-    if let Some(root)=std::env::var_os("SOUNDQUILL_APP_HOME"){return PathBuf::from(root).join("startup-diagnostics");}
-    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("SoundQuill/startup-diagnostics")
+    candidate_home().join("startup-diagnostics")
+}
+
+fn candidate_home()->PathBuf{
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("SoundQuill-R11")
+}
+
+fn candidate_profile_available()->bool{
+    std::env::var_os("LOCALAPPDATA").map(|value|!value.is_empty()&&Path::new(&value).is_absolute()).unwrap_or(false)
+}
+
+fn candidate_environment(command:&mut Command){
+    let home=candidate_home();
+    command.env("SOUNDQUILL_APP_HOME",&home).env("SOUNDQUILL_DATA_DIR",home.join("data"))
+        .env_remove("SOUNDQUILL_CONFIG_PATH").env_remove("SOUNDQUILL_PROJECT_ROOT")
+        .env_remove("SOUNDQUILL_ASR_TRACE_STACK");
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn candidate_paths_replace_inherited_profile_overrides(){
+        let mut cmd=Command::new("not-launched");
+        cmd.env("SOUNDQUILL_APP_HOME","old-home").env("SOUNDQUILL_DATA_DIR","old-data").env("SOUNDQUILL_CONFIG_PATH","old-config");
+        candidate_environment(&mut cmd);
+        let env:std::collections::HashMap<_,_>=cmd.get_envs().collect();
+        assert_eq!(env.get(std::ffi::OsStr::new("SOUNDQUILL_APP_HOME")),Some(&Some(candidate_home().as_os_str())));
+        assert_eq!(env.get(std::ffi::OsStr::new("SOUNDQUILL_DATA_DIR")),Some(&Some(candidate_home().join("data").as_os_str())));
+        assert_eq!(env.get(std::ffi::OsStr::new("SOUNDQUILL_CONFIG_PATH")),Some(&None));
+        assert_eq!(diagnostics_root(),candidate_home().join("startup-diagnostics"));
+    }
     fn python()->String{std::env::var("SOUNDQUILL_TEST_PYTHON").expect("Set the existing API Python path for lifecycle tests")}
     fn command(code:&str)->Command {
         let mut command=Command::new(python());

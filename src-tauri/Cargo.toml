@@ -1,6 +1,6 @@
 [package]
 name = "soundquill"
-version = "0.1.8-r10"
+version = "0.1.9-r11"
 description = "SoundQuill local-first desktop shell"
 edition = "2021"
 
