@@ -2834,7 +2834,7 @@ dependencies = [
 
 [[package]]
 name = "soundquill"
-version = "0.1.9-r11"
+version = "0.1.10-r12"
 dependencies = [
  "serde",
  "serde_json",

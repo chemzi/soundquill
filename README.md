@@ -2,6 +2,12 @@
 
 Local-first audio and video transcription, subtitles, and summaries for Windows.
 
+## 0.1.10-r12 文案修订候选
+
+仅更新版本标签及已验收的顶部引擎配置文案。bb2cd98 源码已由实际用户 Chrome 在 verified-public / unknown-gate 两场复验：配置状态、失败历史、原错及任务安全许可分别表达，未知门禁继续阻止。未验收原生 WebView 或安装。随包的包内核验、冻结启停与版本说明记录 R12 构建来源和验证范围。
+
+应用名称/标识继续为 SoundQuill R11 Candidate / com.soundquill.r11candidate，数据仍为 `%LOCALAPPDATA%\SoundQuill-R11`，端口仍是127.0.0.1:8765。“R11”是安全候选数据家族；R12作为该家族的新版本，安装后沿用其数据，不迁入R10。此前R11交付文件保留；原生安装和Windows WebView仍待用户验收。
+
 ## R11 浏览器验收后的状态文案补丁（仅源码，未重新打包）
 
 顶部状态明确显示“本地引擎配置就绪 / 未就绪 / 检测中”，并标注这是配置检查结果，不代表任务获准开始转写。任务安全状态仍由原有恢复提示单独显示；未确认或其他门禁阻止时继续保留阻止提示，完整证明允许时仍保留失败历史和“可以开始新任务”。本补丁不修改任何门禁、恢复判定、按钮行为、ASR 或配置。已交付 0.1.9-r11 安装器和冻结前端不包含此源码补丁。

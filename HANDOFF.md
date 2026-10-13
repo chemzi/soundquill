@@ -1,5 +1,11 @@
 # SoundQuill v0.1.0 — 2026-10-11
 
+## 0.1.10-r12 文案修订候选 · 2026-10-13
+
+bb2cd98已通过实际用户Chrome两场复验（17:02:28–17:07:23 UTC）：顶部“本地引擎配置就绪”、ARIA及说明准确，verified-public保留failed历史/原错且允许新任务；unknown-gate仍阻止且无继续按钮。1420/8765均正常释放。配置未就绪/检测中仅有状态组合检查，原生WebView、安装及完整媒体跨Origin播放未验；没有新ASR/LLM。
+
+本轮仅同步package/lock/Cargo/Tauri/API版本到0.1.10-r12，以及窗口标题注明R12文案修订。保留R11 Candidate名称、com.soundquill.r11candidate标识、SoundQuill-R11数据家族及8765端口；backend.rs、config.py、ASR/门禁/恢复与按钮逻辑均不变。不覆盖既有R11交付，不使用用户真实配置或数据。构建和验证的精确提交、SHA及范围见R12随包报告；浏览器验收针对bb2cd98源码，嵌入同一文案通过包内比对确认，不能声称原生安装或WebView已通过。
+
 ## R11 配置状态文案修订 · 2026-10-13（源码补丁，未打包）
 
 用户实际 Chrome 验收发现：unknown-gate 下阻止提示正确，但顶部仍显示“本地转写已就绪”。源码核实该 chip 仅依赖 health.ready，而后端 health 只校验本地引擎配置，不校验任务门禁；没有明确的模型/配置状态标注。现将 chip 改为“本地引擎配置就绪 / 未就绪 / 检测中”，增加明确配置状态 aria-label 和说明任务许可仍以安全状态为准的 title。独立 ASRRecoveryStatus、请求/轮询/按钮及后端均未修改。
