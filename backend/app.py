@@ -183,10 +183,10 @@ def retain_unconfirmed_asr(job, observer):
 
 ASR_BLOCK_MESSAGE='先前转写的进程退出范围未确认，已阻止新转写与继续任务；检查点保留，需先核验所属进程。'
 
-def stop_owned(job,process,tree=False):
-    with asr_gate_lock:return _stop_owned(job,process,tree)
+def stop_owned(job,process,tree=False,cancelled=None):
+    with asr_gate_lock:return _stop_owned(job,process,tree,cancelled)
 
-def _stop_owned(job,process,tree=False):
+def _stop_owned(job,process,tree=False,cancelled=None):
     observer=getattr(process,'_soundquill_observer',None)
     if observer and getattr(process,'scope',None) and job.get('asr_attempt_id')!=observer.attempt_id:return False
     if observer and getattr(observer,'exit_verified',False):return release_asr_owner(job,observer,cancelled=job['cancel_event'].is_set())
@@ -202,7 +202,8 @@ def _stop_owned(job,process,tree=False):
         observer.event('cancel_lease_error',category='write_failed')
     confirmed=terminate_owned(process,tree=tree)
     if confirmed and observer and getattr(process,'scope',None):
-        return release_asr_owner(job,observer,cancelled=job['cancel_event'].is_set())
+        outcome=job['cancel_event'].is_set() if cancelled is None else cancelled
+        return release_asr_owner(job,observer,cancelled=outcome)
     return confirmed
 
 def release_asr_owner(job,observer,cancelled=False):
@@ -233,6 +234,7 @@ def release_asr_owner(job,observer,cancelled=False):
                 if saved.get('job_id')!=job['id'] or saved.get('attempt_id')!=attempt or not old.get('tree_complete') or \
                     not old.get('all_observed_exited') or old.get('issues') or old.get('job')!=evidence.get('job') or root(old)!=root(evidence):
                     raise ValueError('immutable_proof_conflict')
+                cancelled=bool(saved.get('cancel_requested'))  # Preserve the first adjudicated outcome.
             else:
                 atomic_json(proof_path,proof)
             digest=file_sha(proof_path)
@@ -486,13 +488,13 @@ def run_process(job, command, stage, timeout=300, persist=None):
                                          read_json(job['folder']/'asr_progress.json'))
                     except TimeoutError:
                         exit_reason='timeout'
-                        if stop_owned(job,process,tree=True) is False:
+                        if stop_owned(job,process,tree=True,cancelled=False) is False:
                             raise RuntimeError(asr_cancel_error(process,timeout=True))
                         raise
                 elif timeout is not None and time.monotonic()-start > timeout:
                     exit_reason = 'timeout'
                     if stage=='transcribing':
-                        if stop_owned(job,process,tree=True) is False:
+                        if stop_owned(job,process,tree=True,cancelled=False) is False:
                             raise RuntimeError(asr_cancel_error(process,timeout=True))
                     else:
                         process.kill()

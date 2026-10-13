@@ -61,6 +61,11 @@ while releasing a fully proved process scope. Unknown membership, active
 members, unreadable retained handles or incomplete durable release keep failed
 and block new ASR/resume; checkpoints and evidence remain.
 
+The immutable proof preserves the first adjudicated cancellation outcome.
+Watchdog/timeout cleanup explicitly records a non-cancellation outcome even
+if a cancellation event arrives later. Audit retry and startup reconciliation
+cannot turn that timeout failure into cancelled.
+
 Anonymous Job ownership lost before a complete proof cannot be reconstructed
 after a backend crash. Neither restart alone nor deleting a marker is a
 supported recovery. No automatic migration of old snapshot-only gates is

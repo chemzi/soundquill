@@ -216,3 +216,33 @@ def test_dll_restore_failure_does_not_erase_proven_no_child(monkeypatch):
     def factory(*a,**k):raise OwnershipUnavailable(5,'process_create_failed')
     with pytest.raises(OwnershipUnavailable) as error:boundary.spawn(['synthetic'],external=True,process_factory=factory)
     assert error.value.no_child_created
+
+def test_timeout_then_late_cancel_and_audit_failure_stays_failed_after_restart(tmp_path,monkeypatch):
+    m,j,p,o,q,s,closed=fixture(tmp_path,monkeypatch);real=m.atomic_json
+    j.update(state='running',stage='transcribing');m.save(j)
+    # cancel_event is already true, but the watchdog has adjudicated timeout.
+    def fail(path,value):
+        if value.get('status')=='verified':raise OSError('audit fault')
+        return real(path,value)
+    monkeypatch.setattr(m,'atomic_json',fail)
+    assert not m.stop_owned(j,p,tree=True,cancelled=False)
+    j.update(state='failed',stage='failed',error='ASR阶段持续无进展');m.save(j)
+    proof=j['folder']/'asr-attempts'/o.attempt_id/'exit-proof.json'
+    assert json.loads(proof.read_text())['cancel_requested'] is False
+    monkeypatch.setattr(m,'atomic_json',real)
+    m.unconfirmed_asr.clear();m.jobs.clear();m.reconcile_committed_asr_gates()
+    assert not m.asr_blocked()
+    with m.db() as con:public=json.loads(con.execute('SELECT metadata FROM jobs').fetchone()[0])
+    assert public['state']=='failed' and public['error']=='ASR阶段持续无进展'
+
+def test_retry_cannot_replace_an_immutable_timeout_outcome_with_late_cancel(tmp_path,monkeypatch):
+    m,j,p,o,q,s,closed=fixture(tmp_path,monkeypatch);real=m.atomic_json
+    def fail(path,value):
+        if value.get('status')=='verified':raise OSError('audit fault')
+        return real(path,value)
+    monkeypatch.setattr(m,'atomic_json',fail)
+    assert not m.release_asr_owner(j,o,cancelled=False)
+    j.update(state='failed',stage='failed',error='timeout');m.save(j)
+    monkeypatch.setattr(m,'atomic_json',real)
+    assert m.release_asr_owner(j,o,cancelled=True)
+    assert j['state']=='failed' and j['error']=='timeout' and not m.asr_blocked()
