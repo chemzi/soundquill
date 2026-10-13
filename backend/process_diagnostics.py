@@ -5,8 +5,8 @@ import time
 from pathlib import Path
 
 STAGES = {'probing', 'extracting', 'transcribing', 'summarizing'}
-EVENTS = {'creating', 'created', 'launch_failed', 'exited'}
-REASONS = {'starting', 'spawn_error', 'state_error', 'normal_exit', 'nonzero_exit', 'cancelled', 'timeout'}
+EVENTS = {'creating', 'created', 'launch_failed', 'exited', 'exit_unconfirmed'}
+REASONS = {'starting', 'spawn_error', 'state_error', 'normal_exit', 'nonzero_exit', 'cancelled', 'cancel_requested', 'timeout'}
 
 def record(folder, stage, event, *, pid=None, exit_code=None, reason='starting'):
     row = {

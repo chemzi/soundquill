@@ -63,7 +63,7 @@ def test_exit_category_and_pid_persist_after_cleanup(tmp_path,monkeypatch,mode,r
         def kill(self):self.returncode=-9
         def wait(self,timeout=None):return self.returncode
     monkeypatch.setattr(module,'spawn',lambda *a,**k:Process())
-    with pytest.raises(error):module.run_process(job,['private'],'transcribing',timeout=-1 if mode=='timeout' else 10,persist=lambda j:None)
+    with pytest.raises(error):module.run_process(job,['private'],'extracting',timeout=-1 if mode=='timeout' else 10,persist=lambda j:None)
     assert rows(tmp_path)[-1]['reason']==reason and rows(tmp_path)[-1]['pid']==43211
     assert rows(tmp_path)[-1]['exit_code'] is not None and job['process'] is None
 
@@ -76,9 +76,11 @@ def test_persistence_failure_reclaims_started_child(tmp_path,monkeypatch):
         def terminate(self):self.returncode=1
         def wait(self,timeout=None):return self.returncode
     monkeypatch.setattr(module,'spawn',lambda *a,**k:Process())
+    persisted=[]
     def persist(j):
-        if j['stage']=='transcribing':raise OSError('synthetic disk failure')
-    with pytest.raises(OSError):module.run_process(job,['private'],'transcribing',persist=persist)
+        persisted.append(j['stage'])
+        if len(persisted)==2:raise OSError('synthetic disk failure')
+    with pytest.raises(OSError):module.run_process(job,['private'],'extracting',persist=persist)
     assert rows(tmp_path)[-1]['reason']=='state_error' and rows(tmp_path)[-1]['exit_code']==1
     assert job['process'] is None
 

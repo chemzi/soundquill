@@ -10,6 +10,12 @@ from pathlib import Path
 import pytest
 from backend import asr_checkpoint as cp
 
+@pytest.fixture(autouse=True)
+def isolated_cancellation_gate(tmp_path,monkeypatch):
+    module=importlib.import_module('backend.app')
+    monkeypatch.setattr(module,'DATA',tmp_path)
+    monkeypatch.setattr(module,'unconfirmed_asr',{})
+
 
 def test_atomic_failure_keeps_previous_chunk(tmp_path, monkeypatch):
     store=cp.ChunkStore(tmp_path,{'source':'first','model':'first'})
@@ -175,10 +181,15 @@ def test_process_watchdog_cleanup_and_attempt_marker(tmp_path,monkeypatch,mode):
     monkeypatch.setattr(module.time,'sleep',advance)
     if mode=='progress':module.run_process(job,['synthetic'],'transcribing',None,persist=lambda j:None)
     else:
-        with pytest.raises(TimeoutError if mode=='stall' else InterruptedError):
+        with pytest.raises(RuntimeError,match='转写超时' if mode=='stall' else '请求取消'):
             module.run_process(job,['synthetic'],'transcribing',None,persist=lambda j:None)
         assert not cp.active_attempt(tmp_path,'a')
-    assert process.returncode is not None and job['process'] is None and job['process_stage'] is None
+    if mode=='progress':
+        assert job['process'] is process  # Retained until terminal publication.
+        module.finish_asr_owner(job)
+        assert process.returncode is not None and job['process'] is None and job['process_stage'] is None
+    else:
+        assert process.returncode is None and job['process'] is process and module.asr_blocked()
 
 
 def test_resume_concurrency_keeps_history_and_hides_old_progress(tmp_path,monkeypatch):
@@ -224,6 +235,12 @@ def test_pipeline_reuses_verified_audio_and_cancel_never_publishes_exports(tmp_p
     cp.atomic_json(tmp_path/'probing.log',{'streams':[{'codec_type':'audio'}],'format':{'size':str(source.stat().st_size)}})
     monkeypatch.setattr(module,'runtime_config',lambda:{'asr_python':'synthetic'})
     monkeypatch.setattr(module,'runtime_config_path',lambda:tmp_path/'synthetic-config')
+    # This pipeline contract supplies a verified preparation result. Actual
+    # receipt/index/frame validation is covered by test_media_integrity.py.
+    def prepared(folder,original,media,run,binary,reuse):
+        assert reuse and original==source and cp.file_sha(audio)==cp.file_sha(source)
+        return audio,tmp_path/'audio-receipt.json',{'duration_s':1,'frames':16000},True
+    monkeypatch.setattr(module,'prepare_audio',prepared)
     calls=[]
     def process(job,command,stage,timeout):
         calls.append(stage)
@@ -237,7 +254,7 @@ def test_pipeline_reuses_verified_audio_and_cancel_never_publishes_exports(tmp_p
     job={'id':'b'*32,'folder':tmp_path,'extension':'.wav','provider':'nano','state':'queued','stage':'queued',
          'reuse_audio':True,'exports':[],'cancel_event':threading.Event(),'lock':threading.RLock(),'process':None}
     module.process_job(job)
-    assert calls==['transcribing'] and job['audio_reused'] and job['probe_reused']
+    assert calls==['transcribing'] and job['audio_reused'] and job['probe_reused'], job.get('error')
     if cancelled:
         assert job['state']=='cancelled' and job['exports']==[]
         assert not (tmp_path/'raw.json').exists() and not list(tmp_path.glob('transcript.*'))
@@ -248,15 +265,15 @@ def test_pipeline_reuses_verified_audio_and_cancel_never_publishes_exports(tmp_p
 
 @pytest.mark.skipif(cp.os.name!='nt',reason='Windows owned process-tree regression')
 @pytest.mark.parametrize('mode',['cancel','stall'])
-def test_real_synthetic_owned_tree_is_reaped_on_cancel_or_stall(tmp_path,monkeypatch,mode):
+def test_real_synthetic_owned_tree_remains_unconfirmed_on_cancel_or_stall(tmp_path,monkeypatch,mode):
     import ctypes
     import time
     module=importlib.import_module('backend.app')
     script=tmp_path/'synthetic_tree.py';pidfile=tmp_path/'child.json'
     script.write_text("import json,subprocess,sys,time\n"
-        "child=subprocess.Popen([sys.executable,'-B','-c','import time;time.sleep(60)'],creationflags=subprocess.CREATE_NO_WINDOW)\n"
+        "child=subprocess.Popen([sys.executable,'-B','-c','import time;time.sleep(8)'],creationflags=subprocess.CREATE_NO_WINDOW)\n"
         "with open(sys.argv[1],'w') as target:json.dump({'pid':child.pid},target)\n"
-        "time.sleep(60)\n",encoding='utf-8')
+        "child.wait(timeout=12)\n",encoding='utf-8')
     job={'folder':tmp_path,'lock':threading.RLock(),'cancel_event':threading.Event(),'asr_attempt_id':'owned'}
     cp.atomic_json(tmp_path/'asr_attempt.json',{'attempt_id':'owned'})
     watchdog=module.ProgressWatchdog
@@ -264,7 +281,7 @@ def test_real_synthetic_owned_tree_is_reaped_on_cancel_or_stall(tmp_path,monkeyp
     failures=[]
     def run():
         try:module.run_process(job,[sys.executable,'-B',str(script),str(pidfile)],'transcribing',None,persist=lambda j:None)
-        except (InterruptedError,TimeoutError) as error:failures.append(error)
+        except RuntimeError as error:failures.append(error)
     thread=threading.Thread(target=run);thread.start()
     try:
         deadline=time.monotonic()+5
@@ -283,15 +300,19 @@ def test_real_synthetic_owned_tree_is_reaped_on_cancel_or_stall(tmp_path,monkeyp
         try:
             if mode=='cancel':job['cancel_event'].set()
             thread.join(8)
-            assert not thread.is_alive() and job['process'] is None
-            assert len(failures)==1 and isinstance(failures[0],InterruptedError if mode=='cancel' else TimeoutError)
-            assert kernel.WaitForSingleObject(handle,1000)==0
+            assert not thread.is_alive() and job['process'] is not None
+            assert len(failures)==1 and ('请求取消' if mode=='cancel' else '转写超时') in str(failures[0])
+            assert module.asr_blocked()
+            # Controlled fixture exits itself; no forbidden cleanup API.
+            assert kernel.WaitForSingleObject(handle,12000)==0
         finally:kernel.CloseHandle(handle)
         assert not cp.active_attempt(tmp_path,'owned')
     finally:
         job['cancel_event'].set()
-        if job.get('process'):module.terminate_owned(job['process'],tree=True)
         thread.join(5)
+        if job.get('process'):
+            job['process'].wait(timeout=12)
+            job['process']._soundquill_observer.close()
 
 
 @pytest.mark.skipif(cp.os.name!='nt',reason='Windows taskkill refusal boundary')
@@ -308,9 +329,9 @@ def test_tree_refusal_cannot_be_reported_as_successful_cancel(tmp_path,monkeypat
     process=Process()
     monkeypatch.setattr(module,'spawn',lambda *a,**k:process)
     monkeypatch.setattr(module.subprocess,'run',lambda *a,**k:types.SimpleNamespace(returncode=1))
-    with pytest.raises(RuntimeError,match='子进程退出未确认'):
+    with pytest.raises(RuntimeError,match='完整进程树退出未确认'):
         module.run_process(job,['synthetic'],'transcribing',None,persist=lambda j:None)
-    assert process.returncode==1 and job['process'] is None
+    assert process.returncode is None and job['process'] is process and module.asr_blocked()
 
 
 def test_owner_shutdown_tree_refusal_survives_parent_exit(tmp_path,monkeypatch):
@@ -323,6 +344,6 @@ def test_owner_shutdown_tree_refusal_survives_parent_exit(tmp_path,monkeypatch):
         job['cancel_event'].set()  # Owner has stopped the parent while closing.
         return Process()
     monkeypatch.setattr(module,'spawn',spawn)
-    with pytest.raises(RuntimeError,match='子进程退出未确认'):
+    with pytest.raises(RuntimeError,match='完整进程树退出未确认'):
         module.run_process(job,['synthetic'],'transcribing',None,persist=lambda j:None)
-    assert job['process'] is None
+    assert job['process'] is not None and module.asr_blocked()
