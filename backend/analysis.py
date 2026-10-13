@@ -16,8 +16,10 @@ from contextlib import contextmanager
 from fastapi import HTTPException,Request
 from fastapi.responses import StreamingResponse
 from .summary import SummaryUnavailable
-from .providers import OpenAICompatibleProvider
-from .long_analysis import AnalysisPlan,DEFAULT_INPUT_BYTES
+from .providers import OpenAICompatibleProvider,normalize_base_url
+from .long_analysis import AnalysisPlan,DEFAULT_INPUT_BYTES,original_sources,checked_report,size
+from .asr_checkpoint import atomic_json,read_json
+from .revalidation import recovery_key,revalidate_received
 from .analysis_budget import DEFAULTS,budgets
 
 BUILTINS=(('analyst','分析','提炼观点、论据与联系，区分资料事实和推断。'),
@@ -26,6 +28,7 @@ BUILTINS=(('analyst','分析','提炼观点、论据与联系，区分资料事�
           ('challenge','质疑','审视论据缺口、隐含前提及不确定性，不虚构反证。'))
 ACTIVE=('queued','running','cancelling')
 MAX_INLINE_TERMINAL_BYTES=65536
+RANGES_REVALIDATION_BYTES=16*1024*1024+65536
 def encode(value):return json.dumps(value,ensure_ascii=False,separators=(',',':'))
 def text(value,name,maximum):
     if not isinstance(value,str) or not value.strip() or len(value)>maximum:raise HTTPException(400,f'{name}为空或超过{maximum}字符。')
@@ -54,14 +57,16 @@ class AnalysisService:
             value.update(provider='openai-compatible',configured=bool(self.api_config.get('api_key')),auth_source='session-memory',persistent=False,preferences_persistent=True)
             if value.get('base_url') and value.get('model'):value['destination_fingerprint']=hashlib.sha256((value['base_url'].rstrip('/')+'\n'+value['model']).encode()).hexdigest()
             value['text_upload_approved']=bool(value.get('configured') and self.approved_destination==value.get('destination_fingerprint'))
+            if value.get('base_url'):value['completion_url']=value['base_url'].rstrip('/')+'/chat/completions'
             return value
     def configure(self,payload:dict):
         with self.lock:
             self.load_preferences()
-            same_destination=payload.get('base_url','').rstrip('/')==self.api_config.get('base_url') and payload.get('model')==self.api_config.get('model')
+            normalized,was_completion_url=normalize_base_url(payload.get('base_url'),payload.get('model'))
+            same_destination=normalized==self.api_config.get('base_url') and payload.get('model','').strip()==self.api_config.get('model')
             key=payload.get('api_key') or (self.api_config.get('api_key') if same_destination else None)
             limits=budgets({**self.preferences,**payload})
-        provider=OpenAICompatibleProvider(payload.get('base_url'),payload.get('model'),key,**limits)
+        provider=OpenAICompatibleProvider(normalized,payload.get('model'),key,**limits)
         try:provider.check_ready()
         except (ValueError,RuntimeError) as error:raise HTTPException(400,str(error))
         finally:provider.close()
@@ -71,7 +76,7 @@ class AnalysisService:
             with self.db() as con:con.execute('INSERT OR REPLACE INTO analysis_settings VALUES (1,?)',(encode(self.preferences),))
             if payload.get('allow_text_upload') is True:self.approved_destination=provider.fingerprint
             elif payload.get('allow_text_upload') is False or not same_destination:self.approved_destination=None
-        return self.configuration()
+        value=self.configuration();value['url_normalized']=was_completion_url;return value
     @contextmanager
     def db(self):
         con=sqlite3.connect(self.data()/'soundquill.sqlite3',timeout=10)
@@ -123,12 +128,40 @@ class AnalysisService:
         return dict(id=identifier,project_id=project,created=created)
     def turns(self,project,session):
         self.session(project,session)
-        with self.db() as con:return [json.loads(row[0]) for row in con.execute('SELECT document FROM chat_turns WHERE project=? AND session=? ORDER BY rowid',(project,session))]
+        with self.db() as con:values=[json.loads(row[0]) for row in con.execute('SELECT document FROM chat_turns WHERE project=? AND session=? ORDER BY rowid',(project,session))]
+        return [self.with_revalidation(project,value) for value in values]
     def generation(self,project,identifier):
         self.project(project)
         with self.db() as con:row=con.execute('SELECT document FROM chat_turns WHERE id=? AND project=?',(identifier,project)).fetchone()
         if not row:raise HTTPException(404,'当前项目中没有此生成。')
-        return json.loads(row[0])
+        return self.with_revalidation(project,json.loads(row[0]))
+    def revalidation_path(self,project,document):
+        key=recovery_key(document)
+        return self.folder(project)/'revalidated-results'/(key+'.json') if key else None
+    def with_revalidation(self,project,document):
+        path=self.revalidation_path(project,document)
+        saved=read_json(path) if path and path.is_file() and path.stat().st_size<=RANGES_REVALIDATION_BYTES else None
+        if isinstance(saved,dict):
+            job=self.lookup(project);current=(job or {}).get('transcript')
+            digest=hashlib.sha256(encode(current).encode()).hexdigest() if current else None
+            if saved.get('revalidation_id')==recovery_key(document) and saved.get('transcript_digest')==digest and saved.get('project_id')==project and saved.get('origin_generation_id')==document['generation_id']:
+                try:verified=checked_report(saved.get('result'),original_sources(current),(document.get('coverage') or {}).get('max_output_bytes',DEFAULTS['max_output_bytes']))
+                except (ValueError,TypeError):return document
+                saved['result']={**saved['result'],**verified,'accuracy_status':'requires-human-review'}
+                document['local_revalidation']=saved
+        return document
+    def revalidate(self,project,identifier):
+        with self.lock:
+            document=self.generation(project,identifier);job=self.project(project)
+            try:result=revalidate_received(document,job['transcript'])
+            except ValueError as error:raise HTTPException(409,str(error)) from None
+            result['revalidated_at']=datetime.now(timezone.utc).isoformat()
+            path=self.revalidation_path(project,document)
+            saved=document.get('local_revalidation')
+            if saved and saved.get('revalidation_id')==result['revalidation_id']:return saved
+            if path.exists():raise HTTPException(409,'已有本机校验文件不符合当前来源，原文件保留，未覆盖。')
+            atomic_json(path,result)  # New sidecar only; failed turn/draft/events stay unchanged.
+            return result
     def persist(self,run):
         with self.db() as con:con.execute('UPDATE chat_turns SET document=? WHERE id=?',(encode(run['document']),run['document']['generation_id']))
     def emit(self,run,kind,**fields):
@@ -234,10 +267,10 @@ class AnalysisService:
         except Exception as error:
             with self.lock:
                 cancelled=run['cancel'].is_set() or isinstance(error,InterruptedError)
-                run['document'].update(state='cancelled' if cancelled else 'failed',stage='cancelled' if cancelled else 'failed',result=None,error='分析已取消。' if cancelled else str(error),error_code=getattr(error,'code','cancelled' if cancelled else 'analysis_failed'),retryable=getattr(error,'retryable',False),retry_after_s=getattr(error,'retry_after_s',None))
+                run['document'].update(state='cancelled' if cancelled else 'failed',stage='cancelled' if cancelled else 'failed',result=None,error='分析已取消。' if cancelled else str(error),error_code=getattr(error,'code','cancelled' if cancelled else 'analysis_failed'),retryable=getattr(error,'retryable',False),retry_after_s=getattr(error,'retry_after_s',None),http_status=getattr(error,'http_status',None))
                 partial=getattr(error,'partial_result',None) or run['document'].get('partial_result')
                 if partial:run['document']['partial_result']=partial
-                self.terminal(run,run['document']['state'],error=run['document']['error'],error_code=run['document']['error_code'],retryable=run['document']['retryable'],retry_after_s=run['document']['retry_after_s'],partial_result=partial)
+                self.terminal(run,run['document']['state'],error=run['document']['error'],error_code=run['document']['error_code'],retryable=run['document']['retryable'],retry_after_s=run['document']['retry_after_s'],http_status=run['document']['http_status'],partial_result=partial)
         finally:
             try:run['provider'].close()
             finally:
@@ -270,6 +303,8 @@ class AnalysisService:
 def install_analysis(app,data,lookup,folder,gpu_lock):
     service=AnalysisService(data,lookup,folder,gpu_lock)
     app.get('/api/settings/analysis')(service.configuration)
+    @app.post('/api/jobs/{project}/chat/generations/{identifier}/revalidate')
+    def revalidate(project:str,identifier:str):return service.revalidate(project,identifier)
     @app.post('/api/settings/analysis')
     def configure(payload:dict):
         try:return service.configure(payload)

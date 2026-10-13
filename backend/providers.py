@@ -1,6 +1,6 @@
 """User-configured analysis, explicit budgets and safe partial retention."""
 from typing import Protocol,Callable
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit,urlunsplit
 import asyncio,hashlib,json,time,re,httpx
 from .analysis_budget import DEFAULTS,budgets
 from .summary import SummaryUnavailable
@@ -10,8 +10,8 @@ MAX_EVENT_BYTES=2097152
 MAX_STREAM_BYTES=DEFAULTS['stream_budget_bytes']
 
 class AnalysisAPIError(SummaryUnavailable):
-    def __init__(self,message,code,retryable=False,retry_after_s=None):
-        super().__init__(message);self.code=code;self.retryable=retryable;self.retry_after_s=retry_after_s
+    def __init__(self,message,code,retryable=False,retry_after_s=None,http_status=None):
+        super().__init__(message);self.code=code;self.retryable=retryable;self.retry_after_s=retry_after_s;self.http_status=http_status
 
 class AnalysisProvider(Protocol):
     model:str
@@ -29,6 +29,19 @@ def validate_external_endpoint(url,model):
         raise SummaryUnavailable('外部base_url必须为不含凭据/查询参数的HTTPS地址；尚未启用。')
     return parsed
 
+def normalize_base_url(url,model):
+    if isinstance(url,str):url=url.strip()
+    parsed=validate_external_endpoint(url,model);path=parsed.path.rstrip('/');suffix='/chat/completions'
+    if path.endswith(suffix):
+        prefix=path[:-len(suffix)]
+        if prefix.endswith(suffix):raise SummaryUnavailable('接口路径重复包含/chat/completions，无法确定服务根地址；请核对完整地址，未保存或发送。')
+        normalized=str(httpx.URL(urlunsplit((parsed.scheme,parsed.netloc,prefix,'','')))).rstrip('/')
+        # Strip exactly one literal suffix; origin and intended endpoint stay exact.
+        if normalized+suffix!=str(httpx.URL(urlunsplit((parsed.scheme,parsed.netloc,path,'','')))):
+            raise SummaryUnavailable('接口路径有歧义，未保存或发送。')
+        return normalized,True
+    return str(httpx.URL(url)).rstrip('/'),False
+
 def build_provider(config)->AnalysisProvider:
     name=config.get('analysis_provider','openai-compatible')
     if name=='ollama':raise SummaryUnavailable('本地LLM分析已按用户决定暂停。请配置云API分析接口。')
@@ -45,7 +58,7 @@ class OpenAICompatibleProvider:
     def __init__(self,base_url,model,api_key,transport=None,input_budget_bytes=DEFAULTS['input_budget_bytes'],
                  max_output_tokens=DEFAULTS['max_output_tokens'],max_output_bytes=DEFAULTS['max_output_bytes'],
                  stream_budget_bytes=None,request_timeout_seconds=None,idle_timeout_seconds=DEFAULTS['idle_timeout_seconds']):
-        validate_external_endpoint(base_url,model)
+        normalized,was_completion_url=normalize_base_url(base_url,model)
         checked=budgets(dict(input_budget_bytes=input_budget_bytes,max_output_tokens=max_output_tokens,
             max_output_bytes=max_output_bytes,stream_budget_bytes=DEFAULTS['stream_budget_bytes'] if stream_budget_bytes is None else stream_budget_bytes,
             request_timeout_seconds=DEFAULTS['request_timeout_seconds'] if request_timeout_seconds is None else request_timeout_seconds,
@@ -56,7 +69,8 @@ class OpenAICompatibleProvider:
         # SSE JSON may escape each decoded byte; its encoded event is not the
         # same measure as the selected decoded-answer budget.
         self.max_event_bytes=min(self.stream_budget_bytes,max(MAX_EVENT_BYTES,self.max_output_bytes*6+65536))
-        self.model=model.strip();self.base_url=base_url.strip().rstrip('/')
+        self.model=model.strip();self.base_url=normalized;self.url_normalized=was_completion_url
+        self.completion_url=self.base_url+'/chat/completions'
         self.fingerprint=hashlib.sha256((self.base_url+'\n'+self.model).encode()).hexdigest()
         self.has_key=isinstance(api_key,str) and 0<len(api_key)<=4096 and '\r' not in api_key and '\n' not in api_key
         self._key=api_key if self.has_key else '';self._transport=transport
@@ -105,9 +119,9 @@ class OpenAICompatibleProvider:
                     try:retry_after=float(error.response.headers.get('retry-after',''))
                     except ValueError:retry_after=None
                     if retry_after is not None and not 0<=retry_after<=3600:retry_after=None
-                    raise AnalysisAPIError('API限流，未自动重试；请稍后重试，可能产生费用。','rate_limit',True,retry_after) from None
-                if status in (401,403):raise AnalysisAPIError('API认证或权限失败，请重新输入用户配置。','authentication') from None
-                raise AnalysisAPIError('API响应失败，未自动重试。','http_error',status>=500) from None
+                    raise AnalysisAPIError('API限流（HTTP 429），未自动重试；请稍后重试，可能产生费用。','rate_limit',True,retry_after,http_status=status) from None
+                if status in (401,403):raise AnalysisAPIError(f'API认证或权限失败（HTTP {status}），请重新输入用户配置。','authentication',http_status=status) from None
+                raise AnalysisAPIError(f'API响应失败（HTTP {status}），未自动重试。','http_error',status>=500,http_status=status) from None
             except httpx.HTTPError:raise AnalysisAPIError('API连接中断或无数据等待超时；可查看已保留部分，不会自动重试。','connection_failed',True) from None
             try:output=json.loads(content,object_pairs_hook=self._pairs)
             except json.JSONDecodeError:raise AnalysisAPIError('API回答不是完整有效JSON；保留安全草稿供查看。','invalid_output_json') from None

@@ -5,6 +5,10 @@ import httpx
 
 class SummaryUnavailable(RuntimeError):pass
 
+class SummaryValidationError(ValueError):
+    def __init__(self,message,code):
+        super().__init__(message);self.code=code
+
 class Provider(Protocol):
     def check_ready(self): ...
     def generate(self,messages,cancel): ...
@@ -77,21 +81,26 @@ def source_chunks(transcript,limit=2800):
     if current:groups.append(current)
     return sources,groups
 
-def validate(output,sources,max_points=40,max_claim_chars=1000):
+def validate(output,sources,max_points=40,max_claim_chars=1000,max_citations=8):
     if not isinstance(output,dict) or not isinstance(output.get('points'),list) or not 1<=len(output['points'])<=max_points:
-        raise ValueError('摘要结构无效，未发布结果。')
+        raise SummaryValidationError('摘要结构无效，未发布结果。','invalid_analysis_structure')
     points=[]
-    for point in output['points']:
+    for index,point in enumerate(output['points'],1):
         claim=point.get('claim') if isinstance(point,dict) else None
         citations=point.get('citations') if isinstance(point,dict) else None
-        if not isinstance(claim,str) or not claim.strip() or len(claim)>max_claim_chars or not isinstance(citations,list) or not 1<=len(citations)<=8:
-            raise ValueError('摘要必须为每条结论提供来源引用。')
+        if not isinstance(claim,str) or not claim.strip() or len(claim)>max_claim_chars:
+            raise SummaryValidationError(f'第{index}条结论的文字为空、类型无效或超过上限。','invalid_claim')
+        if not isinstance(citations,list) or not citations:
+            raise SummaryValidationError(f'第{index}条结论必须提供来源引用。','missing_citations')
+        if len(citations)>max_citations:
+            raise SummaryValidationError(f'第{index}条结论的引用数量超过上限（{max_citations}）。','citation_limit')
         verified=[]
         for citation in citations:
+            if not isinstance(citation,dict):raise SummaryValidationError('引用结构无效，未发布结果。','invalid_citation')
             key=citation.get('segment_id')
             quote=citation.get('quote')
-            if key not in sources or not isinstance(quote,str) or not quote.strip() or quote not in sources[key]['text']:
-                raise ValueError('摘要引用不存在或引文不匹配，未发布结果。')
+            if not isinstance(key,str) or key not in sources or not isinstance(quote,str) or not quote.strip() or quote not in sources[key]['text']:
+                raise SummaryValidationError('摘要引用不存在或引文不匹配，未发布结果。','citation_mismatch')
             original=sources[key]
             verified.append({'segment_id':key,'quote':quote,'start':original['start'],'end':original['end']})
         points.append({'claim':claim.strip(),'citations':verified})
