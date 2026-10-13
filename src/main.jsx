@@ -8,6 +8,7 @@ import StorageSettings from './StorageSettings';
 import ApiSettings from './ApiSettings';
 import Icon from './Icon';
 import StageProgress from './StageProgress';
+import AudioProxyStatus,{proxyActive} from './AudioProxyStatus';
 import brandMark from './assets/brand/soundquill-mark.svg';
 import './r7-layout.css';
 const API='http://127.0.0.1:8765';
@@ -33,9 +34,10 @@ function App(){
  async function recheckEngine(){setChecking(true);setError('');try{if(isTauri()){const status=await invoke('backend_retry');if(!status.ready)throw Error(status.error||'本地环境尚未就绪。');}sessionPromise=null;desktopInstance=null;const next=await readHealth();setHealth(next);if(next.ready)setHistory(await request('/api/jobs'));}catch(e){setHealth({ready:false,error:e.message});}finally{setChecking(false);}}
  useEffect(()=>{const listener=event=>setSession(event.detail);window.addEventListener('soundquill-session',listener);return()=>window.removeEventListener('soundquill-session',listener);},[]);
  const active=job&&!['completed','failed','cancelled'].includes(job.state);
+ const proxyPending=proxyActive(job?.audio_proxy);
  useEffect(()=>{request('/api/health').then(setHealth).catch(e=>setHealth({ready:false,error:isTauri()?e.message:'本地服务尚未启动。请运行启动脚本。'}));request('/api/jobs').then(setHistory).catch(e=>{if(isTauri())setError(e.message);});},[]);
  useEffect(()=>{if(!file)return;const url=URL.createObjectURL(file);setLocalUrl(url);return()=>URL.revokeObjectURL(url);},[file]);
- useEffect(()=>{if(!job||!active)return;let mounted=true;const timer=setInterval(()=>request(`/api/jobs/${job.id}`).then(value=>{if(mounted){setJob(value);if(['completed','failed','cancelled'].includes(value.state))request('/api/jobs').then(setHistory);}}).catch(e=>setError(e.message)),700);return()=>{mounted=false;clearInterval(timer);};},[job?.id,active]);
+ useEffect(()=>{if(!job)return;let mounted=true;const id=job.id;const refresh=()=>request(`/api/jobs/${id}`).then(value=>{if(mounted&&jobIdentity.current===id){setJob(value);if(active&&['completed','failed','cancelled'].includes(value.state))request('/api/jobs').then(setHistory);}}).catch(e=>{if(mounted&&jobIdentity.current===id)setError(e.message);});refresh();const timer=active||proxyPending?setInterval(refresh,700):null;return()=>{mounted=false;if(timer)clearInterval(timer);};},[job?.id,active,proxyPending]);
  function choose(next){if(active||busy)return;if(!next)return;if(!/\.(mp4|mkv|mov|mp3|wav)$/i.test(next.name)){setError('请选择 MP4、MKV、MOV、MP3 或 WAV。');return;}setFile(next);setJob(null);setError('');setTime(0);}
  async function start(){setBusy(true);setError('');try{const form=new FormData();form.append('file',file);const value=await request(`/api/jobs?provider=${provider}`,{method:'POST',body:form});setJob(value);setFile(null);request('/api/jobs').then(setHistory);}catch(e){setError(e.message);}finally{setBusy(false);}}
  async function cancel(){try{setJob(await request(`/api/jobs/${job.id}/cancel`,{method:'POST'}));}catch(e){setError(e.message);}}
@@ -69,6 +71,7 @@ function App(){
   </>:<>
    <div className="task-heading"><div><h1 title={job.name}>{job.name}</h1><p>{stages[job.stage]||job.stage}{segments.length>0?` · ${segments.length} 条原文`:''}{duration>0?` · ${clock(duration)}`:''}{job.elapsed_s?` · 已用 ${job.elapsed_s.toFixed(1)} 秒`:''}</p></div><div className="task-actions">{active&&<button className="select" disabled={job.state==='cancelling'} onClick={cancel}>{job.state==='cancelling'?'正在停止…':'取消转写'}</button>}{job.state==='completed'&&<div className="exports">{['txt','srt','json'].map(ext=><button className="select" disabled={!job.exports.includes(ext)} key={ext} onClick={()=>download(ext)}>{ext.toUpperCase()}<Icon name="arrow_download"/></button>)}</div>}</div></div>
    {active&&<StageProgress label={stages[job.stage]||'正在处理'} completed={job.progress?.completed_chunks} total={job.progress?.total_chunks} stopping={job.state==='cancelling'}/>}
+   <AudioProxyStatus value={job.audio_proxy}/>
    {job.state==='failed'&&<div className="alert" role="alert">{job.error}</div>}{resumeInfo?.available&&<div className="notice"><p>{resumeInfo.message}{resumeInfo.legacy_unrecoverable_chunks>0?` 旧版本有 ${resumeInfo.legacy_unrecoverable_chunks} 段未落盘，不能恢复文字。`:''}</p><button className="select" disabled={resuming} onClick={resume}>{resuming?'正在继续…':resumeInfo.durable_chunks>0?`继续剩余转写（保留 ${resumeInfo.durable_chunks} 段）`:resumeInfo.audio_available?'复用音轨重新识别':'重新检查转写'}</button></div>}{job.warnings?.map(w=><div className="notice" key={w}>{w}</div>)}
    <div className="workspace workspace--paper">
     <section className="reading-column" aria-label="媒体与原文">

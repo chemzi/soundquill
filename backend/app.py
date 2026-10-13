@@ -23,6 +23,9 @@ from .process_diagnostics import record as record_process
 from .asr_checkpoint import atomic_json, read_json, file_sha, durable_count, cancel_attempt, ProgressWatchdog
 from .transcript import normalize, render_srt, render_vtt
 from .media_integrity import prepare_audio,playback_media,AudioIntegrityError
+from .audio_proxy import AudioProxyService
+
+audio_proxy_service = AudioProxyService(binary)
 
 ALLOWED = {'.mp4','.mkv','.mov','.mp3','.wav'}
 ORIGINS = {'http://127.0.0.1:1420','http://localhost:1420','http://127.0.0.1:8765','tauri://localhost','http://tauri.localhost'}
@@ -42,6 +45,7 @@ async def lifespan(app):
                 job.update(summary_status='failed',summary=None,summary_error='上次摘要因服务中断而停止，请重新生成。')
                 con.execute('UPDATE jobs SET metadata=? WHERE id=?',(json.dumps(job,ensure_ascii=False),identifier))
     yield
+    await asyncio.to_thread(audio_proxy_service.shutdown)
     await asyncio.to_thread(analysis_service.shutdown)
     for job in list(jobs.values())+list(summary_runs.values()):
         job['cancel_event'].set()
@@ -247,6 +251,13 @@ def process_job(job):
         job['duration'] = duration
         job['audio_reused'] = reuse
         job['input_preparation']=preparation
+        # Optional asset owns its process/state; no wait or shared ASR process slot.
+        try:
+            with job['lock']:
+                if not job['cancel_event'].is_set():
+                    audio_proxy_service.start(job['folder'],source,media,preparation,playback_media(job['folder'],job['extension']))
+        except Exception:
+            pass  # Optional asset setup must not prevent ASR or alter its identity.
         job['stage'] = 'waiting_gpu'
         save(job)
         while not gpu_lock.acquire(timeout=0.1):
@@ -362,7 +373,10 @@ def lookup(identifier):
 
 @app.get('/api/jobs/{identifier}')
 def get_job(identifier: str):
-    return lookup(identifier)
+    public=lookup(identifier)
+    proxy=audio_proxy_service.snapshot(project_folder(public))
+    if proxy:public['audio_proxy']=proxy
+    return public
 
 @app.post('/api/jobs/{identifier}/cancel')
 def cancel(identifier: str):
@@ -373,6 +387,7 @@ def cancel(identifier: str):
         if job['state'] in ('completed','failed','cancelled'):
             return lookup(identifier)
         job['cancel_event'].set()
+        audio_proxy_service.cancel(job['folder'])
         cancel_attempt(job['folder'],job.get('asr_attempt_id'))
         job.update(state='cancelling',stage='cancelling',exports=[])
         save(job)
