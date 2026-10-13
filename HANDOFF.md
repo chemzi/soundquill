@@ -230,3 +230,4 @@ R9实际冻结接口核验发现并修正路径回调契约：project_folder接�
 上述快照安全子集的历史用户限制：启动后取消一律failed、持续阻止新建/继续，因此当时不适合上线。旧证据与源码提交不改写。
 
 后续自有Job源码候选（仍未打包/安装）：挂起创建→执行前赋组→保存root身份/attempt→恢复DLL→一次Resume；内核Job计数归零与匹配句柄信号可证明本应用传统CreateProcess后代退出。原lease/taskkill保留，无拒绝后的额外终止API。完整proof→条件SQLite→保留verified审计→移除同owner→close，才显示cancelled并恢复新ASR/resume。支持已提交proof的审计重试/重启协调，不清其他attempt，不删除marker或猜PID。第一轮公开42秒完整缓存取消625ms、真实上传新任务在总5.125s完成，原PCM/3块等SHA不变、新推理0/LLM0；证据属于其源码SHA，不冒称后续补修已实测。旧未知scope和未proof崩溃丢anonymous handle仍不能自动恢复；完成转写及四导出可读。新增契约openspec/asr-job-ownership-20261013.md，最终固定commit须独立实际QA。worker/checkpoint/media_integrity字节不变，当前R10与源生产项目未改。
+304独立96项通过，真实新任务却遇launcher与child退出相差约125ms的误失败（gate实际上已释放），旧失败不覆盖。补修正常收尾最多2秒只读等待全Job归零；超期后走原stop，确认退出仅释放gate、不把停止结果称completed，修正文案。timeout裁决和持久proof保持，不扩展权限/终止API；需后继固定源码独立真实复验。

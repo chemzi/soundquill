@@ -246,3 +246,38 @@ def test_retry_cannot_replace_an_immutable_timeout_outcome_with_late_cancel(tmp_
     monkeypatch.setattr(m,'atomic_json',real)
     assert m.release_asr_owner(j,o,cancelled=True)
     assert j['state']=='failed' and j['error']=='timeout' and not m.asr_blocked()
+
+def test_normal_launcher_exit_waits_for_job_drain_before_any_cancel_or_publication(tmp_path,monkeypatch):
+    m,j,p,o,q,s,closed=fixture(tmp_path,monkeypatch)
+    j['cancel_event'].clear();j.update(state='running',stage='transcribing');m.save(j);s.active=1
+    calls=[]
+    def drain(seconds):
+        calls.append(seconds);assert not o.cancel_started
+        assert not (j['folder']/'asr_cancel.json').exists()
+        s.active=0;return o.evidence()
+    o.wait_observed=drain
+    assert m.finish_asr_owner(j,close=False) and calls==[2]
+    assert not closed and j['process'] is p and not o.cancel_started
+    j.update(state='completed',stage='completed')
+    assert m.finish_asr_owner(j) and not m.asr_blocked() and closed
+    assert not (j['folder']/'asr_cancel.json').exists()
+
+def test_normal_drain_deadline_then_proved_stop_is_failed_with_unblocked_message(tmp_path,monkeypatch):
+    m,j,p,o,q,s,closed=fixture(tmp_path,monkeypatch)
+    j['cancel_event'].clear();j.update(state='running',stage='transcribing');m.save(j);s.active=1
+    def wait(seconds):
+        if o.cancel_started:s.active=0
+        return o.evidence()
+    o.wait_observed=wait
+    assert not m.finish_asr_owner(j,close=False)
+    assert '结果未发布' in j['asr_finish_error'] and '已确认退出' in j['asr_finish_error']
+    assert j['process'] is None and not m.asr_blocked()
+    assert j['state']!='completed' and not json.loads(next(j['folder'].rglob('exit-proof.json')).read_text())['cancel_requested']
+
+def test_normal_drain_deadline_with_live_member_preserves_guard(tmp_path,monkeypatch):
+    m,j,p,o,q,s,closed=fixture(tmp_path,monkeypatch)
+    j['cancel_event'].clear();j.update(state='running',stage='transcribing');m.save(j);s.active=1
+    o.wait_observed=lambda seconds:o.evidence()
+    assert not m.finish_asr_owner(j,close=False)
+    assert m.asr_blocked() and not closed and j['process'] is p
+    assert '退出未确认' in j['asr_finish_error']

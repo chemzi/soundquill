@@ -278,7 +278,14 @@ def finish_asr_owner(job,close=True):
         evidence=observer.evidence()
         if getattr(process,'scope',None):
             if not evidence.get('tree_complete'):
-                stop_owned(job,process,tree=True);return False
+                # Launcher exit can precede child interpreter teardown. Keep
+                # ownership/GPU and wait read-only before requesting any stop.
+                evidence=observer.wait_observed(2)
+            if not evidence.get('tree_complete'):
+                stopped=stop_owned(job,process,tree=True,cancelled=False)
+                job['asr_finish_error']=('转写正常收尾未在限定时间确认，结果未发布；所属进程随后已确认退出，可继续或新建任务。'
+                    if stopped else asr_cancel_error(process))
+                return False
             if close:return release_asr_owner(job,observer)
             return True
         if not evidence['worker_identity_bound'] or not evidence['all_observed_exited'] or evidence['issues']:
@@ -605,7 +612,7 @@ def process_job(job):
                     raise RuntimeError(asr_cancel_error(process))
                 raise InterruptedError('已取消')
             if not finish_asr_owner(job,close=False):
-                raise RuntimeError(asr_cancel_error(job['process']))
+                raise RuntimeError(job.get('asr_finish_error') or asr_cancel_error(job.get('process')))
             atomic_json(job['folder']/'raw.json',raw)
             files = {'txt':transcript['text']+'\n','json':json.dumps(transcript,ensure_ascii=False,indent=2)}
             if transcript['segments']:
@@ -619,7 +626,7 @@ def process_job(job):
             job.update(state='completed',stage='completed',exports=list(files),transcript=transcript,
                        warnings=transcript['warnings'],elapsed_s=time.perf_counter()-started)
             if not finish_asr_owner(job):
-                raise RuntimeError(asr_cancel_error(job['process']))
+                raise RuntimeError(job.get('asr_finish_error') or asr_cancel_error(job.get('process')))
             save(job)
     except InterruptedError:
         with job['lock']:
@@ -636,7 +643,7 @@ def process_job(job):
             if observer and job['cancel_event'].is_set() and not observer.cancel_started:
                 stop_owned(job,process,tree=True);error=RuntimeError(asr_cancel_error(process))
             if observer and not observer.cancel_started and not finish_asr_owner(job):
-                error=RuntimeError(asr_cancel_error(process))
+                error=RuntimeError(job.get('asr_finish_error') or asr_cancel_error(process))
             job.update(state='failed',stage='failed',error=str(error),exports=[],durable_chunks=durable_count(job['folder']))
             save(job)
     finally:

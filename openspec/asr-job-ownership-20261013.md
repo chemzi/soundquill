@@ -36,6 +36,12 @@ Release requires the same attempt and root creation identity, all retained
 matching process handles signaled, no unresolved authoritative query errors,
 and assigned-before-resume Job ActiveProcesses==0 with forbidden limits absent.
 Root exit with a live grandchild cannot release or close the last Job handle.
+Normal finalization first waits read-only for at most two seconds because the
+launcher can exit before child interpreter teardown. If the Job drains within
+that bound, publish only after the full proof. If it does not, request the
+existing stop and retain a failed result; a subsequently proved stop may release
+the gate but cannot turn that stopped task into completed. Its error must
+describe the actual confirmed/unconfirmed gate state.
 If Assign fails, an empty Job alone proves nothing: the finite no-user-code
 abort exception also requires actual suspended creation, ResumeThread never
 attempted, and the matching retained root handle signaled. Resume requested but
