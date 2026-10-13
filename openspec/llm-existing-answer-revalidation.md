@@ -2,7 +2,7 @@
 
 真实已安装R8故障来自共享本地摘要的每条8引用上限：收到的完整JSON含大量精确有效引文，却被误拒并保留草稿。云全文分析现在每条最多4096引用，同时保持原回答UTF8预算、每个ID/连续原文严格验证、来源时间只取原转写。旧本地摘要仍默认8引用；无引用、未知ID、改写引文、超过界限都明确失败，不丢引用或降低真实性要求。
 
-`POST /api/jobs/{project}/chat/generations/{identifier}/revalidate`只验证已结束的完整单来源块回答。要求原文摘要未变、原覆盖模式full/source_chunks=1、完整有效JSON且在原预算内。此路径不构造provider、不需要密钥/发送同意、不发送API或运行ASR。输出明确标记existing-answer-local-revalidation和requires-human-review，新增API次数0，不能把分块中途/截断草稿冒充全文结论。
+`POST /api/jobs/{project}/chat/generations/{identifier}/revalidate`只验证已完整收到后被引用校验拒绝的失败单来源块回答；取消、服务中断、provider断流/长度截断保持未完成。要求原文摘要未变、原覆盖模式full/source_chunks=1、完整有效JSON且在原预算内。此路径不构造provider、不需要密钥/发送同意、不发送API或运行ASR。输出明确标记existing-answer-local-revalidation和requires-human-review，新增API次数0，不能把分块中途/截断草稿冒充全文结论。
 
 失败chat_turns、草稿和事件不更新；结果只保存于项目`revalidated-results/<来源与草稿身份SHA>.json`。读取时重新验证来源摘要、身份和引文，原时间范围重新导出。重复操作幂等，旧损坏侧文件不覆盖；删除该新增侧文件即可撤回恢复，不修改生产数据库模式或旧行。前端保留失败提示/草稿并单独展示本机已校验回答，最新失败run也刷新其结果。安装候选后，用户在失败回答上一次点击“重新校验已有回答（不发送）”即可。
 

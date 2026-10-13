@@ -34,7 +34,7 @@ def test_revalidation_sidecar_never_calls_provider_or_overwrites_failed_history(
     path=service.revalidation_path('job',doc);path.unlink()
     assert 'local_revalidation' not in service.generation('job','existing')  # Reversible single-file rollback.
 
-@pytest.mark.parametrize('kind',['changed-source','partial-map','incomplete-json','invalid-quote','over-budget','active'])
+@pytest.mark.parametrize('kind',['changed-source','partial-map','incomplete-json','invalid-quote','over-budget','active','cancelled','interrupted','output_length','incomplete_stream'])
 def test_local_revalidation_never_promotes_invalid_or_partial_answer(kind):
     plan,result=fixture();doc,transcript=document(plan,result)
     if kind=='changed-source':transcript['segments'][0]['text']='来源已变化'
@@ -45,6 +45,8 @@ def test_local_revalidation_never_promotes_invalid_or_partial_answer(kind):
         doc['partial_result']['draft']['text']=json.dumps(result,ensure_ascii=False)
     if kind=='over-budget':doc['partial_result']['draft']['text']=' '*2097153
     if kind=='active':doc['state']='running'
+    if kind in ('cancelled','interrupted'):doc['state']=kind
+    if kind in ('output_length','incomplete_stream'):doc['error_code']=kind
     with pytest.raises(ValueError):revalidate_received(doc,transcript)
 
 def test_saved_sidecar_tampering_is_not_shown_as_verified(tmp_path):

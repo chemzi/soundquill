@@ -10,7 +10,8 @@ def recovery_key(document):
         'source':document.get('transcript_digest'),'draft':hashlib.sha256(raw.encode()).hexdigest(),'validator_version':1}).encode()).hexdigest()
 
 def revalidate_received(document,transcript):
-    if document.get('state') not in ('failed','cancelled','interrupted'):raise ValueError('仅重新校验已结束且保留草稿的回答，不会重发请求。')
+    if document.get('state')!='failed' or document.get('error_code') not in (None,'analysis_failed','citation_limit','missing_citations','citation_mismatch','invalid_claim','invalid_analysis_structure','invalid_citation'):
+        raise ValueError('仅重新校验完整收到后被引用校验拒绝的回答；取消、断流或预算截断草稿仍保持未完成。')
     coverage=document.get('coverage') or {}
     if coverage.get('mode')!='full' or coverage.get('source_chunks')!=1:
         raise ValueError('这是分块中途草稿，不能重新标为全文回答；原部分结果保持。')
