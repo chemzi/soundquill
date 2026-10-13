@@ -455,7 +455,8 @@ def process_job(job):
                 temp.replace(target)
             job.update(state='completed',stage='completed',exports=list(files),transcript=transcript,
                        warnings=transcript['warnings'],elapsed_s=time.perf_counter()-started)
-            finish_asr_owner(job)
+            if not finish_asr_owner(job):
+                raise RuntimeError(asr_cancel_error(job['process']))
             save(job)
     except InterruptedError:
         with job['lock']:

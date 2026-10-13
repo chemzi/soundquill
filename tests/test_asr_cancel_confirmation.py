@@ -184,7 +184,8 @@ def test_unreadable_durable_gate_is_fail_closed(tmp_path,monkeypatch):
     monkeypatch.setattr(module,'db',lambda:(_ for _ in ()).throw(OSError('denied')))
     assert module.asr_blocked()
 
-def test_late_cancel_before_publication_is_failed_and_keeps_owner(tmp_path,monkeypatch):
+@pytest.mark.parametrize('failure',['late_cancel','second_query_error'])
+def test_late_cancel_before_publication_is_failed_and_keeps_owner(tmp_path,monkeypatch,failure):
     module=importlib.import_module('backend.app');p,o,q=owner(tmp_path)
     monkeypatch.setattr(module,'DATA',tmp_path);monkeypatch.setattr(module,'unconfirmed_asr',{})
     monkeypatch.setattr(module,'jobs',{})
@@ -208,13 +209,22 @@ def test_late_cancel_before_publication_is_failed_and_keeps_owner(tmp_path,monke
     monkeypatch.setattr(module,'run_process',run)
     def normalize(*a):
         assert module.gpu_lock.locked()  # No new worker before terminal decision.
-        job['cancel_event'].set();return {'text':'public','segments':[],'warnings':[]}
+        if failure=='late_cancel':job['cancel_event'].set()
+        return {'text':'public','segments':[],'warnings':[]}
     monkeypatch.setattr(module,'normalize',normalize)
+    if failure=='second_query_error':
+        original_finish=module.finish_asr_owner
+        def finish(job,close=True):
+            if close:
+                q.state=lambda handle:(_ for _ in ()).throw(OSError('synthetic query denial'))
+                o.wait_observed=lambda seconds:o.evidence()
+            return original_finish(job,close=close)
+        monkeypatch.setattr(module,'finish_asr_owner',finish)
     monkeypatch.setattr(module.subprocess,'run',lambda *a,**k:pytest.fail('Exited target'))
     module.process_job(job)
     assert job['state']=='failed' and job['exports']==[] and module.asr_blocked()
     assert job['process'] is p and not o.closed and not module.gpu_lock.locked()
-    assert not (tmp_path/'raw.json').exists()
+    if failure=='late_cancel':assert not (tmp_path/'raw.json').exists()
 
 def test_shutdown_marks_all_owners_before_any_lease_error(tmp_path,monkeypatch):
     import asyncio
