@@ -169,6 +169,8 @@ def test_process_watchdog_cleanup_and_attempt_marker(tmp_path,monkeypatch,mode):
         def wait(self,timeout=None):return self.returncode
         def kill(self):self.returncode=-9
     process=Process()
+    if mode=='progress':
+        monkeypatch.setattr(module,'ObservedASR',lambda *a,**k:None)  # Watchdog-only synthetic process.
     monkeypatch.setattr(module,'spawn',lambda *a,**k:process)
     monkeypatch.setattr(module.time,'monotonic',lambda:now[0])
     def advance(seconds):
@@ -185,8 +187,6 @@ def test_process_watchdog_cleanup_and_attempt_marker(tmp_path,monkeypatch,mode):
             module.run_process(job,['synthetic'],'transcribing',None,persist=lambda j:None)
         assert not cp.active_attempt(tmp_path,'a')
     if mode=='progress':
-        assert job['process'] is process  # Retained until terminal publication.
-        module.finish_asr_owner(job)
         assert process.returncode is not None and job['process'] is None and job['process_stage'] is None
     else:
         assert process.returncode is None and job['process'] is process and module.asr_blocked()

@@ -133,11 +133,18 @@ def stop_owned(job,process,tree=False):
         observer.event('cancel_lease_error',category='write_failed')
     return terminate_owned(process,tree=tree)
 
-def finish_asr_owner(job):
+def finish_asr_owner(job,close=True):
     process=job.get('process');observer=getattr(process,'_soundquill_observer',None)
     if observer and not observer.cancel_started:
-        observer.close();job['process']=None;job['process_stage']=None
-        job['asr_exit_guard_pending']=False
+        evidence=observer.evidence()
+        if not evidence['worker_identity_bound'] or not evidence['all_observed_exited'] or evidence['issues']:
+            stop_owned(job,process,tree=True)
+            return False
+        observer.event('normal_observed_exit_verified',**evidence)
+        if close:
+            observer.close();job['process']=None;job['process_stage']=None
+            job['asr_exit_guard_pending']=False
+    return not (observer and observer.cancel_started)
 
 def asr_cancel_error(process, timeout=False):
     observer = getattr(process, '_soundquill_observer', None)
@@ -434,6 +441,8 @@ def process_job(job):
                     stop_owned(job,process,tree=True)
                     raise RuntimeError(asr_cancel_error(process))
                 raise InterruptedError('已取消')
+            if not finish_asr_owner(job,close=False):
+                raise RuntimeError(asr_cancel_error(job['process']))
             atomic_json(job['folder']/'raw.json',raw)
             files = {'txt':transcript['text']+'\n','json':json.dumps(transcript,ensure_ascii=False,indent=2)}
             if transcript['segments']:
@@ -461,7 +470,8 @@ def process_job(job):
             process=job.get('process');observer=getattr(process,'_soundquill_observer',None)
             if observer and job['cancel_event'].is_set() and not observer.cancel_started:
                 stop_owned(job,process,tree=True);error=RuntimeError(asr_cancel_error(process))
-            if observer and not observer.cancel_started:finish_asr_owner(job)
+            if observer and not observer.cancel_started and not finish_asr_owner(job):
+                error=RuntimeError(asr_cancel_error(process))
             job.update(state='failed',stage='failed',error=str(error),exports=[],durable_chunks=durable_count(job['folder']))
             save(job)
     finally:

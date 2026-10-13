@@ -265,3 +265,23 @@ def test_uncertain_spawn_failure_preserves_durable_pre_spawn_guard(tmp_path,monk
     with pytest.raises(OSError):module.run_process(job,['synthetic'],'transcribing')
     assert job['asr_exit_guard_pending'] is True and module.asr_blocked()
     module.jobs.clear();assert module.asr_blocked()
+
+def test_normal_completion_cannot_close_still_alive_observed_worker(tmp_path,monkeypatch):
+    module=importlib.import_module('backend.app');p,o,q=owner(tmp_path)
+    monkeypatch.setattr(module,'DATA',tmp_path);monkeypatch.setattr(module,'unconfirmed_asr',{})
+    p._soundquill_observer=o;p.poll=lambda:0
+    q.states[11]=q.item(11,100,True)
+    o.wait_observed=lambda seconds:o.evidence()
+    monkeypatch.setattr(module.subprocess,'run',lambda *a,**k:pytest.fail('Exited launcher must not be terminated'))
+    job={'id':'normal-live-worker','folder':tmp_path,'asr_attempt_id':'a'*32,'process':p}
+    assert module.finish_asr_owner(job) is False
+    assert not o.closed and job['process'] is p and module.asr_blocked()
+
+def test_normal_completed_observed_set_can_release_without_tree_success_claim(tmp_path,monkeypatch):
+    module=importlib.import_module('backend.app');p,o,q=owner(tmp_path)
+    p._soundquill_observer=o;q.states[11]=q.item(11,100,True);q.states[22]=q.item(22,110,True)
+    job={'process':p,'process_stage':'transcribing','asr_exit_guard_pending':True}
+    assert module.finish_asr_owner(job,close=False) is True and not o.closed
+    assert o.evidence()['tree_complete'] is False
+    assert module.finish_asr_owner(job) is True and o.closed and job['process'] is None
+    assert job['asr_exit_guard_pending'] is False
