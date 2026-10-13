@@ -1,5 +1,6 @@
 """Existing-answer recovery is local, additive, scoped and source-exact."""
 import hashlib,json,threading
+from pathlib import Path
 import pytest
 from fastapi import HTTPException
 from backend.analysis import AnalysisService,encode
@@ -13,9 +14,13 @@ def document(plan,result):
          'partial_result':{'draft':{'text':json.dumps(result,ensure_ascii=False),'validated':False},'verified_reports':[]}}
     return doc,transcript
 
+def folder_callback(record):
+    assert isinstance(record,dict),'App callback takes a stored job, not its ID'
+    return Path(record['storage_root'])/record['id']
+
 def test_revalidation_sidecar_never_calls_provider_or_overwrites_failed_history(tmp_path):
     plan,result=fixture();doc,transcript=document(plan,result);folder=tmp_path/'job';folder.mkdir()
-    service=AnalysisService(lambda:tmp_path,lambda _:{'state':'completed','transcript':transcript},lambda _:folder,threading.Lock())
+    service=AnalysisService(lambda:tmp_path,lambda _:{'id':'job','storage_root':str(tmp_path),'state':'completed','transcript':transcript},folder_callback,threading.Lock())
     def forbidden():raise AssertionError('Provider must never be constructed for local recovery')
     service.provider_factory=forbidden
     with service.db() as con:
@@ -52,7 +57,7 @@ def test_local_revalidation_never_promotes_invalid_or_partial_answer(kind):
 @pytest.mark.parametrize('field',['quote','claim'])
 def test_saved_sidecar_tampering_is_not_shown_as_verified(tmp_path,field):
     plan,result=fixture();doc,transcript=document(plan,result);folder=tmp_path/'job';folder.mkdir()
-    service=AnalysisService(lambda:tmp_path,lambda _:{'state':'completed','transcript':transcript},lambda _:folder,threading.Lock())
+    service=AnalysisService(lambda:tmp_path,lambda _:{'id':'job','storage_root':str(tmp_path),'state':'completed','transcript':transcript},folder_callback,threading.Lock())
     with service.db() as con:con.execute('INSERT INTO chat_turns VALUES(?,?,?,?,?,?)',('existing','job','session','request','{}',encode(doc)))
     service.revalidate('job','existing');path=service.revalidation_path('job',doc)
     altered=json.loads(path.read_text())

@@ -137,7 +137,7 @@ class AnalysisService:
         return self.with_revalidation(project,json.loads(row[0]))
     def revalidation_path(self,project,document):
         key=recovery_key(document)
-        return self.folder(project)/'revalidated-results'/(key+'.json') if key else None
+        return self.folder(self.project(project))/'revalidated-results'/(key+'.json') if key else None
     def with_revalidation(self,project,document):
         path=self.revalidation_path(project,document)
         saved=read_json(path) if path and path.is_file() and path.stat().st_size<=RANGES_REVALIDATION_BYTES else None
