@@ -1,0 +1,18 @@
+听见试点001 · R10可安装候选交付记录
+构建/冻结/源码包固定提交：8ecb75a0414892bf9a027ef636c2e89ea6384708；本记录是交付后仅文档提交，不重标包来源。
+版本：0.1.8-r10；R9 ae72d103及其原安装器保留，用户安装和数据未改。
+方案：三位原生只读角色已审选轨/缓存/进程/交互反例，唯一工程负责人继续同一仓库。
+实现：最终代理逻辑5c1068a；8ec仅增加版本标识和交接文档，ASR/代理逻辑未改。
+实际验收：最终一次独立聚合41项/15.36秒/退出0，固定2cc8d413且与5c运行代码相同；不是前轮组相加。10个实际嵌入模块与8ec源码相同；98载荷与冻结来源相同，桌面仅NSIS三字节标记差异。独立包复核实际读取安装器SHA、98载荷和源码差异通过。
+实际冻结API：公开768000bps音轨生成174503bps代理，queued/encoding/validating/ready及完整解码验证通过；3/3已有ASR块复用、新推理0，旧PCM/receipt/块保持；代理实际取消到cancelled，未发布receipt，后台正常退出0，7.063秒。
+保留失败：同次主任务ASR取消仍报告进程树退出未确认、failed；原第一次证据保留，根因未证实，不仅凭文案断言OS权限。独立代理leaf FFmpeg取消不受此树确认影响；恢复通过不是取消通过。
+交付：私有独立版本目录仅所有者权限，安装器14,449,557字节，SHA256 9dfee63e651192e67e57a49baf1dd1c90ecb41305ea77c7f46cd254ae89452a8；后台SHA256 9f1e1c80526a3372bd315a1c60775bda63b10622493d0b05da475923c95ff3f6；源码155文件409861字节ZIP SHA256 847bd374570485476ae012b3b35cac7c7575b89131d503dc9de650134b6ccae6。
+目录：https://drive.google.com/drive/folders/14pPkajAQYJ3XOxV_9NKdLa9YfuSofvIy
+安装器：https://drive.google.com/file/d/1nk4j-QVwX6h_jqXL2n9auDqXp_2dGVpj/view
+安装与交接TXT：https://drive.google.com/file/d/1m3Rzl_h7_S53TqZmADXyOc1-iZefDLnX/view
+完整源码：https://drive.google.com/file/d/1MJxpEYXHOEKIZgmccIoCm_Fp4SbG6Myt/view
+证据：https://drive.google.com/file/d/1uioWSY-qbwneRS8aus3nvSOr7NFNaUUC/view
+团队动态状态：https://drive.google.com/file/d/1OEllUCHBrj07QuUvl2FGtW1JIqwtzDqu/view
+状态由唯一负责人维护，四位角色都是实际已调用者；角色不并发修改源码。曾一次独立包复核启动容量错误，同模型重试一次后完成，不改变模型或重复测试。
+远端文件字节数/所有者权限已核验，TXT/JSON读回来源一致；未重新下载远端二进制，安装器SHA是本地实际核验值。
+边界：内部debug/NotSigned，未自动安装，原生GUI/安装升级未验收；无真实LLM，无788全片重跑，无私人媒体上传，无凭据/模型/全局/安全设置修改。500k目录500000/95%已知，当前会话生效未公开，未反复核查或伪称扩容。
