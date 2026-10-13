@@ -55,7 +55,7 @@ async def lifespan(app):
             await asyncio.to_thread(thread.join, 15)
     app.state.session_capability = None
 
-app = FastAPI(title='SoundQuill', version='0.1.6-r8', lifespan=lifespan)
+app = FastAPI(title='SoundQuill', version='0.1.7-r9', lifespan=lifespan)
 DATA.mkdir(parents=True,exist_ok=True)
 jobs = {}
 jobs_registry_lock = threading.RLock()
@@ -296,10 +296,10 @@ def process_job(job):
 def health():
     try:
         config = runtime_config()
-        return {'ready':True,'version':'0.1.6-r8','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
+        return {'ready':True,'version':'0.1.7-r9','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
     except Exception as error:
-        return {'ready':False,'version':'0.1.6-r8','error':str(error),'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
+        return {'ready':False,'version':'0.1.7-r9','error':str(error),'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
 
 @app.get('/api/jobs')
 def history():
