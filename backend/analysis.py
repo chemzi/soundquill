@@ -17,7 +17,7 @@ from fastapi import HTTPException,Request
 from fastapi.responses import StreamingResponse
 from .summary import SummaryUnavailable
 from .providers import OpenAICompatibleProvider,normalize_base_url
-from .long_analysis import AnalysisPlan,DEFAULT_INPUT_BYTES,original_sources,checked_report,size
+from .long_analysis import AnalysisPlan,DEFAULT_INPUT_BYTES
 from .asr_checkpoint import atomic_json,read_json
 from .revalidation import recovery_key,revalidate_received
 from .analysis_budget import DEFAULTS,budgets
@@ -143,11 +143,9 @@ class AnalysisService:
         saved=read_json(path) if path and path.is_file() and path.stat().st_size<=RANGES_REVALIDATION_BYTES else None
         if isinstance(saved,dict):
             job=self.lookup(project);current=(job or {}).get('transcript')
-            digest=hashlib.sha256(encode(current).encode()).hexdigest() if current else None
-            if saved.get('revalidation_id')==recovery_key(document) and saved.get('transcript_digest')==digest and saved.get('project_id')==project and saved.get('origin_generation_id')==document['generation_id']:
-                try:verified=checked_report(saved.get('result'),original_sources(current),(document.get('coverage') or {}).get('max_output_bytes',DEFAULTS['max_output_bytes']))
-                except (ValueError,TypeError):return document
-                saved['result']={**saved['result'],**verified,'accuracy_status':'requires-human-review'}
+            try:expected=revalidate_received(document,current)
+            except (ValueError,TypeError):return document
+            if all(saved.get(key)==value for key,value in expected.items()):
                 document['local_revalidation']=saved
         return document
     def revalidate(self,project,identifier):

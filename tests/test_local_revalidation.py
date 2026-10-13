@@ -49,12 +49,16 @@ def test_local_revalidation_never_promotes_invalid_or_partial_answer(kind):
     if kind in ('output_length','incomplete_stream'):doc['error_code']=kind
     with pytest.raises(ValueError):revalidate_received(doc,transcript)
 
-def test_saved_sidecar_tampering_is_not_shown_as_verified(tmp_path):
+@pytest.mark.parametrize('field',['quote','claim'])
+def test_saved_sidecar_tampering_is_not_shown_as_verified(tmp_path,field):
     plan,result=fixture();doc,transcript=document(plan,result);folder=tmp_path/'job';folder.mkdir()
     service=AnalysisService(lambda:tmp_path,lambda _:{'state':'completed','transcript':transcript},lambda _:folder,threading.Lock())
     with service.db() as con:con.execute('INSERT INTO chat_turns VALUES(?,?,?,?,?,?)',('existing','job','session','request','{}',encode(doc)))
     service.revalidate('job','existing');path=service.revalidation_path('job',doc)
-    altered=json.loads(path.read_text());altered['result']['points'][0]['citations'][0]['quote']='不是原文';path.write_text(json.dumps(altered))
+    altered=json.loads(path.read_text())
+    if field=='quote':altered['result']['points'][0]['citations'][0]['quote']='不是原文'
+    else:altered['result']['points'][0]['claim']='不是原收到的结论'
+    path.write_text(json.dumps(altered))
     assert 'local_revalidation' not in service.generation('job','existing')
     with pytest.raises(HTTPException):service.revalidate('job','existing')
     assert json.loads(path.read_text())==altered
