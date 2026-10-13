@@ -227,4 +227,6 @@ R9实际冻结接口核验发现并修正路径回调契约：project_folder接�
 2026-10-13 R10安装器闭环：最终聚合在2cc8d413执行41项/15.36秒/退出0，backend/src/tests/packaging与5c1068一致；独立代理leaf FFmpeg取消和替代旧代关闭通过，旧真实ASR树确认权限失败保留，不把恢复通过冒充取消通过。此后仅候选版本同步为0.1.8-r10及窗口标识；ASR/完整性/检查点字节不变。独立R10目录离线冻结、包内代理路径与载荷核验后交付，不自动安装，R9旧包保留。构建/包内验收来源以本轮最终证据为准，未重跑788全片或调用真实LLM。
 
 2026-10-13 ASR取消准确判定源码候选：范围与限制见openspec/asr-cancel-observation-20261013.md。只读身份/退出观察与允许列表工具输出已加入；Windows ASR拒绝后无其他终止API。完整树范围未获证明，取消仍failed/unconfirmed并持久阻止新ASR/resume；不能把已观察进程已退包装成完整取消通过。当前已安装R10、旧诊断及原失败证据保留；不打包、部署、安装、改凭据或安全设置。启动环境与完整生命周期闭合、门禁恢复流程是后续评审阻塞。
-用户行为限制明确：ASR启动前取消可cancelled；启动后取消一律范围未确认failed，持续阻止新建/继续且无解除入口，因此仅安全子集候选，不适合普通用户上线。正常完成新增已观察对象退出核验；已完成内容/导出可读性用公开缓存ASGI验证，不调用真实LLM。
+上述快照安全子集的历史用户限制：启动后取消一律failed、持续阻止新建/继续，因此当时不适合上线。旧证据与源码提交不改写。
+
+后续自有Job源码候选（仍未打包/安装）：挂起创建→执行前赋组→保存root身份/attempt→恢复DLL→一次Resume；内核Job计数归零与匹配句柄信号可证明本应用传统CreateProcess后代退出。原lease/taskkill保留，无拒绝后的额外终止API。完整proof→条件SQLite→保留verified审计→移除同owner→close，才显示cancelled并恢复新ASR/resume。支持已提交proof的审计重试/重启协调，不清其他attempt，不删除marker或猜PID。第一轮公开42秒完整缓存取消625ms、真实上传新任务在总5.125s完成，原PCM/3块等SHA不变、新推理0/LLM0；证据属于其源码SHA，不冒称后续补修已实测。旧未知scope和未proof崩溃丢anonymous handle仍不能自动恢复；完成转写及四导出可读。新增契约openspec/asr-job-ownership-20261013.md，最终固定commit须独立实际QA。worker/checkpoint/media_integrity字节不变，当前R10与源生产项目未改。

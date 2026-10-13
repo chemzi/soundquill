@@ -1,7 +1,8 @@
 """Read-only identity and exit evidence for observed ASR processes.
 
-Snapshots cannot establish complete historical descendant coverage. This
-observer deliberately never grants production tree-complete confirmation.
+Snapshots alone cannot establish complete historical descendant coverage.
+An execution-before-assignment boundary is never accepted. Native owners may
+add an anonymous job assigned before any user code runs, with no breakaway.
 """
 import ctypes
 import json
@@ -88,6 +89,7 @@ class ObservedASR:
                 raise ValueError('identity_mismatch')
             self.objects[process.pid] = {'handle': int(process._handle), 'owned_handle': False,
                                         'creation': state['creation_filetime'], 'role': 'launcher'}
+            if getattr(process,'scope',None):process.scope.root_creation=state['creation_filetime']
         except (OSError, ValueError, AttributeError, TypeError):
             self.issues.add('launcher_identity_unknown')
 
@@ -179,17 +181,39 @@ class ObservedASR:
                     states.append({'role': item['role'], **state})
                 except (OSError, ValueError):
                     self.issues.add('retained_handle_query_failed')
-            return {'scope': 'observed_identity_bound_processes', 'coverage': 'snapshot_best_effort',
+            result={'scope': 'observed_identity_bound_processes', 'coverage': 'snapshot_best_effort',
                     'tree_complete': False, 'worker_identity_bound': self.worker_pid is not None,
                     'all_observed_exited': bool(states) and len(states) == len(self.objects) and
                                            all(state['wait_result'] == 0 for state in states),
                     'issues': sorted(self.issues), 'objects': states}
+            scope=getattr(self.process,'scope',None)
+            if scope is not None:
+                result['observation_issues']=sorted(self.issues)
+                # Snapshot omissions are covered by the kernel job. Retained
+                # handle failures and inconsistent handshakes still block proof.
+                result['issues']=sorted(self.issues-{'snapshot_failed','descendant_identity_unknown','observation_limit','worker_identity_unknown'})
+                try:
+                    group=scope.query();result['job']=group
+                    root=next(item for item in states if item['pid']==self.process.pid)
+                    bound=bool(getattr(self.process,'created_suspended',False) and
+                        scope.root_creation==root['creation_filetime'] and root['creation_filetime'])
+                    no_execute=bound and not self.process.resume_requested and not self.process.resumed and root['wait_result']==0
+                    assigned=bound and group['assigned_before_resume'] and group['total_processes']>=1
+                    result.update(scope='owned_job_createprocess_descendants' if assigned else 'pre_resume_aborted_no_user_code',
+                                  coverage='kernel_job_before_user_code' if assigned else 'retained_suspended_root',
+                                  resume_requested=self.process.resume_requested,resumed=self.process.resumed,
+                                  tree_complete=bool((assigned or no_execute) and group['active_processes']==0 and
+                                      group['no_breakaway_or_kill_on_close'] and result['all_observed_exited'] and not result['issues']))
+                except (OSError,StopIteration,AttributeError,ValueError):
+                    result['issues']=sorted(set(result['issues'])|{'job_exit_query_failed'})
+            return result
 
     def wait_observed(self, seconds):
         deadline = time.monotonic() + seconds
         while True:
             self.observe(); result = self.evidence()
-            if result['all_observed_exited'] and result['worker_identity_bound'] or time.monotonic() >= deadline:
+            ready=result['tree_complete'] if getattr(self.process,'scope',None) else result['all_observed_exited'] and result['worker_identity_bound']
+            if ready or time.monotonic() >= deadline:
                 return result
             time.sleep(min(.05, max(0, deadline - time.monotonic())))
 

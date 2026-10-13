@@ -21,6 +21,7 @@ from .config import ROOT, DATA, ASR_WORKER, runtime_config, runtime_config_path,
 from .external_process import spawn
 from .process_diagnostics import record as record_process
 from .asr_process_observer import ObservedASR, safe_tool_output
+from .windows_asr_job import SuspendedASRProcess, OwnershipUnavailable
 from .asr_checkpoint import atomic_json, read_json, file_sha, durable_count, cancel_attempt, ProgressWatchdog
 from .transcript import normalize, render_srt, render_vtt
 from .media_integrity import prepare_audio,playback_media,AudioIntegrityError
@@ -34,6 +35,7 @@ ORIGINS = {'http://127.0.0.1:1420','http://localhost:1420','http://127.0.0.1:876
 async def lifespan(app):
     app.state.session_capability = secrets.token_urlsafe(32)
     analysis_service.recover()
+    reconcile_committed_asr_gates()
     # A stopped service cannot silently resume an earlier subprocess.
     with db() as con:
         rows = con.execute('SELECT id,metadata FROM jobs').fetchall()
@@ -87,9 +89,65 @@ gpu_lock = threading.Lock()
 unconfirmed_asr = {}  # Retain observed identities; failed cleanup is not release.
 asr_gate_lock = threading.RLock()
 
-def asr_blocked():
-    if unconfirmed_asr or (DATA/'asr-exit-unconfirmed.json').exists():return True
+def verified_gate(marker):
+    """Only an immutable proof plus its committed attempt digest resolves audit."""
+    if not isinstance(marker,dict) or marker.get('status')!='verified':return False
+    identifier=marker.get('job_id');attempt=marker.get('attempt_id');digest=marker.get('proof_sha256')
+    if not isinstance(attempt,str) or not re.fullmatch('[0-9a-f]{32}',attempt):return False
     try:
+        with db() as con:row=con.execute('SELECT metadata FROM jobs WHERE id=?',(identifier,)).fetchone()
+        if not row:return False
+        public=json.loads(row[0])
+        if public.get('asr_verified_attempts',{}).get(attempt)!=digest:return False
+        path=project_folder(public)/'asr-attempts'/attempt/'exit-proof.json'
+        proof=read_json(path)
+        return bool(file_sha(path)==digest and proof.get('job_id')==identifier and proof.get('attempt_id')==attempt and
+                    proof.get('evidence',{}).get('tree_complete') and proof['evidence'].get('all_observed_exited') and
+                    proof['evidence'].get('job',{}).get('active_processes')==0)
+    except (OSError,ValueError,TypeError,KeyError,sqlite3.Error):return False
+
+def reconcile_committed_asr_gates():
+    """Replay only already-committed immutable proofs; never reopen old PIDs."""
+    with asr_gate_lock:
+        markers=list((DATA/'asr-gates').glob('*.json'))
+        legacy=DATA/'asr-exit-unconfirmed.json'
+        if legacy.exists():markers.append(legacy)
+        for path in markers:
+            marker=read_json(path) or {}
+            if not isinstance(marker,dict) or marker.get('status')!='pending':continue
+            try:
+                with db() as con:row=con.execute('SELECT metadata FROM jobs WHERE id=?',(marker.get('job_id'),)).fetchone()
+                public=json.loads(row[0]) if row else {}
+                digest=public.get('asr_verified_attempts',{}).get(marker.get('attempt_id'))
+                proposed={**marker,'status':'verified','reason':'owned_scope_exit_verified','proof_sha256':digest}
+                if digest and verified_gate(proposed):
+                    attempt=marker['attempt_id'];identifier=marker['job_id']
+                    # A failed audit write may have caused outer error handling
+                    # to re-save pending flags. Resolve only the same current
+                    # attempt whose complete proof was already committed.
+                    with db() as con:
+                        row=con.execute('SELECT metadata FROM jobs WHERE id=?',(identifier,)).fetchone()
+                        current=json.loads(row[0]) if row else {}
+                        if current.get('asr_attempt_id')==attempt and current.get('asr_verified_attempts',{}).get(attempt)==digest:
+                            current.update(asr_exit_guard_pending=False,asr_exit_unconfirmed=False)
+                            proof=read_json(project_folder(current)/'asr-attempts'/attempt/'exit-proof.json') or {}
+                            if proof.get('cancel_requested') and current.get('state') in ('failed','cancelling','running'):
+                                current.update(state='cancelled',stage='cancelled',error=None,exports=[])
+                            con.execute("UPDATE jobs SET metadata=? WHERE id=? AND json_extract(metadata,'$.asr_attempt_id')=?",
+                                (json.dumps(current,ensure_ascii=False),identifier,attempt))
+                    atomic_json(path,proposed)
+            except (OSError,ValueError,TypeError,sqlite3.Error):continue
+
+def asr_blocked():
+    with asr_gate_lock:return _asr_blocked()
+
+def _asr_blocked():
+    if unconfirmed_asr:return True
+    try:
+        markers=list((DATA/'asr-gates').glob('*.json'))
+        legacy=DATA/'asr-exit-unconfirmed.json'
+        if legacy.exists():markers.append(legacy)
+        if any(not verified_gate(read_json(path) or {}) for path in markers):return True
         with db() as con:
             rows=con.execute("SELECT id,json_extract(metadata,'$.asr_exit_unconfirmed') FROM jobs WHERE json_extract(metadata,'$.asr_exit_guard_pending')=1 OR json_extract(metadata,'$.asr_exit_unconfirmed')=1").fetchall()
         for identifier,unconfirmed in rows:
@@ -103,14 +161,20 @@ def asr_blocked():
 
 def retain_unconfirmed_asr(job, observer):
     with asr_gate_lock:
+        if getattr(observer,'exit_verified',False):return
         unconfirmed_asr[job.get('id', observer.attempt_id)] = observer
         job['asr_exit_guard_pending']=True
         job['asr_exit_unconfirmed']=True
         # A restart cannot silently erase incomplete lifecycle evidence. No
         # private path, argv, configuration or transcript is stored here.
         try:
-            atomic_json(DATA/'asr-exit-unconfirmed.json', {'reason':'process_scope_unconfirmed',
-                                                         'attempt_id':observer.attempt_id})
+            marker={'reason':'process_scope_unconfirmed','status':'pending','job_id':job.get('id',observer.attempt_id),'attempt_id':observer.attempt_id}
+            directory=DATA/'asr-gates';directory.mkdir(parents=True,exist_ok=True)
+            atomic_json(directory/(observer.attempt_id+'.json'),marker)
+            legacy=DATA/'asr-exit-unconfirmed.json'
+            previous=read_json(legacy) if legacy.exists() else None
+            if not legacy.exists() or isinstance(previous,dict) and (previous.get('attempt_id')==observer.attempt_id or verified_gate(previous)):
+                atomic_json(legacy,marker)
         except OSError:
             job['asr_gate_marker_write_failed']=True
             observer.event('gate_marker_error',category='write_failed')
@@ -120,7 +184,12 @@ def retain_unconfirmed_asr(job, observer):
 ASR_BLOCK_MESSAGE='先前转写的进程退出范围未确认，已阻止新转写与继续任务；检查点保留，需先核验所属进程。'
 
 def stop_owned(job,process,tree=False):
+    with asr_gate_lock:return _stop_owned(job,process,tree)
+
+def _stop_owned(job,process,tree=False):
     observer=getattr(process,'_soundquill_observer',None)
+    if observer and getattr(process,'scope',None) and job.get('asr_attempt_id')!=observer.attempt_id:return False
+    if observer and getattr(observer,'exit_verified',False):return release_asr_owner(job,observer,cancelled=job['cancel_event'].is_set())
     if tree and observer:
         observer.cancel_started=True
         retain_unconfirmed_asr(job,observer)  # Intent precedes any fallible I/O.
@@ -131,12 +200,85 @@ def stop_owned(job,process,tree=False):
         if not observer:raise
         job['asr_cancel_lease_write_failed']=True
         observer.event('cancel_lease_error',category='write_failed')
-    return terminate_owned(process,tree=tree)
+    confirmed=terminate_owned(process,tree=tree)
+    if confirmed and observer and getattr(process,'scope',None):
+        return release_asr_owner(job,observer,cancelled=job['cancel_event'].is_set())
+    return confirmed
+
+def release_asr_owner(job,observer,cancelled=False):
+    """Resolve only this live attempt, never an old unknown PID/anonymous job."""
+    with asr_gate_lock:
+        if job.get('asr_attempt_id')!=observer.attempt_id:return False
+        if getattr(observer,'exit_verified',False):
+            return bool(job.get('id')==getattr(observer,'verified_job_id',None) and
+                job.get('asr_verified_attempts',{}).get(observer.attempt_id)==getattr(observer,'proof_digest',None) and
+                job.get('process') in (None,observer.process))
+        if job.get('process') is not observer.process:return False
+        retained=unconfirmed_asr.get(job['id'])
+        if retained is not None and retained is not observer:return False
+        evidence=observer.evidence()
+        if not evidence.get('tree_complete') or not evidence.get('all_observed_exited') or evidence.get('issues'):return False
+        attempt=observer.attempt_id
+        marker={'status':'pending','reason':'process_scope_unconfirmed','job_id':job['id'],'attempt_id':attempt}
+        audit=DATA/'asr-gates'/(attempt+'.json')
+        proof_path=job['folder']/'asr-attempts'/attempt/'exit-proof.json'
+        proof={'version':1,'job_id':job['id'],'attempt_id':attempt,'cancel_requested':bool(cancelled),'evidence':evidence}
+        try:
+            audit.parent.mkdir(parents=True,exist_ok=True)
+            atomic_json(audit,marker)  # Restart-safe pending audit before any release.
+            if proof_path.exists():
+                saved=read_json(proof_path) or {}
+                old=saved.get('evidence',{})
+                root=lambda value:next((item for item in value.get('objects',[]) if item['pid']==observer.process.pid),None)
+                if saved.get('job_id')!=job['id'] or saved.get('attempt_id')!=attempt or not old.get('tree_complete') or \
+                    not old.get('all_observed_exited') or old.get('issues') or old.get('job')!=evidence.get('job') or root(old)!=root(evidence):
+                    raise ValueError('immutable_proof_conflict')
+            else:
+                atomic_json(proof_path,proof)
+            digest=file_sha(proof_path)
+            public={k:v for k,v in job.items() if k not in ('cancel_event','process','folder','lock','thread')}
+            public.update(asr_exit_guard_pending=False,asr_exit_unconfirmed=False,
+                          asr_exit_proof_sha256=digest,asr_exit_scope=evidence['scope'])
+            if cancelled:public.update(state='cancelled',stage='cancelled',error=None,exports=[])
+            with db() as con:
+                row=con.execute('SELECT metadata FROM jobs WHERE id=?',(job['id'],)).fetchone()
+                prior=json.loads(row[0]) if row else {}
+                already_committed=prior.get('asr_verified_attempts',{}).get(attempt)==digest
+                if prior.get('asr_attempt_id')!=attempt or not (prior.get('asr_exit_guard_pending') or already_committed):
+                    raise ValueError('durable_attempt_mismatch')
+                public['asr_verified_attempts']={**prior.get('asr_verified_attempts',{}),attempt:digest}
+                cursor=con.execute("UPDATE jobs SET metadata=? WHERE id=? AND json_extract(metadata,'$.asr_attempt_id')=?",
+                    (json.dumps(public,ensure_ascii=False),job['id'],attempt))
+                if cursor.rowcount!=1:raise ValueError('durable_attempt_mismatch')
+            # Retain committed identity through any later audit write failure.
+            job['asr_verified_attempts']=public['asr_verified_attempts']
+            job['asr_exit_proof_sha256']=digest
+            marker.update(status='verified',reason='owned_scope_exit_verified',proof_sha256=digest)
+            atomic_json(audit,marker)
+            legacy=DATA/'asr-exit-unconfirmed.json'
+            if legacy.exists() and (read_json(legacy) or {}).get('attempt_id')==attempt:atomic_json(legacy,marker)
+        except (OSError,ValueError,TypeError,sqlite3.Error):
+            retain_unconfirmed_asr(job,observer)
+            observer.event('exit_proof_commit_failed',category='durable_release_failed')
+            return False
+        job.update(public)
+        if unconfirmed_asr.get(job['id']) is observer:unconfirmed_asr.pop(job['id'])
+        observer.event('owned_scope_exit_verified',**evidence)
+        observer.verified_job_id=job['id'];observer.proof_digest=digest;observer.exit_verified=True
+        observer.close()
+        observer.process.close_owned()
+        job['process']=None;job['process_stage']=None
+        return True
 
 def finish_asr_owner(job,close=True):
     process=job.get('process');observer=getattr(process,'_soundquill_observer',None)
     if observer and not observer.cancel_started:
         evidence=observer.evidence()
+        if getattr(process,'scope',None):
+            if not evidence.get('tree_complete'):
+                stop_owned(job,process,tree=True);return False
+            if close:return release_asr_owner(job,observer)
+            return True
         if not evidence['worker_identity_bound'] or not evidence['all_observed_exited'] or evidence['issues']:
             stop_owned(job,process,tree=True)
             return False
@@ -160,10 +302,11 @@ def db():
     return con
 
 def save(job):
-    public = {k:v for k,v in job.items() if k not in ('cancel_event','process','folder','lock','thread')}
-    with db() as con:
-        con.execute('INSERT OR REPLACE INTO jobs VALUES (?,?)', (job['id'],json.dumps(public,ensure_ascii=False)))
-    return public
+    with asr_gate_lock:
+        public = {k:v for k,v in job.items() if k not in ('cancel_event','process','folder','lock','thread')}
+        with db() as con:
+            con.execute('INSERT OR REPLACE INTO jobs VALUES (?,?)', (job['id'],json.dumps(public,ensure_ascii=False)))
+        return public
 
 @app.middleware('http')
 async def local_only(request: Request, next_call):
@@ -234,9 +377,9 @@ def terminate_owned(process,tree=False):
             evidence = observer.wait_observed(2)
             process.poll()
             observer.event('cancel_observation_finished', **evidence)
-            # Neither CLI success nor observed handles establish historical
-            # descendant coverage (startup hooks/short-lived parents included).
-            return False
+            confirmed=bool(evidence.get('tree_complete'))
+            process._soundquill_tree_unconfirmed=not confirmed
+            return confirmed  # CLI success alone remains insufficient.
     tree_confirmed=not getattr(process,'_soundquill_tree_unconfirmed',False)
     if process.poll() is None:
         process.terminate()
@@ -267,13 +410,15 @@ def run_process(job, command, stage, timeout=300, persist=None):
             (persist or save)(job)
             record_process(job['folder'], stage, 'creating')
             try:
+                factory=SuspendedASRProcess if stage=='transcribing' and os.name=='nt' and job.get('asr_attempt_id') else None
                 process = spawn(command, external=stage in ('probing','extracting','transcribing'), stdout=log, stderr=subprocess.STDOUT, env=child_env,
+                                           process_factory=factory,
                                            stdin=subprocess.DEVNULL if stage == 'transcribing' else None,
                                            creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
-            except Exception:
+            except Exception as error:
                 # External spawn can raise after child creation (e.g. DLL
                 # boundary restoration). Exception alone is not no-child proof.
-                if not (stage=='transcribing' and os.name=='nt' and job.get('asr_attempt_id')):
+                if isinstance(error,OwnershipUnavailable) or not (stage=='transcribing' and os.name=='nt' and job.get('asr_attempt_id')):
                     job['asr_exit_guard_pending']=False
                 (persist or save)(job)
                 record_process(job['folder'], stage, 'launch_failed', reason='spawn_error')
@@ -283,6 +428,12 @@ def run_process(job, command, stage, timeout=300, persist=None):
             if stage=='transcribing' and os.name=='nt' and job.get('asr_attempt_id'):
                 try:
                     process._soundquill_observer = ObservedASR(process,job['folder'],job['asr_attempt_id'])
+                    observer=process._soundquill_observer
+                    if getattr(process,'scope',None):
+                        boundary=observer.evidence()
+                        job['asr_owner']={'version':1,'attempt_id':job['asr_attempt_id'],
+                            'method':'anonymous_job_before_user_code','root':boundary['objects'],
+                            'job':boundary.get('job'),'created_suspended':True}
                 except Exception:
                     job['cancel_event'].set();job['asr_exit_unconfirmed']=True
                     with asr_gate_lock:unconfirmed_asr[job.get('id',job['asr_attempt_id'])]=process
@@ -294,12 +445,22 @@ def run_process(job, command, stage, timeout=300, persist=None):
             job['stage'] = stage
             try:
                 (persist or save)(job)
+                if getattr(process,'scope',None):
+                    observer=process._soundquill_observer
+                    observer.event('owned_suspended_launch',launch_error=process.launch_error,
+                                   winerror=process.launch_winerror,**observer.evidence())
+                    if process.launch_error or observer.evidence()['issues'] or job['cancel_event'].is_set():
+                        if not stop_owned(job,process,tree=True):raise RuntimeError(asr_cancel_error(process))
+                        if job['cancel_event'].is_set():raise InterruptedError('已取消')
+                        raise RuntimeError('转写启动边界未就绪，未执行 worker；本次所属进程已确认退出。')
+                    process.resume_owned()
+                    observer.event('owned_primary_thread_resumed',previous_suspend_count=1)
             except Exception:
                 stop_owned(job,process,tree=stage=='transcribing')
                 record_process(job['folder'], stage, 'exit_unconfirmed' if getattr(process,'_soundquill_tree_unconfirmed',False) else 'exited', pid=process.pid,
                                exit_code=process.returncode, reason='state_error')
                 observer=getattr(process,'_soundquill_observer',None)
-                if observer and observer.cancel_started:
+                if observer and observer.cancel_started and not getattr(observer,'exit_verified',False):
                     retain_unconfirmed_asr(job,observer)
                 else:
                     job['process'] = None
@@ -352,7 +513,7 @@ def run_process(job, command, stage, timeout=300, persist=None):
             observer=getattr(process,'_soundquill_observer',None)
             if observer and not observer.cancel_started and process.poll() is None:
                 stop_owned(job,process,tree=True)
-            unconfirmed=bool(observer and observer.cancel_started)
+            unconfirmed=bool(observer and observer.cancel_started and not getattr(observer,'exit_verified',False))
             record_process(job['folder'], stage, 'exit_unconfirmed' if unconfirmed else 'exited', pid=process.pid,
                            exit_code=process.returncode, reason=exit_reason)
             with job['lock']:
@@ -438,7 +599,7 @@ def process_job(job):
             if job['cancel_event'].is_set():
                 process=job.get('process')
                 if getattr(process,'_soundquill_observer',None):
-                    stop_owned(job,process,tree=True)
+                    if stop_owned(job,process,tree=True):raise InterruptedError('已取消')
                     raise RuntimeError(asr_cancel_error(process))
                 raise InterruptedError('已取消')
             if not finish_asr_owner(job,close=False):
@@ -462,8 +623,9 @@ def process_job(job):
         with job['lock']:
             process=job.get('process');observer=getattr(process,'_soundquill_observer',None)
             if observer:
-                stop_owned(job,process,tree=True)
-                job.update(state='failed',stage='failed',error=asr_cancel_error(process),exports=[],durable_chunks=durable_count(job['folder']))
+                if stop_owned(job,process,tree=True):
+                    job.update(state='cancelled',stage='cancelled',error=None,exports=[],durable_chunks=durable_count(job['folder']))
+                else:job.update(state='failed',stage='failed',error=asr_cancel_error(process),exports=[],durable_chunks=durable_count(job['folder']))
             else:job.update(state='cancelled',stage='cancelled',exports=[],durable_chunks=durable_count(job['folder']))
             save(job)
     except Exception as error:
