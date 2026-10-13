@@ -33,6 +33,7 @@ ALLOWED = {'.mp4','.mkv','.mov','.mp3','.wav'}
 ORIGINS = {'http://127.0.0.1:1420','http://localhost:1420','http://127.0.0.1:8765','tauri://localhost','http://tauri.localhost'}
 @asynccontextmanager
 async def lifespan(app):
+    asr_shutdown_requested.clear()
     app.state.session_capability = secrets.token_urlsafe(32)
     analysis_service.recover()
     reconcile_committed_asr_gates()
@@ -51,6 +52,7 @@ async def lifespan(app):
                 job.update(summary_status='failed',summary=None,summary_error='上次摘要因服务中断而停止，请重新生成。')
                 con.execute('UPDATE jobs SET metadata=? WHERE id=?',(json.dumps(job,ensure_ascii=False),identifier))
     yield
+    asr_shutdown_requested.set()
     await asyncio.to_thread(audio_proxy_service.shutdown)
     await asyncio.to_thread(analysis_service.shutdown)
     closing=list(jobs.values())+list(summary_runs.values())
@@ -68,7 +70,11 @@ async def lifespan(app):
             owners.append((job,process))
     for job,process in owners:
         if process:
-            stop_owned(job,process,tree=job.get('process_stage')=='transcribing')
+            observer=getattr(process,'_soundquill_observer',None)
+            if job.get('state')=='failed' and observer and observer.cancel_started:
+                recover_failed_asr_owner(job,observer,seconds=0,allow_shutdown=True)
+            else:
+                stop_owned(job,process,tree=job.get('process_stage')=='transcribing')
         elif job.get('state') in ('queued','running','cancelling'):
             try:cancel_attempt(job['folder'],job.get('asr_attempt_id'))
             except OSError:record_process(job['folder'],'transcribing','exit_unconfirmed',reason='state_error')
@@ -88,6 +94,8 @@ LOCAL_SUMMARY_ENABLED=False
 gpu_lock = threading.Lock()
 unconfirmed_asr = {}  # Retain observed identities; failed cleanup is not release.
 asr_gate_lock = threading.RLock()
+asr_shutdown_requested = threading.Event()
+ASR_FAILED_RECOVERY_SECONDS = 30
 
 def verified_gate(marker):
     """Only an immutable proof plus its committed attempt digest resolves audit."""
@@ -131,7 +139,9 @@ def reconcile_committed_asr_gates():
                         if current.get('asr_attempt_id')==attempt and current.get('asr_verified_attempts',{}).get(attempt)==digest:
                             current.update(asr_exit_guard_pending=False,asr_exit_unconfirmed=False)
                             proof=read_json(project_folder(current)/'asr-attempts'/attempt/'exit-proof.json') or {}
-                            if proof.get('cancel_requested') and current.get('state') in ('failed','cancelling','running'):
+                            if (proof.get('cancel_requested') and not current.get('asr_failed_terminal_attempts',{}).get(attempt) and
+                                current.get('asr_failed_recovery_attempts',{}).get(attempt)!=digest and
+                                current.get('state') in ('failed','cancelling','running')):
                                 current.update(state='cancelled',stage='cancelled',error=None,exports=[])
                             con.execute("UPDATE jobs SET metadata=? WHERE id=? AND json_extract(metadata,'$.asr_attempt_id')=?",
                                 (json.dumps(current,ensure_ascii=False),identifier,attempt))
@@ -201,12 +211,14 @@ def _stop_owned(job,process,tree=False,cancelled=None):
         job['asr_cancel_lease_write_failed']=True
         observer.event('cancel_lease_error',category='write_failed')
     confirmed=terminate_owned(process,tree=tree)
+    if observer and getattr(observer,'tool_failed',False) and job['cancel_event'].is_set() and cancelled is not False:
+        return False  # A refused stop remains failed, even if the scope drains.
     if confirmed and observer and getattr(process,'scope',None):
         outcome=job['cancel_event'].is_set() if cancelled is None else cancelled
         return release_asr_owner(job,observer,cancelled=outcome)
     return confirmed
 
-def release_asr_owner(job,observer,cancelled=False):
+def release_asr_owner(job,observer,cancelled=False,preserve_failed=False):
     """Resolve only this live attempt, never an old unknown PID/anonymous job."""
     with asr_gate_lock:
         if job.get('asr_attempt_id')!=observer.attempt_id:return False
@@ -215,6 +227,7 @@ def release_asr_owner(job,observer,cancelled=False):
                 job.get('asr_verified_attempts',{}).get(observer.attempt_id)==getattr(observer,'proof_digest',None) and
                 job.get('process') in (None,observer.process))
         if job.get('process') is not observer.process:return False
+        if preserve_failed and job.get('state')!='failed':return False
         retained=unconfirmed_asr.get(job['id'])
         if retained is not None and retained is not observer:return False
         evidence=observer.evidence()
@@ -223,7 +236,8 @@ def release_asr_owner(job,observer,cancelled=False):
         marker={'status':'pending','reason':'process_scope_unconfirmed','job_id':job['id'],'attempt_id':attempt}
         audit=DATA/'asr-gates'/(attempt+'.json')
         proof_path=job['folder']/'asr-attempts'/attempt/'exit-proof.json'
-        proof={'version':1,'job_id':job['id'],'attempt_id':attempt,'cancel_requested':bool(cancelled),'evidence':evidence}
+        proof={'version':1,'job_id':job['id'],'attempt_id':attempt,'cancel_requested':bool(cancelled),
+               'cancel_request_observed':job['cancel_event'].is_set(),'evidence':evidence}
         try:
             audit.parent.mkdir(parents=True,exist_ok=True)
             atomic_json(audit,marker)  # Restart-safe pending audit before any release.
@@ -241,19 +255,27 @@ def release_asr_owner(job,observer,cancelled=False):
             public={k:v for k,v in job.items() if k not in ('cancel_event','process','folder','lock','thread')}
             public.update(asr_exit_guard_pending=False,asr_exit_unconfirmed=False,
                           asr_exit_proof_sha256=digest,asr_exit_scope=evidence['scope'])
-            if cancelled:public.update(state='cancelled',stage='cancelled',error=None,exports=[])
             with db() as con:
                 row=con.execute('SELECT metadata FROM jobs WHERE id=?',(job['id'],)).fetchone()
                 prior=json.loads(row[0]) if row else {}
                 already_committed=prior.get('asr_verified_attempts',{}).get(attempt)==digest
                 if prior.get('asr_attempt_id')!=attempt or not (prior.get('asr_exit_guard_pending') or already_committed):
                     raise ValueError('durable_attempt_mismatch')
+                preserve_failed=preserve_failed or bool(prior.get('asr_failed_terminal_attempts',{}).get(attempt))
+                if preserve_failed:
+                    if prior.get('state')!='failed' or not prior.get('asr_failed_terminal_attempts',{}).get(attempt) or job.get('state')!='failed':
+                        raise ValueError('durable_failed_outcome_missing')
+                    public.update(state='failed',stage=prior['stage'],error=prior.get('error'),exports=prior.get('exports',[]))
+                elif cancelled:public.update(state='cancelled',stage='cancelled',error=None,exports=[])
                 public['asr_verified_attempts']={**prior.get('asr_verified_attempts',{}),attempt:digest}
+                if preserve_failed:
+                    public['asr_failed_recovery_attempts']={**prior.get('asr_failed_recovery_attempts',{}),attempt:digest}
                 cursor=con.execute("UPDATE jobs SET metadata=? WHERE id=? AND json_extract(metadata,'$.asr_attempt_id')=?",
                     (json.dumps(public,ensure_ascii=False),job['id'],attempt))
                 if cursor.rowcount!=1:raise ValueError('durable_attempt_mismatch')
             # Retain committed identity through any later audit write failure.
             job['asr_verified_attempts']=public['asr_verified_attempts']
+            if preserve_failed:job['asr_failed_recovery_attempts']=public['asr_failed_recovery_attempts']
             job['asr_exit_proof_sha256']=digest
             marker.update(status='verified',reason='owned_scope_exit_verified',proof_sha256=digest)
             atomic_json(audit,marker)
@@ -297,9 +319,54 @@ def finish_asr_owner(job,close=True):
             job['asr_exit_guard_pending']=False
     return not (observer and observer.cancel_started)
 
+def recover_failed_asr_owner(job,observer,seconds=ASR_FAILED_RECOVERY_SECONDS,allow_shutdown=False):
+    """Bounded read-only drain of this session's retained failed owner only.
+
+    No stop call, old PID reopening or persisted-JSON ownership reconstruction.
+    The existing job thread owns the window; no background retry loop survives it.
+    Lock order is job -> gate -> observer, matching publication/cancellation.
+    """
+    deadline=time.monotonic()+min(ASR_FAILED_RECOVERY_SECONDS,max(0,seconds))
+    while True:
+        with job['lock']:
+            with asr_gate_lock:
+                if (jobs.get(job.get('id')) is not job or job.get('state')!='failed' or
+                    job.get('process') is not observer.process or observer.closed or
+                    job.get('asr_attempt_id')!=observer.attempt_id or
+                    unconfirmed_asr.get(job.get('id')) is not observer or
+                    not getattr(observer.process,'scope',None) or not observer.cancel_started):
+                    return False
+                if asr_shutdown_requested.is_set() and not allow_shutdown:return False
+                # One window per retained owner: callers cannot renew the budget.
+                first_check=not hasattr(observer,'failed_recovery_deadline')
+                if first_check:
+                    observer.failed_recovery_deadline=deadline
+                    observer.event('failed_owner_readonly_recovery_started',window_seconds=min(ASR_FAILED_RECOVERY_SECONDS,max(0,seconds)))
+                # Shutdown may inspect once inside the original unexpired window.
+                deadline=observer.failed_recovery_deadline if allow_shutdown else min(deadline,observer.failed_recovery_deadline)
+                if getattr(observer,'failed_recovery_expired',False):return False
+                if not first_check and time.monotonic()>=deadline:
+                    observer.failed_recovery_expired=True
+                    observer.event('failed_owner_readonly_recovery_finished',reason='deadline')
+                    return False
+                observer.observe()
+                evidence=observer.evidence()
+                if evidence.get('tree_complete') and evidence.get('all_observed_exited') and not evidence.get('issues'):
+                    if release_asr_owner(job,observer,cancelled=False,preserve_failed=True):
+                        # Keep state/error, original lease and denial journal intact.
+                        observer.event('failed_owner_recovered_without_state_change',state='failed')
+                        return True
+                if time.monotonic()>=deadline or asr_shutdown_requested.is_set():
+                    observer.failed_recovery_expired=True
+                    observer.event('failed_owner_readonly_recovery_finished',reason='shutdown' if asr_shutdown_requested.is_set() else 'deadline',**evidence)
+                    return False
+        # Wait outside all locks. Shutdown wakes the finite window immediately.
+        asr_shutdown_requested.wait(min(.05,max(0,deadline-time.monotonic())))
+
 def asr_cancel_error(process, timeout=False):
     observer = getattr(process, '_soundquill_observer', None)
     action = '转写超时' if timeout else '已请求取消转写'
+    if observer and getattr(observer,'tool_failed',False):action+='，进程终止请求失败（原工具记录保留）'
     if observer and getattr(observer,'exit_verified',False):
         return f'{action}；本次所属进程已确认退出，本次门禁已解除；检查点已保留。'
     evidence = observer.evidence() if observer else {}
@@ -317,8 +384,11 @@ def db():
 def save(job):
     with asr_gate_lock:
         public = {k:v for k,v in job.items() if k not in ('cancel_event','process','folder','lock','thread')}
+        if job.get('state')=='failed' and job.get('asr_attempt_id'):
+            public['asr_failed_terminal_attempts']={**job.get('asr_failed_terminal_attempts',{}),job['asr_attempt_id']:True}
         with db() as con:
             con.execute('INSERT OR REPLACE INTO jobs VALUES (?,?)', (job['id'],json.dumps(public,ensure_ascii=False)))
+        if 'asr_failed_terminal_attempts' in public:job['asr_failed_terminal_attempts']=public['asr_failed_terminal_attempts']
         return public
 
 @app.middleware('http')
@@ -377,14 +447,17 @@ def terminate_owned(process,tree=False):
                     result = subprocess.run(['taskkill','/PID',str(process.pid),'/T','/F'],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                         creationflags=subprocess.CREATE_NO_WINDOW, timeout=5)
+                    if result.returncode!=0:observer.tool_failed=True
                     out_category, out_text, out_size = safe_tool_output(result.stdout)
                     err_category, err_text, err_size = safe_tool_output(result.stderr)
                     observer.event('taskkill_returned', return_code=result.returncode,
                         stdout_category=out_category, safe_stdout=out_text, stdout_bytes=out_size,
                         stderr_category=err_category, safe_stderr=err_text, stderr_bytes=err_size)
                 except subprocess.TimeoutExpired:
+                    observer.tool_failed=True
                     observer.event('taskkill_error', category='tool_timeout')
                 except OSError as error:
+                    observer.tool_failed=True
                     observer.event('taskkill_error', category='tool_start_failed',
                         winerror=getattr(error,'winerror',None), errno=getattr(error,'errno',None))
             evidence = observer.wait_observed(2)
@@ -653,7 +726,12 @@ def process_job(job):
             job.update(state='failed',stage='failed',error=str(error),exports=[],durable_chunks=durable_count(job['folder']))
             save(job)
     finally:
-        if gpu_acquired:gpu_lock.release()
+        try:
+            process=job.get('process');observer=getattr(process,'_soundquill_observer',None)
+            if observer and job.get('state')=='failed' and observer.cancel_started:
+                recover_failed_asr_owner(job,observer)
+        finally:
+            if gpu_acquired:gpu_lock.release()
 
 @app.get('/api/health')
 def health():

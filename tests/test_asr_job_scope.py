@@ -100,7 +100,7 @@ def test_committed_proof_recovers_audit_on_restart_but_old_unknown_stays_blocked
     with m.db() as con:
         public=json.loads(con.execute('SELECT metadata FROM jobs').fetchone()[0])
         assert not public['asr_exit_guard_pending'] and not public['asr_exit_unconfirmed']
-        assert public['state']=='cancelled'
+        assert public['state']=='failed'
     unknown=m.DATA/'asr-gates'/('b'*32+'.json')
     real(unknown,{'status':'pending','attempt_id':'b'*32,'job_id':'lost'})
     m.reconcile_committed_asr_gates();assert m.asr_blocked()
