@@ -11,6 +11,7 @@ import StageProgress from './StageProgress';
 import AudioProxyStatus,{proxyActive} from './AudioProxyStatus';
 import ASRRecoveryStatus from './ASRRecoveryStatus';
 import {recoveryDeadline,pollRecovery} from './asr-recovery';
+import {engineStatusText} from './engine-status';
 import brandMark from './assets/brand/soundquill-mark.svg';
 import './r7-layout.css';
 const API='http://127.0.0.1:8765';
@@ -67,7 +68,7 @@ function App(){
    <div className="sidebar-settings"><ApiSettings request={request}/><StorageSettings request={request}/></div>
    <div className="aside-foot">音视频留在本机<br/>分析仅按确认范围发送文字</div>
   </aside>
-  <main><header className="app-toolbar"><span>内容工作台 <span className="slash">/</span> {job?'转写与理解':'导入音视频'}</span><span className="chip">{health?.ready?'本地转写已就绪':'本地转写未就绪'}</span></header>
+  <main><header className="app-toolbar"><span>内容工作台 <span className="slash">/</span> {job?'转写与理解':'导入音视频'}</span><span className="chip" aria-label="本地引擎配置状态" title="仅表示引擎配置检查结果；是否允许转写以任务安全状态为准。">{engineStatusText(health)}</span></header>
   {(error||health&&!health.ready)&&<div className="alert" role="alert">{error||health.error}{health&&!health.ready&&<><p>重新检测只恢复未就绪的本地服务，不会发送分析文字。服务恢复后请检查会话 API 配置。</p><button className="select" disabled={checking||busy} onClick={recheckEngine}>{checking?'正在重新检测…':'重新检测本地转写'}</button></>}</div>}
   {!job?<>
    <section className="intro"><div className="eyebrow">本地内容工作台</div><h1>导入音视频，开始转写</h1><p>音视频在本机转写。完成后阅读原文、定位片段，<br/>或通过你选择的 API 总结与分析。</p></section>
