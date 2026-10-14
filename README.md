@@ -2,6 +2,12 @@
 
 Local-first audio and video transcription, subtitles, and summaries for Windows.
 
+## 独立后端修复基础（源码，未打包）
+
+自然分段以原始token/时间为依据，保留原文和半开token映射，优先完整句和自然边界，金额/小数/单位不因固定24token被拆开；原识别块与显示段解耦，极长无标点输入有安全后备，历史记录不重写。API SSE安全草稿现在在完整响应结束前发出；JSON字符串token先隔离并检查原始/转义凭证，草稿明确未校验，正式结果仅在结构和引用验证通过后发布。
+
+基础67项离线/loopback回归通过；本机已存raw回放只验证新分段，原文字及全部token时间不变，历史文件不改，无新ASR/真实API。自动开篇/全文与纠错的增量接口目前仍是后续工作，详见 [后端接口约定](openspec/backend-incremental-contract-20261014.md)。本分支不改前端或已交付安装器。
+
 ## 0.1.10-r12 文案修订候选
 
 仅更新版本标签及已验收的顶部引擎配置文案。bb2cd98 源码已由实际用户 Chrome 在 verified-public / unknown-gate 两场复验：配置状态、失败历史、原错及任务安全许可分别表达，未知门禁继续阻止。未验收原生 WebView 或安装。随包的包内核验、冻结启停与版本说明记录 R12 构建来源和验证范围。

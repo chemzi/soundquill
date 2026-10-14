@@ -4,6 +4,7 @@ from urllib.parse import urlsplit,urlunsplit
 import asyncio,hashlib,json,time,re,httpx
 from .analysis_budget import DEFAULTS,budgets
 from .summary import SummaryUnavailable
+from .draft_guard import DraftGuard
 
 REQUEST_TOTAL_SECONDS=DEFAULTS['request_timeout_seconds']
 MAX_EVENT_BYTES=2097152
@@ -111,6 +112,8 @@ class OpenAICompatibleProvider:
         if len(json.dumps(messages,ensure_ascii=False,separators=(',',':')).encode('utf-8'))>self.input_budget_bytes:raise ValueError('实际消息超过输入字节预算，未发送。')
         if cancel.is_set():raise InterruptedError()
         state={'parts':[],'output_bytes':0,'received_bytes':0}
+        state['draft_guard']=DraftGuard(self._key,self._safe_partial,on_delta,
+            lambda:AnalysisAPIError('API回答的JSON字符串无效，未发布结果。','invalid_output_json'))
         try:
             try:content=asyncio.run(self._bounded_request(messages,cancel,state))
             except httpx.HTTPStatusError as error:
@@ -127,7 +130,7 @@ class OpenAICompatibleProvider:
             except json.JSONDecodeError:raise AnalysisAPIError('API回答不是完整有效JSON；保留安全草稿供查看。','invalid_output_json') from None
             if self._reflected(content) or self._reflected(output):raise AnalysisAPIError('API输出包含会话密钥，已拒绝保留或发布。','credential_reflection')
             if cancel.is_set():raise InterruptedError()
-            if content:on_delta(content)
+            state['draft_guard'].finish()
             if cancel.is_set():raise InterruptedError()
             return output
         except Exception as error:
@@ -177,6 +180,8 @@ class OpenAICompatibleProvider:
                     state['parts'].append(delta);state['output_bytes']+=count
                     tail=''.join(state['parts'][-2:])
                     if self._reflected(tail):raise AnalysisAPIError('API输出包含会话密钥，已拒绝保留或发布。','credential_reflection')
+                    state['draft_guard'].feed(delta)
+                    if cancel.is_set():raise InterruptedError()
                 reason=choice.get('finish_reason')
                 if reason=='stop':finished=True
                 elif reason=='length':raise AnalysisAPIError('模型达到输出token上限，回答尚未完整；已保留安全部分，可调整预算后重试。','output_length')

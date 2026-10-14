@@ -1,5 +1,13 @@
 # SoundQuill v0.1.0 — 2026-10-11
 
+## 独立后端基础修复 · 2026-10-14
+
+基底ddeddd4，新后端工作树仅实现自然分段与真实安全草稿流，不动前端、已安装R12、运行配置或旧数据库。分段新增token_start/token_end/source_chunk_indices，原文字、token时间和引用原文不改；96字软限/160字硬限，完整句优先，完整数字/单位和Latin词不拆，长无标点有有界后备，极端单token/数字超过硬限则明确失败，不编时间。历史记录不迁移，新输出用sentence-observed-v1标记策略。
+
+流式以真实SSE内容形成delta，provisional=true/validated=false/format=json-draft；未闭合JSON字符串隔离到可解码后检查凭证，保留跨UTF8/JSON累积和完整引用校验，未通过的结果不发布。credential_reflection终止事件带discard_provisional=true；安全前缀可回放，凭证片段不得进入SQLite。不会自动重试真实API。
+
+基础测试67通过（13.36秒）；本机当前raw离线回放54段变29段，拦不住和0.75欧不拆，原文字及全部token/时间一致、输入与旧导出哈希不变；没有ASR/LLM、部署或打包。新的1000稳定字符开篇/全文、自动纠错需求按接口约定另做mock闭环，当前尚未实现，不把拟定端点当成完成能力。
+
 ## 0.1.10-r12 文案修订候选 · 2026-10-13
 
 bb2cd98已通过实际用户Chrome两场复验（17:02:28–17:07:23 UTC）：顶部“本地引擎配置就绪”、ARIA及说明准确，verified-public保留failed历史/原错且允许新任务；unknown-gate仍阻止且无继续按钮。1420/8765均正常释放。配置未就绪/检测中仅有状态组合检查，原生WebView、安装及完整媒体跨Origin播放未验；没有新ASR/LLM。

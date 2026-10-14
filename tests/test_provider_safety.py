@@ -60,7 +60,7 @@ def test_valid_fragmented_utf8_stream_and_multiple_calls_preserved(ending):
     try:
         for _ in range(2):
             seen=[];assert provider.generate_stream([],threading.Event(),seen.append)==output
-            assert seen==[text] and 'authorization' not in provider.client.headers
+            assert ''.join(seen)==text and len(seen)>1 and 'authorization' not in provider.client.headers
     finally:provider.close()
     assert provider._key==''
 

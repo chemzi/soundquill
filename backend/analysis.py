@@ -244,7 +244,7 @@ class AnalysisService:
             def delta(value,call_index):
                 with self.lock:
                     if run['cancel'].is_set():raise InterruptedError()
-                    self.emit(run,'delta',text=value,provisional=True,call_index=call_index)
+                    self.emit(run,'delta',text=value,provisional=True,validated=False,format='json-draft',call_index=call_index)
             def stage(name,completed,total,**fields):
                 with self.lock:
                     if run['cancel'].is_set():raise InterruptedError()
@@ -268,7 +268,7 @@ class AnalysisService:
                 run['document'].update(state='cancelled' if cancelled else 'failed',stage='cancelled' if cancelled else 'failed',result=None,error='分析已取消。' if cancelled else str(error),error_code=getattr(error,'code','cancelled' if cancelled else 'analysis_failed'),retryable=getattr(error,'retryable',False),retry_after_s=getattr(error,'retry_after_s',None),http_status=getattr(error,'http_status',None))
                 partial=getattr(error,'partial_result',None) or run['document'].get('partial_result')
                 if partial:run['document']['partial_result']=partial
-                self.terminal(run,run['document']['state'],error=run['document']['error'],error_code=run['document']['error_code'],retryable=run['document']['retryable'],retry_after_s=run['document']['retry_after_s'],http_status=run['document']['http_status'],partial_result=partial)
+                self.terminal(run,run['document']['state'],error=run['document']['error'],error_code=run['document']['error_code'],retryable=run['document']['retryable'],retry_after_s=run['document']['retry_after_s'],http_status=run['document']['http_status'],partial_result=partial,discard_provisional=getattr(error,'code',None)=='credential_reflection')
         finally:
             try:run['provider'].close()
             finally:

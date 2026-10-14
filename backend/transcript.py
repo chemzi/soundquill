@@ -4,6 +4,59 @@ import re
 from datetime import timedelta
 import srt
 
+SEGMENTATION_VERSION = 'sentence-observed-v1'
+SOFT_CUE_CHARS, HARD_CUE_CHARS = 96, 160
+PREFERRED_CUE_SECONDS, MAX_CUE_SECONDS = 20, 30
+# Protect numeric expressions/units and Latin words; never correct ASR text.
+PROTECTED_TEXT = re.compile(
+    r'(?:[$€£¥￥]\s*)?[+-]?[0-9０-９]+(?:[.,．][0-9０-９]+)*'
+    r'(?:\s*(?:人民币|美元|欧元|千克|公斤|毫升|公里|厘米|万元|亿元|元|欧|块|吨|克|升|米|秒|分钟|小时|岁|个|%|％|kg|km|cm|ml|USD|CNY|EUR))?'
+    r"|[A-Za-z]+(?:['’\-][A-Za-z]+)*", re.IGNORECASE)
+
+def cue_ranges(tokens):
+    """Sentence-first, bounded cues over the complete observed token stream."""
+    text=''.join(t['text'] for t in tokens)
+    offsets=[0]
+    for t in tokens:
+        if len(t['text'])>HARD_CUE_CHARS:
+            raise ValueError('单个时间戳token过长，无法在不估算时间的情况下安全分段。')
+        offsets.append(offsets[-1]+len(t['text']))
+    protected=[(m.start(),m.end()) for m in PROTECTED_TEXT.finditer(text)]
+    if any(end-start>HARD_CUE_CHARS for start,end in protected):
+        raise ValueError('不可拆分的数字或词语超过安全段长，未强行拆开或估算时间。')
+    p=0;safe=[True]*(len(tokens)+1)
+    for i,pos in enumerate(offsets):
+        while p<len(protected) and protected[p][1]<=pos:p+=1
+        safe[i]=not (p<len(protected) and protected[p][0]<pos<protected[p][1])
+    begin=0;natural=None;fallback=None;sentence=False
+    closers='”’」』）》】)]}'
+    i=0
+    while i<len(tokens):
+        token=tokens[i];end=i+1
+        chars=offsets[end]-offsets[begin]
+        seconds=token['end']-tokens[begin]['start']
+        value=token['text'];following=tokens[end]['text'] if end<len(tokens) else ''
+        is_closer=bool(value) and all(c in closers for c in value)
+        sentence=(sentence and is_closer) or bool(value and value[-1] in '。！？!?；;\n.')
+        if safe[end] and sentence and not (following and all(c in closers for c in following)):
+            yield begin,end;begin=end;natural=None;fallback=None;sentence=False;i=end;continue
+        gap=tokens[end]['start']-token['end'] if end<len(tokens) else 0
+        if safe[end] and chars>=12 and (value.endswith(tuple('，,、：: ')) or gap>=.5):natural=end
+        if chars>=SOFT_CUE_CHARS or seconds>=PREFERRED_CUE_SECONDS:
+            boundary=natural if natural and natural>begin else None
+            if boundary is None and safe[end]:boundary=end
+            if boundary is None and fallback and fallback>begin:boundary=fallback
+            if boundary is not None:
+                yield begin,boundary;begin=boundary;natural=None;fallback=None;sentence=False;i=boundary;continue
+        if chars>HARD_CUE_CHARS:
+            # One protected atom may carry the soft limit, but never grows unbounded.
+            raise ValueError('连续无安全边界的文本超过段长上限，未拆分金额或词语。')
+        if seconds>=MAX_CUE_SECONDS and safe[end]:
+            yield begin,end;begin=end;natural=None;fallback=None;sentence=False
+        if safe[end]:fallback=end
+        i=end
+    if begin<len(tokens):yield begin,len(tokens)
+
 class EmptyTranscript(ValueError):
     pass
 
@@ -11,7 +64,7 @@ def clean_text(text):
     return re.sub(r'<\|[^|]+\|>', '', text or '').strip()
 
 def normalize(raw_chunks, duration, engine):
-    text_parts, segments, words, warnings = [], [], [], []
+    text_parts, segments, words, warnings, token_chunks = [], [], [], [], []
     timing = engine.get('timing') or {}
     unit_known = timing.get('unit') == 'seconds'
     declared_source = timing.get('source')
@@ -22,7 +75,7 @@ def normalize(raw_chunks, duration, engine):
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError('音频时长无效。')
     epsilon = 1/16000  # One extracted PCM sample; no frame-padding/estimated allowance.
-    for chunk in raw_chunks:
+    for chunk_index,chunk in enumerate(raw_chunks):
         offset = float(chunk['offset'])
         chunk_duration = float(chunk['duration'])
         if not (math.isfinite(offset) and math.isfinite(chunk_duration) and chunk_duration>0
@@ -56,25 +109,24 @@ def normalize(raw_chunks, duration, engine):
             if ''.join(w['text'] for w in valid).replace(' ', '') != text.replace(' ', ''):
                 raise ValueError('时间戳token与最终文本不一致；已停止字幕导出。')
             words.extend(valid)
-            # Group observed tokens only; cue boundaries are first/last engine times.
-            group = []
-            for word in valid:
-                group.append(word)
-                if word['text'] in '。！？!?；;' or len(group) >= 24 or word['end'] - group[0]['start'] >= 8:
-                    segments.append(_segment(group,source))
-                    group = []
-            if group:
-                segments.append(_segment(group,source))
+            token_chunks.extend([chunk_index]*len(valid))
     text = ''.join(text_parts)
     if not text:
         raise EmptyTranscript('未识别到文字，未生成字幕或摘要。')
     # Partial timing cannot safely represent the entire transcript.
     if warnings:
         segments = []
+    else:
+        for begin,end in cue_ranges(words):
+            segment=_segment(words[begin:end],source)
+            segment.update(token_start=begin,token_end=end,source_chunk_indices=sorted(set(token_chunks[begin:end])))
+            segments.append(segment)
     return {'schema_version': '0.1.1', 'text': text, 'segments': segments, 'words': words, 'tokens': words, 'timestamps': words,
             'duration': duration, 'engine': engine, 'timestamp_source': source if segments else None,
             'timing_granularity': timing.get('granularity','engine-token') if words else None,
-            'confidence': None, 'warnings': sorted(set(warnings)), 'summary_status': 'not_implemented'}
+            'confidence': None, 'warnings': sorted(set(warnings)), 'summary_status': 'not_implemented',
+            'segmentation': {'version':SEGMENTATION_VERSION,'soft_char_limit':SOFT_CUE_CHARS,'hard_char_limit':HARD_CUE_CHARS,
+                'preferred_seconds':PREFERRED_CUE_SECONDS,'max_seconds':MAX_CUE_SECONDS,'mapping':'half-open token indices'}}
 
 def _segment(words,source):
     return {'text': ''.join(w['text'] for w in words), 'start': words[0]['start'], 'end': words[-1]['end'],
