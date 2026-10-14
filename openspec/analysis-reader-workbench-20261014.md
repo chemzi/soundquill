@@ -29,9 +29,21 @@ User Chrome, synthetic loopback-only UI/API:
 - A JSON fragment was explicitly unverified and the current answer had zero formal content nodes.
 - Completion preserved the reader scroll offset exactly at 739.333px and offered “回到最新内容”.
 - Mock cancellation showed cancelled, not completed.
-- Natural 1707×908 viewport: answer height485px, visible list markers. A requested1280×800 browser override did not actually apply; that breakpoint is not claimed as browser-tested.
+- Natural 1707×908 viewport: answer height485px, visible list markers. The initial1280×800 override did not apply; a later dedicated run verified actual1280×800.
 
 Only the QA Vite1421 and synthetic API9913 were started. Fixture code has no provider, real key, database, ASR or LLM. Screenshots and detailed evidence are outside the source checkout in ../reader-evidence/. Native WebView, genuine model latency and complete ASR-running layout are not verified.
+
+### Short-window follow-up
+
+A real640×400 CSS viewport exposed a28px answer region and a compare-mode send button clipped by the fixed-height main container. At heights≤560px the workbench now grows as a normal document, with a240px minimum answer viewport, a bounded source viewport and controls following the answer in document flow. The narrow compare grid uses intrinsic row sizes. The synthetic banner supplies an inherited top-offset variable instead of overriding heights after responsive styles.
+
+Only the affected sizes and fold/restore paths were repeated in user Chrome:
+- 640×400:240px answer in reading and compare,200px source; page scrolling reaches send and a DOM hit test resolves to the actual button. Expanded advanced controls keep the answer at240px. No horizontal document overflow.
+- 1280×800:379.6875px answer,16px body text, no document overflow; send remains visible. Media and source restoration retain analysis478px/source200px.
+- 1774×1232:808.8959px answer,16px body text, no document overflow; send remains visible. Media and source restoration retain analysis786px/source200px.
+- 640×400 fold/restore retains analysis198px/source200px. These are CSS viewport tests, not a claim of actual200% browser zoom.
+
+The production build passes (54 modules,256ms). No dependency, backend, real request, package or deployment change. Actual200% zoom remains unverified because browser shortcuts did not change zoom and the available control surface has no browser-chrome/native-window zoom control. Native WebView remains unverified because there is no existing synthetic native-instance handshake or controllable native window; no production candidate was launched.
 
 ## Follow-on contract proposal: NOT implemented or connected by this change
 

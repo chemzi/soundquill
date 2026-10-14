@@ -1,6 +1,6 @@
 /* Workbench only; the import screen and ASR safety controls retain their behavior. */
-.shell.is-workbench{height:100dvh;min-height:0;overflow:hidden}
-.shell.is-workbench main{height:100dvh;min-height:0;display:flex;flex-direction:column;overflow:hidden;padding-bottom:16px}
+.shell.is-workbench{height:calc(100dvh - var(--reader-top-offset,0px));min-height:0;overflow:hidden}
+.shell.is-workbench main{height:calc(100dvh - var(--reader-top-offset,0px));min-height:0;display:flex;flex-direction:column;overflow:hidden;padding-bottom:16px}
 .shell.is-workbench main>:not(.reader-workspace){flex-shrink:0}
 .reader-workspace{flex:1 1 auto;min-height:0;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);gap:0;align-items:stretch}
 .reader-workspace[data-view=compare]{grid-template-columns:minmax(0,var(--source-share)) 12px minmax(0,1fr)}
@@ -85,6 +85,17 @@
 .reader-workspace[data-view=compare] .reader-separator{display:none}
 .reader-source .player video{max-height:140px}.reader-toolbar{gap:6px}.reader-toolbar button{font-size:12px}
 }
-@media(max-height:560px) and (min-width:681px){
-.shell.is-workbench main{overflow:auto}.reader-workspace{min-height:380px}
+/* Short windows scroll as a document; controls cannot take height from the answer. */
+@media(max-height:560px){
+.shell.is-workbench{height:auto;min-height:100dvh;overflow:visible}
+.shell.is-workbench main{height:auto;min-height:0;overflow:visible}
+.reader-workspace{flex:none;min-height:0;grid-template-rows:auto auto}
+.reader-analysis .conversation-column{height:auto}
+.reader-workspace .analysis-panel{height:auto;overflow:visible}
+.reader-workspace .chat-history{flex:none;height:clamp(240px,60dvh,400px);min-height:240px}
+.reader-source{height:clamp(180px,50dvh,320px)}
+.analysis-more[open]{max-height:none;overflow:visible}
+}
+@media(max-height:560px) and (max-width:680px){
+.reader-workspace[data-view=compare]{grid-template-rows:auto auto auto}
 }
