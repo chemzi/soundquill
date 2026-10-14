@@ -827,6 +827,29 @@ async def create_job(file: UploadFile=File(...), provider: str='nano'):
     job['thread'].start()
     return save(job)
 
+@app.post('/api/jobs/import-transcript')
+def import_transcript(payload:dict):
+    from .text_import import parse_source
+    from .transcript import render_srt,render_vtt
+    try:transcript=parse_source(payload)
+    except OverflowError as error:raise HTTPException(413,str(error)) from None
+    except ValueError as error:raise HTTPException(400,str(error)) from None
+    identifier=uuid.uuid4().hex;folder=new_storage_root()/identifier;folder.mkdir()
+    kind=payload['format'];extension='.srt' if kind=='srt' else '.txt'
+    name=payload.get('name')
+    name=Path(name).name if isinstance(name,str) and name.strip() else '粘贴字幕.srt' if kind=='srt' else '粘贴文本.txt'
+    (folder/'source.original').write_bytes(payload['text'].encode('utf-8'))
+    (folder/'transcript.txt').write_text(transcript['text'],encoding='utf-8')
+    (folder/'transcript.json').write_text(json.dumps(transcript,ensure_ascii=False),encoding='utf-8')
+    exports=['txt','json']
+    if kind=='srt':
+        (folder/'transcript.srt').write_text(render_srt(transcript),encoding='utf-8')
+        (folder/'transcript.vtt').write_text(render_vtt(transcript),encoding='utf-8');exports+=['srt','vtt']
+    # A completed text-source record only; no media job, worker, GPU lock or ASR gate mutation.
+    return save(dict(id=identifier,name=name,extension=extension,state='completed',stage='completed',provider='imported-source',
+        exports=exports,transcript=transcript,duration=transcript['duration'],storage_root=str(folder.parent),warnings=[],error=None,
+        input_source={'kind':'text','format':kind,'sha256':transcript['original_input_sha256'],'segment_count':len(transcript['segments'])}))
+
 def lookup(identifier):
     if identifier in jobs:
         job = jobs[identifier]

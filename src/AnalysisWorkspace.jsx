@@ -1,5 +1,5 @@
 import React,{forwardRef,useImperativeHandle,useRef,useState} from 'react';
-export default forwardRef(function AnalysisWorkspace({children,analysisAvailable},ref){
+export default forwardRef(function AnalysisWorkspace({children,analysisAvailable,analysisTools},ref){
  const [mode,setMode]=useState(analysisAvailable?'reading':'compare'),[ratio,setRatio]=useState(32),[mediaCollapsed,setMediaCollapsed]=useState(false);
  const root=useRef(null),separator=useRef(null);
  const clamp=value=>Math.max(24,Math.min(60,value));
@@ -8,7 +8,7 @@ export default forwardRef(function AnalysisWorkspace({children,analysisAvailable
  function keyResize(event){if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();setRatio(value=>event.key==='Home'?24:event.key==='End'?60:clamp(value+(event.key==='ArrowLeft'?-2:2)));}
  return <div ref={root} className="reader-workspace" data-view={mode} data-media-collapsed={mediaCollapsed} style={{'--source-share':ratio+'%'}}>
   <div className="reader-toolbar" role="group" aria-label="阅读布局">
-   <div><button className="select" aria-pressed={mode==='reading'} onClick={()=>setMode('reading')}>阅读分析</button><button className="select" aria-pressed={mode==='compare'} onClick={()=>setMode('compare')}>对照原文</button></div>
+   <div><button className="select" aria-pressed={mode==='reading'} onClick={()=>setMode('reading')}>阅读分析</button><button className="select" aria-pressed={mode==='compare'} onClick={()=>setMode('compare')}>对照原文</button>{analysisTools}</div>
    {mode==='compare'?<button className="text-action" aria-expanded={!mediaCollapsed} onClick={()=>setMediaCollapsed(value=>!value)}>{mediaCollapsed?'展开媒体':'收起媒体'}</button>:<span className="reader-hint">原文与媒体已收起 · 引用可展开定位</span>}
   </div>
   <div className="reader-source" hidden={mode!=='compare'}>{children[0]}</div>

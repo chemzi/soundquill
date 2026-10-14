@@ -207,7 +207,7 @@ class AnalysisWorkflow:
                 result=validate_proposals(provider.generate_stream(messages,run['cancel'],delta),transcript)
             else:
                 template=copy.deepcopy(doc.get('full_template_snapshot') or self.analysis.template(doc['request']['full_template_id']))
-                question='独立分析完整转写，开篇初判不是全文证据。'
+                question='独立分析完整转写，开篇初判不是全文证据。先给简短概述，再分列有引用的要点与不确定性。'
                 if phase=='opening':
                     template['body']='仅基于提供的完整开篇句子给视频初步定调；明确标注开篇初判、资料尚不完整，不外推全文。'
                     question='开篇初判：主题、表达方向和待全文验证的问题。'

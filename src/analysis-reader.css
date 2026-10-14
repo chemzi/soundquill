@@ -71,6 +71,16 @@
 .reader-workspace .composer-bottom{flex:none;padding:5px 6px}
 .reader-workspace .composer-bottom small{display:none}
 .reader-workspace .analysis-placeholder{height:100%;overflow:auto}
+.workflow-consent{font-size:13px;line-height:1.6;overflow-wrap:anywhere;padding:6px 0}
+.workflow-consent label{display:flex;gap:8px;align-items:flex-start}
+.workflow-consent input{flex:none;width:16px;height:16px;margin-top:3px}
+.workflow-controls{flex:none;border-top:1px solid var(--line);padding-top:8px;font-size:12px}
+.workflow-controls>p{margin:0 0 4px}.workflow-controls button{margin:4px 8px 0 0}
+.correction-original{color:#1555c0}.correction-proposal{padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.correction-proposal p{margin:5px 0}.correction-proposal button{margin:4px 6px 0 0}
+.text-import{max-width:900px;padding:24px 0}.text-import label{display:grid;gap:5px;margin:12px 0;font-size:13px}
+.text-import input,.text-import select,.text-import textarea{padding:10px;max-width:100%;min-width:0;border:1px solid var(--line);border-radius:4px;background:var(--paper)}
+.text-import .workflow-consent label{display:flex}
 @media(max-width:1079px){
 .reader-workspace[data-view=compare]{grid-template-columns:minmax(0,38%) 10px minmax(0,1fr)}
 .reader-hint{display:none}.reader-workspace .analysis-panel{padding:12px}

@@ -42,15 +42,20 @@ def checked_report(output,scoped,final_report_budget,report_limit=None,allowed=N
 
 def original_sources(transcript):
     segments=transcript.get('segments');duration=transcript.get('duration')
+    untimed=transcript.get('source_type')=='plain-import' and transcript.get('timestamp_source')=='none-imported-text'
+    overlapping_subtitles=transcript.get('source_type')=='srt-import'
     if not isinstance(segments,list) or not segments or not isinstance(duration,(float,int)) or not math.isfinite(duration):raise ValueError('转写缺少可靠来源。')
     sources={};previous=0.;total=0
     for i,segment in enumerate(segments):
         if not isinstance(segment,dict):raise ValueError('转写来源结构无效。')
         text=segment.get('text');begin=segment.get('start');end=segment.get('end')
-        if not isinstance(text,str) or not text.strip() or not isinstance(begin,(int,float)) or not isinstance(end,(int,float)) or not math.isfinite(begin) or not math.isfinite(end) or begin<previous or not begin<end<=duration:raise ValueError('转写来源时间或文字无效。')
+        if not isinstance(text,str) or not text.strip():raise ValueError('来源文字无效。')
+        if untimed:
+            if begin is not None or end is not None:raise ValueError('纯文本不得附加估算时间。')
+        elif not isinstance(begin,(int,float)) or not isinstance(end,(int,float)) or not math.isfinite(begin) or not math.isfinite(end) or begin<previous or not begin<end<=duration:raise ValueError('转写来源时间或文字无效。')
         total+=len(text)
         if total>MAX_SOURCE_CHARS:raise ValueError('转写超过200万字符保护上限，未截断或发送。')
-        key=f'seg{i+1:06d}';sources[key]=dict(id=key,text=text,start=begin,end=end);previous=end
+        key=f'seg{i+1:06d}';sources[key]=dict(id=key,text=text,start=begin,end=end);previous=0. if untimed else begin if overlapping_subtitles else end
     return sources
 
 class AnalysisPlan:

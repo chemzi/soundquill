@@ -136,5 +136,6 @@ def render_summary(result):
     for point in result['points']:
         lines.append('- '+point['claim'])
         for citation in point['citations']:
-            lines.append(f"  来源 [{citation['start']:.3f}–{citation['end']:.3f}秒]：{citation['quote']}")
+            location=f"{citation['start']:.3f}–{citation['end']:.3f}秒" if citation['start'] is not None else citation['segment_id']
+            lines.append(f"  来源 [{location}]：{citation['quote']}")
     return '\n'.join(lines)+'\n'
