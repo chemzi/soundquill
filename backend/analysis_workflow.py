@@ -1,0 +1,308 @@
+"""Explicitly armed, durable, once-per-job opening/full/correction phases.
+
+Cloud requests never hold the ASR GPU lock. Restart never replays a reserved call.
+Only complete durable ASR chunks are eligible; all new runtime execution is opt-in.
+"""
+import asyncio,copy,json,sqlite3,threading,time,uuid
+from contextlib import contextmanager
+from datetime import datetime,timezone
+from fastapi import HTTPException,Request
+from fastapi.responses import StreamingResponse
+from .incremental_transcript import snapshot,opening_snapshot,digest
+from .asr_checkpoint import read_json
+from .long_analysis import AnalysisPlan,original_sources,SYSTEM
+from .analysis_budget import budgets
+from .correction_proposals import validate_proposals,overlay
+
+class AnalysisWorkflow:
+    def __init__(self,data,lookup,folder,analysis,watch=True):
+        self.data,self.lookup,self.folder,self.analysis=data,lookup,folder,analysis
+        self.lock=threading.RLock();self.runs={};self.watchers={};self.watch=watch;self.closing=False
+        self.slots=threading.BoundedSemaphore(2)
+        self.snapshot_reader=lambda job:snapshot(job,self.folder(job))
+    @contextmanager
+    def db(self):
+        con=sqlite3.connect(self.data()/'soundquill.sqlite3',timeout=10)
+        try:
+            with con:
+                con.execute('CREATE TABLE IF NOT EXISTS analysis_workflows(job TEXT PRIMARY KEY,document TEXT NOT NULL)')
+                con.execute('CREATE TABLE IF NOT EXISTS workflow_events(job TEXT NOT NULL,seq INTEGER NOT NULL,document TEXT NOT NULL,PRIMARY KEY(job,seq))')
+                yield con
+        finally:con.close()
+    def job(self,identifier):return self.lookup(identifier)
+    def load(self,identifier):
+        with self.db() as con:row=con.execute('SELECT document FROM analysis_workflows WHERE job=?',(identifier,)).fetchone()
+        return json.loads(row[0]) if row else None
+    def save(self,doc,kind=None,**fields):
+        with self.db() as con:
+            con.execute('INSERT OR REPLACE INTO analysis_workflows VALUES (?,?)',(doc['job_id'],json.dumps(doc,ensure_ascii=False)))
+            if kind:
+                seq=con.execute('SELECT COALESCE(MAX(seq),0)+1 FROM workflow_events WHERE job=?',(doc['job_id'],)).fetchone()[0]
+                event={'type':kind,'seq':seq,'job_id':doc['job_id'],'workflow_id':doc['workflow_id'],
+                    'attempt_id':doc['attempt_id'],'timestamp':datetime.now(timezone.utc).isoformat(),**fields}
+                if 'result' in event and len(json.dumps(event,ensure_ascii=False).encode())>65536:
+                    event.pop('result');event.update(document_ref=True,result_available=True)
+                con.execute('INSERT INTO workflow_events VALUES (?,?,?)',(doc['job_id'],seq,json.dumps(event,ensure_ascii=False)))
+    def public(self,doc):
+        if doc is None:return {'armed':False}
+        result=copy.deepcopy(doc)
+        for value in result['phases'].values():value.pop('source_snapshot',None)
+        result.pop('request',None)
+        return result
+    def read(self,identifier):
+        self.job(identifier)
+        with self.lock:return self.public(self.load(identifier))
+    def progress(self,identifier):
+        job=self.job(identifier);value=self.snapshot_reader(job)
+        result={k:v for k,v in value.items() if k!='transcript'};result['job_id']=identifier
+        result['segments']=[{**s,'segment_id':f'seg{i+1:06d}'} for i,s in enumerate(result['segments'])]
+        return result
+    def authorized(self,fingerprint):
+        configuration=self.analysis.configuration()
+        return bool(configuration.get('configured') and configuration.get('text_upload_approved') and configuration.get('destination_fingerprint')==fingerprint)
+    def arm(self,identifier,payload):
+        with self.lock:
+            if self.closing:raise HTTPException(503,'工作台正在退出。')
+            job=self.job(identifier)
+            if job.get('state') not in ('queued','running','completed'):raise HTTPException(409,'任务已停止，不能自动分析。')
+            request=payload.get('request_id');fingerprint=payload.get('destination_fingerprint')
+            if not isinstance(request,str) or not 0<len(request)<=100 or payload.get('allow_text_upload') is not True or not self.authorized(fingerprint):raise HTTPException(409,'请明确授权当前项目开篇、全文和可选纠错向已配置目的地发送文字。')
+            template=payload.get('full_template_id','analyst')
+            intent={'request_id':request,'destination_fingerprint':fingerprint,'attempt_id':payload.get('attempt_id'),
+                    'full_template_id':template,'correction_enabled':payload.get('correction_enabled') is True}
+            previous=self.load(identifier)
+            if previous:
+                if previous['request']==intent:return self.public(previous)
+                if intent['attempt_id']!=job.get('asr_attempt_id'):raise HTTPException(409,'转写attempt已变化，请刷新。')
+                # An ASR resume may rebind the uncalled phases, but never calls opening again.
+                if previous['state'] in ('superseded','interrupted') and payload.get('resume_uncalled_phases') is True and not previous['phases']['full']['reserved']:
+                    previous['attempt_id']=intent['attempt_id'];previous['request']=intent;previous['state']='armed';previous['destination_fingerprint']=fingerprint
+                    previous.update(source_revision=None,stable_char_count=0)
+                    previous['phases']['opening'].update(state='superseded' if previous['phases']['opening']['reserved'] else 'pending',result=None,draft=None)
+                    previous['phases']['full']['state']='pending'
+                    previous['full_template_snapshot']=copy.deepcopy(self.analysis.template(template))
+                    self.save(previous,'workflow_rebound');self._watch(identifier);self.tick(identifier);return self.public(self.load(identifier))
+                raise HTTPException(409,'此任务已有自动分析记录；不重复调用。重新开始请使用新任务ID。')
+            if payload.get('attempt_id')!=job.get('asr_attempt_id'):raise HTTPException(409,'转写attempt已变化，请刷新。')
+            template_snapshot=copy.deepcopy(self.analysis.template(template))
+            doc={'job_id':identifier,'workflow_id':uuid.uuid4().hex,'attempt_id':intent['attempt_id'],'request':intent,
+                'full_template_snapshot':template_snapshot,
+                'destination_fingerprint':fingerprint,'state':'armed','armed':True,'stable_char_count':0,'full_has_priority':True,
+                'phases':{phase:{'state':'pending','reserved':False,'result':None,'draft':None} for phase in ('opening','full','correction')}}
+            self.save(doc,'workflow_armed');self._watch(identifier);self.tick(identifier);return self.public(self.load(identifier))
+    def _watch(self,identifier):
+        if not self.watch or identifier in self.watchers:return
+        stop=threading.Event()
+        def follow():
+            try:
+                while not stop.wait(.5):
+                    self.tick(identifier)
+                    with self.lock:
+                        doc=self.load(identifier)
+                        if not doc or doc['state']!='armed' or doc['phases']['full']['reserved']:break
+            except Exception:
+                with self.lock:
+                    doc=self.load(identifier)
+                    if doc and doc['state']=='armed':self._stop(doc,'interrupted','snapshot_unavailable')
+            finally:
+                with self.lock:self.watchers.pop(identifier,None)
+        thread=threading.Thread(target=follow,daemon=True);self.watchers[identifier]=(stop,thread);thread.start()
+    def _stop(self,doc,state,reason):
+        doc['state']=state;doc['stop_reason']=reason
+        for phase in ('opening','full','correction'):
+            active=self.runs.get((doc['job_id'],phase))
+            if active:active['cancel'].set()
+            entry=doc['phases'][phase]
+            if entry['state'] in ('pending','queued','running'):entry.update(state=state,result=None,draft=None)
+        watcher=self.watchers.get(doc['job_id'])
+        if watcher:watcher[0].set()
+        self.save(doc,'workflow_stopped',reason=reason,discard_provisional=True)
+    def cancel(self,identifier):
+        self.job(identifier)
+        with self.lock:
+            doc=self.load(identifier)
+            if not doc:raise HTTPException(404,'尚未开启自动分析。')
+            if doc['state'] not in ('cancelled','superseded','interrupted'):self._stop(doc,'cancelled','user_cancelled')
+            return self.public(doc)
+    def tick(self,identifier):
+        with self.lock:
+            doc=self.load(identifier)
+            if not doc or doc['state']!='armed' or self.closing:return
+            job=self.job(identifier);attempt=job.get('asr_attempt_id')
+            if doc['attempt_id'] is None and attempt:
+                doc['attempt_id']=attempt;self.save(doc,'attempt_bound')
+            if attempt!=doc['attempt_id']:self._stop(doc,'superseded','attempt_changed');return
+            if not self.authorized(doc['destination_fingerprint']):self._stop(doc,'cancelled','destination_changed');return
+            if job.get('state') in ('failed','cancelled','cancelling'):self._stop(doc,'cancelled','asr_stopped');return
+            value=self.snapshot_reader(job)
+            if value.get('cancelled'):self._stop(doc,'cancelled','asr_cancel_requested');return
+            if value.get('attempt_id')!=doc['attempt_id'] or value.get('stable') is not True:return
+            if value.get('revision') and value['revision']!=doc.get('source_revision'):
+                doc.update(source_revision=value['revision'],stable_char_count=value['stable_char_count'])
+                self.save(doc,'stable_transcript',revision=value['revision'],stable_char_count=value['stable_char_count'],mode=value['mode'],complete=value['complete'])
+            if value.get('complete') and value.get('transcript'):
+                opening=doc['phases']['opening'];active=self.runs.get((identifier,'opening'))
+                if active:active['cancel'].set()
+                if opening['state'] in ('pending','queued','running','completed'):
+                    opening.update(state='superseded' if opening['reserved'] else 'skipped',result=None,draft=None)
+                    self.save(doc,'full_priority',discard_provisional=True,phase='opening')
+                self._reserve(doc,'full',value);return
+            if value.get('finishing'):return  # Last chunk is durable; wait for verified final publication, not another opening call.
+            if not doc['phases']['opening']['reserved']:
+                opening=opening_snapshot(value)
+                if opening:self._reserve(doc,'opening',opening)
+    def _reserve(self,doc,phase,value):
+        entry=doc['phases'][phase]
+        if entry['reserved']:return
+        generation=uuid.uuid4().hex;entry.update(reserved=True,state='queued',generation_id=generation,attempt_id=doc['attempt_id'],
+            input_revision=value['revision'],source_snapshot=copy.deepcopy(value['transcript']),
+            scope=phase,source_char_count=value.get('stable_char_count'),result=None,draft=None)
+        self.save(doc,'analysis_queued',phase=phase,generation_id=generation,input_revision=value['revision'],provisional_scope=phase=='opening')
+        cancel=threading.Event();run={'cancel':cancel,'generation':generation,'attempt':doc['attempt_id']}
+        thread=threading.Thread(target=self._execute,args=(doc['job_id'],phase,run),daemon=True);run['thread']=thread
+        self.runs[(doc['job_id'],phase)]=run
+        try:thread.start()
+        except Exception:
+            self.runs.pop((doc['job_id'],phase),None);entry.update(state='failed',result=None,error_code='worker_start_failed');self.save(doc,'analysis_failed',phase=phase,error_code='worker_start_failed')
+    def _current(self,identifier,phase,run):
+        doc=self.load(identifier)
+        if not doc or self.closing or run['cancel'].is_set() or doc['state']!='armed' or doc['attempt_id']!=run['attempt'] or doc['phases'][phase].get('generation_id')!=run['generation']:raise InterruptedError()
+        job=self.job(identifier)
+        cancellation=read_json(self.folder(job)/'asr_cancel.json')
+        if isinstance(cancellation,dict) and cancellation.get('attempt_id')==run['attempt']:
+            self._stop(doc,'cancelled','asr_cancel_requested');raise InterruptedError()
+        if job.get('asr_attempt_id')!=run['attempt'] or job.get('state') in ('failed','cancelled','cancelling') or not self.authorized(doc['destination_fingerprint']):
+            self._stop(doc,'superseded' if job.get('asr_attempt_id')!=run['attempt'] else 'cancelled','source_or_destination_changed');raise InterruptedError()
+        if phase=='opening' and job.get('state')=='completed':self.tick(identifier);raise InterruptedError()
+        if phase in ('full','correction') and self.snapshot_reader(job).get('revision')!=doc['phases'][phase]['input_revision']:
+            self._stop(doc,'superseded','source_revision_changed');raise InterruptedError()
+        return doc
+    def _execute(self,identifier,phase,run):
+        provider=None;acquired=False
+        try:
+            while not self.slots.acquire(timeout=.1):
+                if run['cancel'].is_set() or self.closing:raise InterruptedError()
+            acquired=True
+            with self.lock:
+                doc=self._current(identifier,phase,run);entry=doc['phases'][phase];transcript=copy.deepcopy(entry['source_snapshot'])
+                provider=self.analysis.provider_factory();provider.check_ready()
+                if getattr(provider,'fingerprint',None)!=doc['destination_fingerprint']:raise InterruptedError()
+                entry['state']='running';self.save(doc,'analysis_started',phase=phase,generation_id=run['generation'],provisional_scope=phase=='opening')
+                limits=budgets(self.analysis.configuration())
+            def delta(text,*unused):
+                with self.lock:
+                    current=self._current(identifier,phase,run);entry=current['phases'][phase]
+                    call_index=unused[0] if unused else 1
+                    previous=entry.get('draft')
+                    if not previous or previous.get('call_index')!=call_index:previous={'text':'','validated':False,'format':'json-draft','call_index':call_index}
+                    previous['text']+=text
+                    if len(previous['text'].encode())>limits['max_output_bytes']:raise ValueError('draft_limit')
+                    entry['draft']=previous;self.save(current,'analysis_delta',phase=phase,generation_id=run['generation'],call_index=call_index,text=text,provisional=True,validated=False,format='json-draft')
+            if phase=='correction':
+                sources=list(original_sources(transcript).values())
+                instruction=('仅提出转写修改建议，不执行改写。返回JSON {suggestions:[{segment_id,start_char,end_char,before,after,reason,confidence,kind,evidence:[{segment_id,quote}]}]}。'
+                    '范围为来源片段内去前后空白前的Unicode字符半开范围，before须逐字匹配。kind为spelling/punctuation/proper_name/number/uncertain。'
+                    '没有把握可空列表；人名数字无证据不可强改，证据仅来自提供的原始来源，不编引文。')
+                messages=[{'role':'system','content':instruction},{'role':'user','content':json.dumps({'sources':sources},ensure_ascii=False)}]
+                result=validate_proposals(provider.generate_stream(messages,run['cancel'],delta),transcript)
+            else:
+                template=copy.deepcopy(doc.get('full_template_snapshot') or self.analysis.template(doc['request']['full_template_id']))
+                question='独立分析完整转写，开篇初判不是全文证据。'
+                if phase=='opening':
+                    template['body']='仅基于提供的完整开篇句子给视频初步定调；明确标注开篇初判、资料尚不完整，不外推全文。'
+                    question='开篇初判：主题、表达方向和待全文验证的问题。'
+                plan=AnalysisPlan(transcript,question,template,[],limits['input_budget_bytes'],limits['max_output_tokens'],limits['max_output_bytes'],limits)
+                def stage(name,completed,total,**fields):
+                    with self.lock:
+                        current=self._current(identifier,phase,run);pipeline_phase=fields.pop('phase',None)
+                        self.save(current,'analysis_stage',phase=phase,pipeline_phase=pipeline_phase,generation_id=run['generation'],stage_name=name,completed_units=completed,total_units=total,**fields)
+                result=plan.execute(provider,run['cancel'],stage,delta)
+                result.update(analysis_scope=phase,source_complete=phase=='full',provisional_scope=phase=='opening')
+            with self.lock:
+                current=self._current(identifier,phase,run);entry=current['phases'][phase]
+                entry.update(state='completed',result=result,draft=None);self.save(current,'analysis_completed',phase=phase,generation_id=run['generation'],result=result,validated=True,provisional_scope=phase=='opening')
+                if phase=='full':
+                    if current['request']['correction_enabled']:self._reserve(current,'correction',{'revision':entry['input_revision'],'transcript':transcript,'stable_char_count':entry['source_char_count']})
+                    else:current['phases']['correction']['state']='skipped';current['state']='completed';self.save(current,'workflow_completed')
+                elif phase=='correction':current['state']='completed';self.save(current,'workflow_completed')
+        except Exception as error:
+            with self.lock:
+                doc=self.load(identifier)
+                if doc and doc['phases'][phase].get('generation_id')==run['generation'] and doc['phases'][phase]['state'] in ('queued','running'):
+                    interrupted=isinstance(error,InterruptedError) or run['cancel'].is_set();code=getattr(error,'code','cancelled' if interrupted else 'analysis_failed')
+                    doc['phases'][phase].update(state='cancelled' if interrupted else 'failed',error_code=code,result=None,draft=None)
+                    self.save(doc,'analysis_failed',phase=phase,generation_id=run['generation'],error_code=code,discard_provisional=True)
+                    if phase in ('full','correction'):doc['state']='completed_with_failure';self.save(doc,'workflow_completed')
+        finally:
+            if provider:provider.close()
+            if acquired:self.slots.release()
+            with self.lock:
+                if self.runs.get((identifier,phase)) is run:self.runs.pop((identifier,phase),None)
+    def events(self,identifier,after):
+        self.job(identifier)
+        with self.db() as con:return [json.loads(r[0]) for r in con.execute('SELECT document FROM workflow_events WHERE job=? AND seq>? ORDER BY seq LIMIT 256',(identifier,after))]
+    def corrections(self,identifier):
+        job=self.job(identifier)
+        with self.lock:
+            doc=self.load(identifier)
+            result=(doc or {}).get('phases',{}).get('correction',{}).get('result')
+            if not result:return {'original_immutable':True,'proposals':[],'view':[]}
+            if job.get('asr_attempt_id')!=doc['attempt_id'] or digest(job.get('transcript'))!=digest(doc['phases']['full'].get('source_snapshot')):raise HTTPException(409,'原始转写身份已变化，不应用旧建议。')
+            return {**copy.deepcopy(result),'view':overlay(job['transcript'],result['proposals'])}
+    def decide(self,identifier,proposal_id,payload):
+        decision=payload.get('decision')
+        if decision not in ('accepted','rejected'):raise HTTPException(400,'请选择接受或拒绝建议。')
+        with self.lock:
+            result=self.corrections(identifier);doc=self.load(identifier)
+            if not doc or not doc['phases']['correction'].get('result'):raise HTTPException(404,'尚无纠错建议。')
+            if payload.get('source_digest')!=result.get('source_digest'):raise HTTPException(409,'来源摘要不匹配。')
+            proposals=doc['phases']['correction']['result']['proposals']
+            item=next((p for p in proposals if p['proposal_id']==proposal_id),None)
+            if not item:raise HTTPException(404,'建议不存在。')
+            if item['status']!=decision:
+                item['status']=decision;item['needs_review']=False
+                self.save(doc,'correction_decision',proposal_id=proposal_id,decision=decision)
+            return self.corrections(identifier)
+    def recover(self):
+        with self.lock:
+            self.closing=False
+            with self.db() as con:docs=[json.loads(r[0]) for r in con.execute('SELECT document FROM analysis_workflows')]
+            for doc in docs:
+                if doc['state']=='armed':self._stop(doc,'interrupted','restart_requires_explicit_consent_no_call_replay')
+    def shutdown(self):
+        with self.lock:
+            self.closing=True;threads=[r['thread'] for r in self.runs.values()]+[w[1] for w in self.watchers.values()]
+            for r in self.runs.values():r['cancel'].set()
+            for stop,_ in self.watchers.values():stop.set()
+        deadline=time.monotonic()+5
+        for thread in threads:
+            if thread is not threading.current_thread():thread.join(max(0,deadline-time.monotonic()))
+
+def install_workflow(app,data,lookup,folder,analysis):
+    service=AnalysisWorkflow(data,lookup,folder,analysis)
+    @app.get('/api/jobs/{identifier}/transcript-progress')
+    def transcript_progress(identifier:str):return service.progress(identifier)
+    @app.post('/api/jobs/{identifier}/analysis-workflow')
+    def arm(identifier:str,payload:dict):return service.arm(identifier,payload)
+    @app.get('/api/jobs/{identifier}/analysis-workflow')
+    def status(identifier:str):return service.read(identifier)
+    @app.post('/api/jobs/{identifier}/analysis-workflow/cancel')
+    def cancel(identifier:str):return service.cancel(identifier)
+    @app.get('/api/jobs/{identifier}/analysis-workflow/events')
+    async def events(identifier:str,request:Request,after_seq:int=0):
+        if after_seq<0:raise HTTPException(400,'事件序号无效。')
+        service.job(identifier)
+        async def stream():
+            cursor=after_seq;deadline=time.monotonic()+15
+            while time.monotonic()<deadline and not await request.is_disconnected():
+                batch=await asyncio.to_thread(service.events,identifier,cursor)
+                for event in batch:cursor=event['seq'];yield json.dumps(event,ensure_ascii=False)+'\n'
+                value=service.read(identifier)
+                if not value.get('armed') or value.get('state')!='armed':break
+                if len(batch)<256:await asyncio.sleep(.1)
+        return StreamingResponse(stream(),media_type='application/x-ndjson')
+    @app.get('/api/jobs/{identifier}/corrections')
+    def corrections(identifier:str):return service.corrections(identifier)
+    @app.post('/api/jobs/{identifier}/corrections/{proposal_id}/decision')
+    def decide(identifier:str,proposal_id:str,payload:dict):return service.decide(identifier,proposal_id,payload)
+    return service

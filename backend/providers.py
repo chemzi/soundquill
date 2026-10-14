@@ -112,7 +112,12 @@ class OpenAICompatibleProvider:
         if len(json.dumps(messages,ensure_ascii=False,separators=(',',':')).encode('utf-8'))>self.input_budget_bytes:raise ValueError('实际消息超过输入字节预算，未发送。')
         if cancel.is_set():raise InterruptedError()
         state={'parts':[],'output_bytes':0,'received_bytes':0}
-        state['draft_guard']=DraftGuard(self._key,self._safe_partial,on_delta,
+        def publish(value):
+            # Bound NDJSON event size even when a quarantined JSON string is huge.
+            for begin in range(0,len(value),8192):
+                if cancel.is_set():raise InterruptedError()
+                on_delta(value[begin:begin+8192])
+        state['draft_guard']=DraftGuard(self._key,self._safe_partial,publish,
             lambda:AnalysisAPIError('API回答的JSON字符串无效，未发布结果。','invalid_output_json'))
         try:
             try:content=asyncio.run(self._bounded_request(messages,cancel,state))

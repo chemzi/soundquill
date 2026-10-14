@@ -36,6 +36,7 @@ async def lifespan(app):
     asr_shutdown_requested.clear()
     app.state.session_capability = secrets.token_urlsafe(32)
     analysis_service.recover()
+    workflow_service.recover()
     reconcile_committed_asr_gates()
     # A stopped service cannot silently resume an earlier subprocess.
     with db() as con:
@@ -54,6 +55,7 @@ async def lifespan(app):
     yield
     asr_shutdown_requested.set()
     await asyncio.to_thread(audio_proxy_service.shutdown)
+    await asyncio.to_thread(workflow_service.shutdown)
     await asyncio.to_thread(analysis_service.shutdown)
     closing=list(jobs.values())+list(summary_runs.values())
     # Mark every cancellation intent before a historical marker write can fail.
@@ -1044,6 +1046,8 @@ def set_storage_settings(payload:dict):
 
 from .analysis import install_analysis
 analysis_service=install_analysis(app,lambda:DATA,lookup,project_folder,gpu_lock)
+from .analysis_workflow import install_workflow
+workflow_service=install_workflow(app,lambda:DATA,lookup,project_folder,analysis_service)
 
 if (ROOT/'dist').is_dir():
     app.mount('/',StaticFiles(directory=ROOT/'dist',html=True),name='frontend')

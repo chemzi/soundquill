@@ -20,6 +20,15 @@ def test_first_safe_json_fragment_arrives_before_delayed_remainder():
         assert times[0]<.2 and times[-1]>=.25
     finally:provider.close()
 
+def test_large_utf8_string_is_checked_then_emitted_as_bounded_fragments():
+    content=json.dumps({'points':[],'uncertainty':'中文资料'*20000},ensure_ascii=False)
+    provider=OpenAICompatibleProvider('https://example.invalid/v1','mock',KEY,transport=httpx.MockTransport(lambda req:httpx.Response(200,text=sse([content]))))
+    seen=[]
+    try:
+        provider.generate_stream([],threading.Event(),seen.append)
+        assert ''.join(seen)==content and max(len(s.encode()) for s in seen)<=32768
+    finally:provider.close()
+
 @pytest.mark.parametrize('escaped',[False,True])
 def test_late_credential_is_quarantined_even_when_split_one_character_at_a_time(escaped):
     prefix='{"points":[],"uncertainty":"safe earlier text", "extra":"'
