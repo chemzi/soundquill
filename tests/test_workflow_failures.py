@@ -8,21 +8,26 @@ from backend.incremental_transcript import digest
 from test_analysis_workflow import workflow,settled,value
 from test_analysis import analysis
 
-def test_received_valid_json_can_fail_intermediate_budget_without_retry():
-    source={'duration':20,'segments':[{'text':'合成文字。'*4000,'start':0,'end':20}]}
+def test_received_valid_json_above_advisory_target_is_retained_before_merge_preflight():
+    source={'duration':20,'segments':[{'text':'合成文字。'*1200,'start':0,'end':20}]}
     plan=AnalysisPlan(source,'分析',{'body':'核对','version':1},[],13000,max_output_tokens=None,max_output_bytes=65540)
+    assert len(plan.chunks)==2
     class Received:
         calls=0
         def generate_stream(self,messages,cancel,delta):
-            self.calls+=1;output={'points':[],'uncertainty':'字'*2000};delta(json.dumps(output));return output
+            self.calls+=1;output={'points':[],'uncertainty':'字'*2200};delta(json.dumps(output));return output
     provider=Received();checkpoints=[]
-    with pytest.raises(ReportBudgetExceeded) as error:plan.execute(provider,threading.Event(),lambda *a,**k:None,lambda *a:None,checkpoints.append)
+    from backend.long_analysis import AnalysisPreflightError
+    with pytest.raises(AnalysisPreflightError) as error:plan.execute(provider,threading.Event(),lambda *a,**k:None,lambda *a:None,checkpoints.append)
     details=failure_details(error.value)
-    assert provider.calls==1 and not checkpoints
-    assert details['error_code']=='report_budget_exceeded' and details['failure_stage']=='report_validation'
-    assert details['report_actual_bytes']>details['report_limit_bytes']==plan.report_budget
-    assert details['failure_call_index']==1 and details['report_budget_kind']=='intermediate'
-    assert details['http_status'] is None and plan.coverage['max_output_tokens_per_call'] is None
+    assert provider.calls==2 and len(checkpoints)==2
+    assert details['error_code']=='request_input_limit' and details['failure_stage']=='request_preflight'
+    assert details['request_actual_bytes']>details['request_limit_bytes']==13000
+    assert details['failure_call_index']==3 and plan.coverage['max_output_tokens_per_call'] is None
+    partial=error.value.partial_result
+    assert partial['completed_source_chunks']==2 and partial['complete'] is False
+    assert [r['uncertainty'] for r in partial['verified_reports']]==['字'*2200]*2
+    assert plan.coverage['report_budget_policy']=='advisory-target'
 
 @pytest.mark.parametrize('status,code',[(400,'http_error'),(429,'rate_limit')])
 def test_failed_phase_preserves_safe_metadata_not_exception_text(workflow,monkeypatch,status,code):
@@ -71,7 +76,7 @@ def test_completed_opening_survives_full_and_full_failure(workflow,monkeypatch):
     doc=w.read(jid);assert doc['state']=='completed_with_failure' and doc['phases']['opening']['state']=='completed'
     assert doc['phases']['opening']['result']==saved and doc['phases']['full']['result'] is None
 
-@pytest.mark.parametrize('invalid',[None,'wrong_attempt','wrong_scope','unvalidated','compact','bad_quote','changed_source'])
+@pytest.mark.parametrize('invalid',[None,'wrong_attempt','wrong_scope','unvalidated','compact','bad_quote','changed_source','missing_current','none_snapshot'])
 def test_old_opening_restored_only_from_bound_event_without_db_write(workflow,invalid):
     w,module,jid,current,calls,payload,_,*_=workflow
     current[0]=value('甲'*1000+'。');w.arm(jid,payload());settled(w,jid,'opening')
@@ -88,6 +93,8 @@ def test_old_opening_restored_only_from_bound_event_without_db_write(workflow,in
         elif invalid=='compact':event.pop('result');event['document_ref']=True
         elif invalid=='bad_quote':event['result']['points'][0]['citations'][0]['quote']='不存在的原文'
         elif invalid=='changed_source':current[0]['transcript']['segments'][0]['text']='变更后的来源'
+        elif invalid=='missing_current':current[0]['transcript']=None
+        elif invalid=='none_snapshot':current[0]=None
         con.execute('UPDATE workflow_events SET document=? WHERE job=? AND seq=?',(json.dumps(event),jid,row[0]))
         before=con.execute('SELECT document FROM analysis_workflows WHERE job=?',(jid,)).fetchone()[0]
     result=w.read(jid)

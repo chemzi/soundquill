@@ -48,7 +48,7 @@ test('event identity and full priority reject late opening generations and dupli
 test('an incomplete saved result is not a formal conclusion; draft HTML stays inert and consent is required',()=>{
  const completed={...doc,phases:{opening:{state:'completed',generation_id:'o',result:null},full:{state:'pending'}}};
  assert.equal(phaseResult(job,completed,'opening'),null);
- const draft={...doc,phases:{...doc.phases,opening:{...doc.phases.opening,draft:{text:'<script>bad</script>'}}}};
+ const draft={...doc,phases:{...doc.phases,opening:{...doc.phases.opening,scope:'opening',attempt_id:'a',input_revision:'r',draft:{text:'<script>bad</script>',validated:false,format:'json-draft'}}}};
  const html=renderToStaticMarkup(React.createElement(WorkflowContent,{job,workflow:draft,seek(){}}));assert.match(html,/尚未核对来源/);assert.ok(!html.includes('<script>'));
  assert.throws(()=>workflowIntent(job,{configured:true,text_upload_approved:false},{requestId:'r'}),/同意/);
  assert.equal(workflowIntent(job,{configured:true,text_upload_approved:true,destination_fingerprint:'f'},{requestId:'r'}).correction_enabled,false);

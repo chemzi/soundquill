@@ -290,7 +290,9 @@ def test_verified_workflow_map_is_durable_before_next_call(workflow,monkeypatch,
     document=settled(w,identifier);entry=document['phases']['full']
     assert saved and saved[0] and saved[0]['completed_source_chunks']==1
     assert entry['state']=={'disconnect':'failed','credential-reflection':'failed','cancel':'cancelled','restart':'interrupted','source-change':'superseded'}[boundary]
-    assert entry['result'] is None and entry['draft'] is None and entry['reserved'] is True
+    assert entry['result'] is None and entry['reserved'] is True
+    if boundary=='disconnect':assert entry['draft']['text']=='{"points":' and entry['draft']['validated'] is False
+    else:assert entry['draft'] is None
     if boundary=='source-change':
         assert entry.get('partial_result') is None
     else:

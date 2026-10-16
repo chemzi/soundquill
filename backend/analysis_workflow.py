@@ -70,7 +70,9 @@ class AnalysisWorkflow:
         try:
             originals=original_sources(source)
             checked_report(saved,originals,16777216)
-            current=original_sources(self.snapshot_reader(job)['transcript'])
+            snapshot=self.snapshot_reader(job)
+            if not isinstance(snapshot,dict) or snapshot.get('stable') is not True or not isinstance(snapshot.get('transcript'),dict):return
+            current=original_sources(snapshot['transcript'])
             if any(current.get(key)!=original for key,original in originals.items()):return
             for point in saved['points']:
                 for citation in point['citations']:
@@ -200,8 +202,10 @@ class AnalysisWorkflow:
             self.record_failure(doc,phase,error,'worker_start')
     def record_failure(self,doc,phase,error,stage):
         details=failure_details(error,stage);entry=doc['phases'][phase]
-        entry.update(state='cancelled' if details['error_code']=='cancelled' else 'failed',result=None,draft=None,**details)
-        self.save(doc,'analysis_failed',phase=phase,generation_id=entry.get('generation_id'),discard_provisional=True,**details)
+        draft=entry.get('draft')
+        if details['error_code']=='credential_reflection':draft=None
+        entry.update(state='cancelled' if details['error_code']=='cancelled' else 'failed',result=None,draft=draft,**details)
+        self.save(doc,'analysis_failed',phase=phase,generation_id=entry.get('generation_id'),discard_provisional=details['error_code']=='credential_reflection',**details)
         if phase in ('full','correction'):
             doc['state']='completed_with_failure'
             if phase=='full' and not doc['phases']['correction']['reserved']:
@@ -238,6 +242,7 @@ class AnalysisWorkflow:
                     call_index=unused[0] if unused else 1
                     previous=entry.get('draft')
                     if not previous or previous.get('call_index')!=call_index:previous={'text':'','validated':False,'format':'json-draft','call_index':call_index}
+                    else:previous=dict(previous)
                     previous['text']+=text
                     if len(previous['text'].encode())>limits['max_output_bytes']:raise ValueError('draft_limit')
                     entry['draft']=previous;self.save(current,'analysis_delta',phase=phase,generation_id=run['generation'],call_index=call_index,text=text,provisional=True,validated=False,format='json-draft')
@@ -268,6 +273,7 @@ class AnalysisWorkflow:
                         # AnalysisPlan calls this only after source validation, before the next cancellable stage.
                         entry['partial_result']={**copy.deepcopy(value),'draft':None,'analysis_scope':phase,
                             'source_revision':entry['input_revision'],'generation_id':run['generation'],'attempt_id':run['attempt']}
+                        entry['draft']=None
                         self.save(current,'analysis_checkpoint',phase=phase,generation_id=run['generation'],
                             completed_source_chunks=value['completed_source_chunks'],total_source_chunks=value['total_source_chunks'])
                 execution_step='analysis_processing'

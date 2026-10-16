@@ -64,7 +64,7 @@ def test_no_references_or_excessive_report_never_publish():
         def generate_stream(self,*args):return {'points':[{'claim':'无来源结论','citations':[]}]}
     with pytest.raises(ValueError):plan.execute(NoReference(),threading.Event(),lambda *a,**kw:None,lambda *a:None)
     class Huge:
-        def generate_stream(self,*args):return {'points':[],'uncertainty':'不确定'*1000}
+        def generate_stream(self,*args):return {'points':[],'uncertainty':'不确定'*300000}
     with pytest.raises(ValueError,match='报告预算'):plan.execute(Huge(),threading.Event(),lambda *a,**kw:None,lambda *a:None)
 
 def test_cancel_during_reduce_stops_following_requests():

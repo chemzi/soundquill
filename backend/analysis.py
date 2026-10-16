@@ -19,8 +19,9 @@ from .summary import SummaryUnavailable
 from .providers import OpenAICompatibleProvider,normalize_base_url
 from .long_analysis import AnalysisPlan,DEFAULT_INPUT_BYTES
 from .asr_checkpoint import atomic_json,read_json
-from .revalidation import recovery_key,revalidate_received
+from .revalidation import recovery_key,revalidate_received,revalidate_received_chunk
 from .analysis_budget import DEFAULTS,budgets
+from .workflow_errors import failure_details
 
 BUILTINS=(('analyst','分析','提炼观点、论据与联系，区分资料事实和推断。'),
           ('summary','摘要','概括主题、章节与核心要点，保留原文依据。'),
@@ -139,6 +140,11 @@ class AnalysisService:
         key=recovery_key(document)
         return self.folder(self.project(project))/'revalidated-results'/(key+'.json') if key else None
     def with_revalidation(self,project,document):
+        if (document.get('coverage') or {}).get('mode')=='full-chunked' and document.get('state')=='failed':
+            try:
+                with self.db() as con:history=[json.loads(row[0]) for row in con.execute('SELECT document FROM chat_turns WHERE project=? AND session=? AND rowid<(SELECT rowid FROM chat_turns WHERE id=?) ORDER BY rowid',(project,document['session_id'],document['generation_id']))]
+                document['local_partial_revalidation']=revalidate_received_chunk(document,self.lookup(project)['transcript'],history)
+            except (ValueError,TypeError,KeyError,AttributeError):pass
         path=self.revalidation_path(project,document)
         saved=read_json(path) if path and path.is_file() and path.stat().st_size<=RANGES_REVALIDATION_BYTES else None
         if isinstance(saved,dict):
@@ -267,6 +273,7 @@ class AnalysisService:
                 cancelled=run['cancel'].is_set() or isinstance(error,InterruptedError)
                 run['document'].update(state='cancelled' if cancelled else 'failed',stage='cancelled' if cancelled else 'failed',result=None,error='分析已取消。' if cancelled else str(error),error_code=getattr(error,'code','cancelled' if cancelled else 'analysis_failed'),retryable=getattr(error,'retryable',False),retry_after_s=getattr(error,'retry_after_s',None),http_status=getattr(error,'http_status',None))
                 partial=getattr(error,'partial_result',None) or run['document'].get('partial_result')
+                run['document'].update(failure_details(error,'analysis_processing'))
                 if partial:run['document']['partial_result']=partial
                 self.terminal(run,run['document']['state'],error=run['document']['error'],error_code=run['document']['error_code'],retryable=run['document']['retryable'],retry_after_s=run['document']['retry_after_s'],http_status=run['document']['http_status'],partial_result=partial,discard_provisional=getattr(error,'code',None)=='credential_reflection')
         finally:

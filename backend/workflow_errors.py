@@ -1,6 +1,8 @@
 """Persist only fixed error categories and bounded non-secret diagnostics."""
 MESSAGES={
- 'report_budget_exceeded':'模型报告超过本轮报告字节预算，未截断或发布。',
+ 'report_budget_exceeded':'模型报告超过回答字节保护上限，未截断或发布。',
+ 'request_input_limit':'实际请求超过输入字节保护上限，该次请求未发送；此前已核对的分块结果保留。',
+ 'request_authorization_limit':'达到本轮已授权的请求次数，该次请求未发送；此前已核对的分块结果保留。',
  'invalid_analysis_structure':'模型回答结构无效，未发布结果。',
  'invalid_uncertainty':'模型回答的不确定性说明无效。','missing_uncertainty':'资料不足但缺少说明。',
  'invalid_claim':'结论文字无效。','missing_citations':'结论缺少来源引用。',
@@ -16,7 +18,7 @@ MESSAGES={
  'provider_finish_error':'供应商未正常完成回答。','credential_reflection':'回答触发凭据保护，内容未发布。',
  'worker_start_failed':'分析工作器未能启动，未发送该阶段请求。',
  'cancelled':'本阶段已停止。','analysis_failed':'本阶段处理失败，未记录可用的具体原因。'}
-STAGES={'preparation','analysis_processing','provider_response','output_parsing','report_validation','result_persistence','worker_start'}
+STAGES={'preparation','analysis_processing','request_preflight','provider_response','output_parsing','report_validation','result_persistence','worker_start'}
 
 def failure_details(error,stage='preparation'):
     code=getattr(error,'code',None)
@@ -31,7 +33,7 @@ def failure_details(error,stage='preparation'):
     retry=getattr(error,'retryable',None);value['retryable']=retry if type(retry) is bool else False
     after=getattr(error,'retry_after_s',None)
     value['retry_after_s']=after if type(after) in (int,float) and 0<=after<=3600 else None
-    for name in ('report_limit_bytes','report_actual_bytes','failure_call_index'):
+    for name in ('report_limit_bytes','report_actual_bytes','request_limit_bytes','request_actual_bytes','failure_call_index'):
         number=getattr(error,name,None)
         if type(number) is int and 0<=number<=268435456:value[name]=number
     kind=getattr(error,'report_budget_kind',None)

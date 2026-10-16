@@ -8,7 +8,7 @@ export function WorkflowConsent({destination,enabled,correction,onEnabled,onCorr
  const ready=destination?.configured&&destination.text_upload_approved===true;
  return <div className="workflow-consent">
   <label><input type="checkbox" checked={enabled} disabled={!ready} onChange={e=>onEnabled(e.target.checked)}/>自动分析本任务：开篇初判与全文分析</label>
-  {enabled&&<><p>将稳定原文发送到 <strong>{destination?.base_url}</strong> · {destination?.model}。音视频留在本机；阶段请求可能产生费用。</p>
+  {enabled&&<><p>将稳定原文发送到 <strong>{destination?.base_url}</strong> · {destination?.model}。音视频留在本机；阶段请求可能产生费用。输入/回答字节及超时是资源保护，不是费用预算；未设置输出 token 上限时，费用上界未知。每轮限制请求次数，合并前检查实际请求大小，超限不会补发压缩请求。</p>
    <label><input type="checkbox" checked={correction} onChange={e=>onCorrection(e.target.checked)}/>完成全文后提出纠错建议（额外请求，均需我确认）</label></>}
   {!ready&&<p>请先在“分析服务”配置 API 并同意文字发送；可继续仅做本地转写。</p>}
  </div>;

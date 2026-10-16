@@ -42,3 +42,14 @@ test('read refresh retains only explicitly verified saved-event opening; it neve
   const unsafe=structuredClone(legacy);unsafe.phases.opening.saved_result_verified=false;assert.equal(phaseResult(job,unsafe,'opening'),null);
  }finally{client.dispose();}
 });
+
+test('prototype stage keys stay generic and preflight exposes actual request bytes',()=>{
+ for(const failure_stage of ['toString','__proto__'])assert.equal(phaseFailure({state:'failed',failure_stage}).detail,'');
+ const value=phaseFailure({state:'failed',error_code:'request_input_limit',failure_stage:'request_preflight',request_actual_bytes:14000,request_limit_bytes:13000,failure_call_index:3});
+ assert.match(value.reason,/该次请求未发送/);assert.match(value.detail,/14000 \/ 13000 UTF-8 字节/);assert.match(value.detail,/发送前检查阶段/);
+});
+test('source-bound failed raw draft is readable by default, never a formal answer',()=>{
+ const workflow=structuredClone(doc);Object.assign(workflow.phases.full,{scope:'full',attempt_id:'a',generation_id:'g',input_revision:'r',draft:{text:'<script>raw</script>',validated:false,format:'json-draft'}});
+ const html=render(workflow);assert.match(html,/<details class="draft" open="">/);assert.match(html,/&lt;script&gt;raw/);assert.match(html,/可能仅覆盖一个分块/);
+ workflow.phases.full.error_code='credential_reflection';assert.ok(!render(workflow).includes('&lt;script&gt;raw'));
+});

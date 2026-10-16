@@ -28,6 +28,11 @@ export function phasePartial(job,doc,phase){
  return Array.isArray(value.verified_reports)&&Number.isSafeInteger(value.completed_source_chunks)&&value.completed_source_chunks>0&&
   value.completed_source_chunks===value.verified_reports.length&&Number.isSafeInteger(value.total_source_chunks)&&value.total_source_chunks>=value.completed_source_chunks?value:null;
 }
+export function phaseDraft(job,doc,phase){
+ if(!currentWorkflow(job,doc)||['superseded','cancelled','interrupted'].includes(doc.state)||phase==='opening'&&doc.phases?.full?.reserved)return null;
+ const entry=doc.phases?.[phase],draft=entry?.draft;
+ return ['queued','running','failed'].includes(entry?.state)&&entry.error_code!=='credential_reflection'&&entry.scope===phase&&entry.attempt_id===doc.attempt_id&&typeof entry.input_revision==='string'&&typeof entry.generation_id==='string'&&draft?.validated===false&&draft.format==='json-draft'&&typeof draft.text==='string'?draft:null;
+}
 export function acceptWorkflowEvent(job,doc,event,lastSeq){
  if(!currentWorkflow(job,doc)||event.job_id!==job.id||event.workflow_id!==doc.workflow_id||event.attempt_id!==doc.attempt_id||!Number.isSafeInteger(event.seq)||event.seq<=lastSeq)return false;
  if(event.generation_id&&event.generation_id!==doc.phases?.[event.phase]?.generation_id)return false;
@@ -39,7 +44,7 @@ export function reduceWorkflowEvent(doc,event){
  const update=(phase,change)=>{if(next.phases[phase])next.phases[phase]={...next.phases[phase],...change};};
  if(event.type==='full_priority')update('opening',suppressOpeningDraft(next.phases.opening));
  if(event.type==='analysis_stage')update(event.phase,{stage:{stage_name:event.stage_name,completed_units:event.completed_units,total_units:event.total_units,level:event.level,pipeline_phase:event.pipeline_phase}});
- if(event.type==='workflow_stopped'||event.type==='analysis_failed'){
+ if(event.type==='workflow_stopped'||event.type==='analysis_failed'&&event.discard_provisional===true){
   for(const phase of event.phase?[event.phase]:Object.keys(next.phases))update(phase,{draft:null});
  }
  if(event.type==='analysis_delta'&&event.provisional===true&&event.validated===false&&event.format==='json-draft'&&typeof event.text==='string'){

@@ -1,6 +1,6 @@
 # 自动阶段失败诊断与已验证开篇保留
 
-供应商HTTP成功、完整接收与解析、来源/报告校验、正式保存是独立环节。完整JSON仍可能超过中间报告预算；该失败不得改成成功、静默截断、放宽预算或自动重发。保持可选模型参数unset及所有字节/超时保护。
+供应商HTTP成功、完整接收与解析、来源/报告校验、正式保存是独立环节。旧版把中间报告精炼目标当成硬拒收上限，导致已完整收到且来源匹配的回答被误拒。v4将report_budget_bytes/output_bytes明确为提示目标；每份回答仍受原max_output_bytes真硬资源上限及来源核对。保持可选模型参数unset及流字节/超时保护，不截断、不删结论/引用、不补发压缩或重试请求。
 
 报告超限使用report_budget_exceeded，记录规范化后UTF8 actual/limit、intermediate/final、请求序号与report_validation阶段。工作流失败只保存固定错误类别、固定安全说明和有限数字元数据（HTTP状态、重试提示、报告计数），不保存任意exception文本、响应body、凭据或私有路径。旧analysis_failed具体原因缺失时如实说明；不得用本次配置追认所有历史错误。重新读取状态不发送模型请求。
 
@@ -11,3 +11,8 @@ full/correction失败及工作器启动失败都进入completed_with_failure；f
 旧版本full_priority曾清除opening文档内result，但可能仍有analysis_completed事件。GET可只读派生saved_result，保持原superseded状态和原数据库字节：匹配job/workflow/attempt/generation、phase=opening、validated=true、inline完整result、scope/source_complete；重新核对原snapshot的revision和引用，且snapshot的每个来源ID/文本/真实时间仍与当前来源一致。源变化、停止/中断、错身份、缺snapshot、坏引用、事件仅document_ref无正文均不恢复。按目标终态查询，不依赖首256条事件；最多128份只读事件缓存，读取时仍核对当前来源。派生标记只由服务端提供，不从delta拼造正式结果，不自动修写历史。
 
 本轮只离线回归和只读实际记录重放，不替换正在运行实例，不读取/迁移API key，不重新转写或发送模型请求。私有截图、视频帧、回应正文只在本机检查；提交与交付不包含它们。原生GUI、字幕叠加排版、实际新版本模型行为仍需另行验证；不修改字幕时间或原视频。
+
+
+v4每次请求在calls++和provider调用前检查实际serialized UTF8 messages大小和max_api_calls（2N−1）授权范围。merge超限使用request_input_limit/request_preflight与actual/limit/next call index；该次未发送，不意味此前调用免费。检查点完整保留全部已验证maps，complete=false，不升级全文。输入/回答/流字节及超时为资源保护，费用预算未配置；可选输出token留空则输出费用上界未知。前端发送前显示区分，不注入max_tokens或另设隐形数值。
+
+失败的安全原始回答默认展开且明确未验证/可能仅分块，HTML作为文本；credential_reflection仍丢弃。历史v3多块首答仅在来源digest、完整原计划digest与coverage精确重建、原保护配置、首map调用序号/进度、零已完成块及完整JSON都匹配时，只读派生local_partial_revalidation。结果固定source_complete=false和1/N范围，原失败行、草稿、事件不写入、不调用provider。缺少任何绑定即不恢复；既有完整单块sidecar协议不变。新v4计划摘要与v3不同，不能以当前放宽参数追认历史。

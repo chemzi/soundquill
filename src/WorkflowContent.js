@@ -1,6 +1,6 @@
 import React from 'react';
 import AnalysisContent from './AnalysisContent.js';
-import {phaseResult,phasePartial,phaseNames,phaseStates,currentWorkflow} from './workflow-client.js';
+import {phaseResult,phasePartial,phaseDraft,phaseNames,phaseStates,currentWorkflow} from './workflow-client.js';
 import {countProgress} from './progress-view.js';
 import {analysisStageLabel} from './analysis-consent.js';
 import CitationButton from './CitationButton.js';
@@ -25,7 +25,7 @@ export default function WorkflowContent({job,workflow,seek}){
  const full=phaseResult(job,workflow,'full');
  return h(React.Fragment,null,...(full?['full','opening']:['opening','full']).map(phase=>{
   const entry=workflow.phases[phase],result=phaseResult(job,workflow,phase),partial=phasePartial(job,workflow,phase),counts=countProgress(entry.stage?.completed_units,entry.stage?.total_units);
-  const failure=phaseFailure(entry);
+  const failure=phaseFailure(entry),draft=phaseDraft(job,workflow,phase);
   const article=h('article',{key:phase,'aria-label':phaseNames[phase]},h('h3',null,phaseNames[phase]),
    h('p',{className:'notice'},phase==='opening'?'仅依据开篇完整句，资料不完整；全文分析可修正初判。':'独立分析完整原文，核对完成后显示保存结果。'),
    h('p',{role:'status'},result&&phase==='opening'?'已保存开篇初判 · 仅基于开篇资料':entry.state==='completed'&&!result?'记录已结束，完整结果尚未核对':phaseStates[entry.state]||'状态待核'),
@@ -35,8 +35,8 @@ export default function WorkflowContent({job,workflow,seek}){
     h('div',{className:'citation-list'},...(point.citations||[]).map((citation,i)=>h(CitationButton,{key:i,citation,seek}))))),
     result.uncertainty&&h('p',null,result.uncertainty)):
    h(React.Fragment,null,partial&&h(VerifiedPartial,{value:partial,seek}),
-   entry.state==='superseded'||entry.state==='skipped'?h('p',null,'开篇结果已让位于全文分析。'):entry.draft?.text&&['queued','running'].includes(entry.state)?
-    h('details',{className:'draft'},h('summary',null,'已收到模型草稿 · 尚未核对来源'),h('pre',null,entry.draft.text)):
+   entry.state==='superseded'||entry.state==='skipped'?h('p',null,'开篇结果已让位于全文分析。'):draft?.text?
+    h('details',{className:'draft',open:true},h('summary',null,'已收到原始回答 · 尚未核对来源、可能仅覆盖一个分块'),h('pre',null,draft.text)):
     !partial&&!failure&&h('p',null,phase==='opening'&&entry.state==='pending'?'稳定原文达到1000字且有完整句边界后，由后端开启一次初判。':entry.state==='completed'?'已结束，但当前记录缺少可展示的完整结果。':'等待已保存结果。')));
   return full&&phase==='opening'&&result?h('details',{key:phase},h('summary',null,'回看开篇初判（仅开篇资料）'),article):article;
  }));

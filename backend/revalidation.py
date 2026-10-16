@@ -1,6 +1,6 @@
 """Local validation of an existing complete answer; no provider or DB writes."""
 import hashlib,json
-from .long_analysis import encode,original_sources,checked_report
+from .long_analysis import encode,original_sources,checked_report,AnalysisPlan
 from .analysis_budget import DEFAULTS,RANGES
 
 def recovery_key(document):
@@ -28,3 +28,33 @@ def revalidate_received(document,transcript):
     return {'revalidation_id':recovery_key(document),'project_id':document['project_id'],'origin_generation_id':document['generation_id'],
             'transcript_digest':digest,'draft_sha256':hashlib.sha256(raw.encode()).hexdigest(),'state':'locally_revalidated',
             'original_state':document['state'],'new_api_calls':0,'regenerated':False,'result':result}
+
+def revalidate_received_chunk(document,transcript,history=()):
+    """Read-only recovery of a proven first map from the legacy v3 plan only."""
+    coverage=document.get('coverage') or {};partial=document.get('partial_result') or {};progress=document.get('progress') or {}
+    draft=partial.get('draft') or {}
+    if (document.get('state')!='failed' or document.get('error_code') not in ('analysis_failed','report_budget_exceeded') or
+        coverage.get('mode')!='full-chunked' or type(coverage.get('source_chunks')) is not int or coverage['source_chunks']<=1 or
+        partial.get('complete') is not False or partial.get('completed_source_chunks')!=0 or partial.get('verified_reports')!=[] or
+        partial.get('total_source_chunks')!=coverage['source_chunks'] or draft.get('validated') is not False or draft.get('format')!='json-draft' or
+        progress.get('phase')!='map' or progress.get('call_index')!=1 or progress.get('completed_units')!=0 or progress.get('total_units')!=coverage['source_chunks']):
+        raise ValueError('缺少首个来源块与失败调用的完整绑定，不能恢复。')
+    digest=hashlib.sha256(encode(transcript).encode()).hexdigest()
+    if digest!=document.get('transcript_digest'):raise ValueError('来源已变化。')
+    limits={name:coverage[name] for name in DEFAULTS if name in coverage}
+    limits['max_output_tokens']=coverage.get('max_output_tokens_per_call')
+    if set(limits)!=set(DEFAULTS):raise ValueError('原始保护参数不完整。')
+    from .analysis_budget import budgets
+    limits=budgets(limits)
+    plan=AnalysisPlan(transcript,document['question'],document['template_snapshot'],history,
+        limits['input_budget_bytes'],limits['max_output_tokens'],limits['max_output_bytes'],limits,pipeline_version=3)
+    if plan.digest!=document.get('analysis_plan_digest') or plan.coverage!=coverage:raise ValueError('原始分析计划不能精确重建。')
+    raw=draft.get('text')
+    if not isinstance(raw,str) or not raw or len(raw.encode())>limits['max_output_bytes']:raise ValueError('保留回答为空或超过原保护上限。')
+    try:output=json.loads(raw)
+    except ValueError:raise ValueError('保留回答不是完整JSON。') from None
+    result=checked_report(output,plan.scoped_sources(plan.chunks[0]),limits['max_output_bytes'])
+    result.update(analysis_scope='first-source-chunk',source_complete=False,accuracy_status='requires-human-review')
+    return dict(state='locally_revalidated_partial',project_id=document['project_id'],origin_generation_id=document['generation_id'],
+        transcript_digest=digest,analysis_plan_digest=plan.digest,draft_sha256=hashlib.sha256(raw.encode()).hexdigest(),
+        completed_source_chunks=1,total_source_chunks=len(plan.chunks),new_api_calls=0,regenerated=False,result=result)
