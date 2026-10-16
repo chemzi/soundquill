@@ -62,7 +62,7 @@ class AnalysisPlan:
     def __init__(self,transcript,question,template,history,input_budget=DEFAULT_INPUT_BYTES,max_output_tokens=DEFAULTS['max_output_tokens'],max_output_bytes=FINAL_REPORT_BYTES,limits=None):
         if type(input_budget) is not int or not RANGES['input_budget_bytes'][0]<=input_budget<=RANGES['input_budget_bytes'][1]:raise ValueError('输入UTF8字节预算无效。')
         self.budget=input_budget;self.sources=original_sources(transcript);self.final_report_budget=max_output_bytes
-        if type(max_output_tokens) is not int or not RANGES['max_output_tokens'][0]<=max_output_tokens<=RANGES['max_output_tokens'][1]:raise ValueError('输出token预算无效。')
+        if max_output_tokens is not None and (type(max_output_tokens) is not int or not RANGES['max_output_tokens'][0]<=max_output_tokens<=RANGES['max_output_tokens'][1]):raise ValueError('输出token预算无效。')
         if type(max_output_bytes) is not int or not RANGES['max_output_bytes'][0]<=max_output_bytes<=RANGES['max_output_bytes'][1]:raise ValueError('回答UTF8字节预算无效。')
         self.base={'question':question,'template':template['body'],'history':[]}
         prefix=self.message('merge',reports=[],output_bytes=self.final_report_budget)
@@ -106,7 +106,7 @@ class AnalysisPlan:
         if current:self.chunks.append(current)
         if len(self.chunks)>MAX_CHUNKS:raise ValueError('分析超过2048个来源块保护上限，请增加单次输入预算；未截断或发送。')
         self.coverage=dict(included_segments=len(self.sources),total_segments=len(self.sources),mode='full-chunked' if len(self.chunks)>1 else 'full',history_included=len(self.base['history']),history_generation_ids=self.history_ids,source_fragments=parts,source_chunks=len(self.chunks),max_api_calls=2*len(self.chunks)-1,input_budget_bytes=input_budget,report_budget_bytes=self.report_budget,final_report_budget_bytes=self.final_report_budget,budget_measure='serialized-UTF8-bytes',timestamps='original-segment-range')
-        self.coverage.update(max_output_tokens_per_call=max_output_tokens,max_total_output_tokens=(2*len(self.chunks)-1)*max_output_tokens)
+        self.coverage.update(max_output_tokens_per_call=max_output_tokens,max_total_output_tokens=None if max_output_tokens is None else (2*len(self.chunks)-1)*max_output_tokens)
         self.coverage.update(max_output_bytes=max_output_bytes,history_available=len(completed_history),**{k:v for k,v in (limits or {}).items() if k not in ('input_budget_bytes','max_output_tokens','max_output_bytes')})
         signature={'pipeline_version':3,'base':self.base,'chunks':self.chunks,'coverage':self.coverage,'template_version':template['version']}
         self.digest=hashlib.sha256(encode(signature).encode()).hexdigest()

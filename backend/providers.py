@@ -212,8 +212,9 @@ class OpenAICompatibleProvider:
             if len(pending)>self.max_event_bytes and not finished:raise AnalysisAPIError('单个API事件达到保护上限；保留之前安全部分。','oversized_event')
         try:
             async with self.client:
-                async with self.client.stream('POST','chat/completions',json={'model':self.model,'messages':messages,'stream':True,
-                    'response_format':{'type':'json_object'},'temperature':0,'max_tokens':self.max_output_tokens}) as response:
+                payload={'model':self.model,'messages':messages,'stream':True,'response_format':{'type':'json_object'}}
+                if self.max_output_tokens is not None:payload['max_tokens']=self.max_output_tokens
+                async with self.client.stream('POST','chat/completions',json=payload) as response:
                     response.raise_for_status()
                     async for chunk in response.aiter_bytes():
                         if cancel.is_set():raise InterruptedError()

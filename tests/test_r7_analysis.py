@@ -23,7 +23,7 @@ def test_reasoning_stream_larger_than_two_mib_and_large_chinese_answer_not_disca
     value=provider(body,max_output_tokens=65536,stream_budget_bytes=8*1024*1024)
     try:
         seen=[];result=value.generate_stream([],threading.Event(),seen.append)
-        assert result==answer and seen==[raw]
+        assert result==answer and ''.join(seen)==raw and all(len(piece)<=8192 for piece in seen)
     finally:value.close()
 
 @pytest.mark.parametrize('ending',['\n','\r','\r\n'])
@@ -57,7 +57,9 @@ def test_finish_reason_preserves_safe_partial_without_complete_publication(reaso
     try:
         seen=[]
         with pytest.raises(AnalysisAPIError) as error:value.generate_stream([],threading.Event(),seen.append)
-        assert error.value.code==code and error.value.partial['text']==raw and seen==[]
+        assert error.value.code==code and error.value.partial['text']==raw
+        # DraftGuard may publish completed JSON structure, never an unfinished string.
+        assert ''.join(seen)=='{"points":[],"uncertainty":'
     finally:value.close()
 
 def test_disconnect_and_selected_stream_limit_preserve_partial():
