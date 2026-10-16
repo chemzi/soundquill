@@ -4,7 +4,7 @@ Budgets count serialized UTF-8 bytes, not fabricated token estimates. Long
 segments split only their text; every fragment retains its original time range.
 """
 import hashlib,json,math
-from .summary import validate
+from .summary import validate,SummaryValidationError
 from .analysis_budget import DEFAULTS,RANGES
 
 DEFAULT_INPUT_BYTES=DEFAULTS['input_budget_bytes']
@@ -24,20 +24,26 @@ SYSTEM=('你是内容分析助手，无工具或检索权限。question是本轮
 def encode(value):return json.dumps(value,ensure_ascii=False,separators=(',',':'))
 def size(value):return len(encode(value).encode('utf-8'))
 
+class ReportBudgetExceeded(SummaryValidationError):
+    def __init__(self,actual,limit,kind):
+        super().__init__('模型输出超过本轮报告预算，未截断或发布。','report_budget_exceeded')
+        self.report_actual_bytes=actual;self.report_limit_bytes=limit;self.report_budget_kind=kind
+
 def checked_report(output,scoped,final_report_budget,report_limit=None,allowed=None):
-    if not isinstance(output,dict):raise ValueError('分析输出结构无效。')
+    if not isinstance(output,dict):raise SummaryValidationError('分析输出结构无效。','invalid_analysis_structure')
     uncertainty=output.get('uncertainty','')
-    if not isinstance(uncertainty,str):raise ValueError('不确定性说明无效。')
+    if not isinstance(uncertainty,str):raise SummaryValidationError('不确定性说明无效。','invalid_uncertainty')
     if output.get('points')==[]:
-        if not uncertainty.strip():raise ValueError('资料不足必须明确说明。')
+        if not uncertainty.strip():raise SummaryValidationError('资料不足必须明确说明。','missing_uncertainty')
         result={'points':[]}
     else:result=validate(output,scoped,max_points=4096,max_claim_chars=final_report_budget,max_citations=MAX_ANALYSIS_CITATIONS_PER_POINT)
     if allowed is not None:
         for point in result['points']:
             for citation in point['citations']:
-                if not any(citation['quote'] in quote for quote in allowed.get(citation['segment_id'],[])):raise ValueError('合并引用未出现在已验证的分块报告中。')
+                if not any(citation['quote'] in quote for quote in allowed.get(citation['segment_id'],[])):raise SummaryValidationError('合并引用未出现在已验证的分块报告中。','merge_citation_mismatch')
     result['uncertainty']=uncertainty
-    if size(result)>(report_limit or final_report_budget):raise ValueError('模型输出超过本轮报告预算，未截断或发布。')
+    limit=report_limit or final_report_budget;actual=size(result)
+    if actual>limit:raise ReportBudgetExceeded(actual,limit,'intermediate' if limit<final_report_budget else 'final')
     return result
 
 def original_sources(transcript):
@@ -138,11 +144,15 @@ class AnalysisPlan:
             calls+=1
             draft=[]
             def seen(value):draft.append(value);delta(value,calls)
+            validating=False
             try:
                 output=provider.generate_stream(messages,cancel,seen)
                 if cancel.is_set():raise InterruptedError()
+                validating=True
                 return self.checked(output,scope,limit,allowed)
             except Exception as error:
+                if validating:error.failure_stage='report_validation'
+                error.failure_call_index=calls
                 partial=getattr(error,'partial',None)
                 if partial is None and draft:partial={'text':''.join(draft),'validated':False,'format':'json-draft'}
                 if partial or verified_reports:

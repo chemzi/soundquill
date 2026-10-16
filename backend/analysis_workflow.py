@@ -10,14 +10,16 @@ from fastapi import HTTPException,Request
 from fastapi.responses import StreamingResponse
 from .incremental_transcript import snapshot,opening_snapshot,digest
 from .asr_checkpoint import read_json
-from .long_analysis import AnalysisPlan,original_sources,SYSTEM
+from .long_analysis import AnalysisPlan,original_sources,checked_report,SYSTEM
 from .analysis_budget import budgets
+from .workflow_errors import failure_details
 from .correction_proposals import validate_proposals,overlay
 
 class AnalysisWorkflow:
     def __init__(self,data,lookup,folder,analysis,watch=True):
         self.data,self.lookup,self.folder,self.analysis=data,lookup,folder,analysis
         self.lock=threading.RLock();self.runs={};self.watchers={};self.watch=watch;self.closing=False
+        self.opening_events={}
         self.slots=threading.BoundedSemaphore(2)
         self.snapshot_reader=lambda job:snapshot(job,self.folder(job))
     @contextmanager
@@ -46,9 +48,36 @@ class AnalysisWorkflow:
     def public(self,doc):
         if doc is None:return {'armed':False}
         result=copy.deepcopy(doc)
+        self.retained_opening(doc,result)
         for value in result['phases'].values():value.pop('source_snapshot',None)
         result.pop('request',None)
         return result
+    def retained_opening(self,doc,result):
+        """Derive an old opening from its saved event; never rewrite history."""
+        opening=doc.get('phases',{}).get('opening',{})
+        if doc.get('state') in ('superseded','cancelled','interrupted') or opening.get('state')!='superseded' or opening.get('result') or not opening.get('reserved'):return
+        job=self.job(doc['job_id']);source=opening.get('source_snapshot')
+        if job.get('asr_attempt_id')!=doc.get('attempt_id') or not source or not opening.get('generation_id'):return
+        if digest({'attempt':doc['attempt_id'],'scope':'opening','transcript':source})!=opening.get('input_revision'):return
+        key=(doc['job_id'],doc['workflow_id'],doc['attempt_id'],opening['generation_id'])
+        if key not in self.opening_events:
+            with self.db() as con:
+                rows=con.execute("SELECT document FROM workflow_events WHERE job=? AND json_extract(document,'$.type')='analysis_completed' AND json_extract(document,'$.phase')='opening' AND json_extract(document,'$.generation_id')=? ORDER BY seq DESC LIMIT 1",(doc['job_id'],opening['generation_id'])).fetchall()
+            if len(self.opening_events)>=128:self.opening_events.pop(next(iter(self.opening_events)))
+            self.opening_events[key]=json.loads(rows[0][0]) if rows else {}
+        event=self.opening_events[key];saved=event.get('result')
+        if any(event.get(k)!=doc.get(k) for k in ('job_id','workflow_id','attempt_id')) or event.get('validated') is not True or not isinstance(saved,dict) or saved.get('analysis_scope')!='opening' or saved.get('source_complete') is not False:return
+        try:
+            originals=original_sources(source)
+            checked_report(saved,originals,16777216)
+            current=original_sources(self.snapshot_reader(job)['transcript'])
+            if any(current.get(key)!=original for key,original in originals.items()):return
+            for point in saved['points']:
+                for citation in point['citations']:
+                    now=current.get(citation['segment_id'])
+                    if not now or citation['quote'] not in now['text'] or (citation.get('start'),citation.get('end'))!=(now['start'],now['end']):return
+        except (ValueError,KeyError,TypeError):return
+        result['phases']['opening'].update(saved_result=saved,saved_result_verified=True,saved_result_origin='matching-validated-event')
     def read(self,identifier):
         self.job(identifier)
         with self.lock:return self.public(self.load(identifier))
@@ -145,7 +174,9 @@ class AnalysisWorkflow:
                 opening=doc['phases']['opening'];active=self.runs.get((identifier,'opening'))
                 if active:active['cancel'].set()
                 if opening['state'] in ('pending','queued','running','completed'):
-                    opening.update(state='superseded' if opening['reserved'] else 'skipped',result=None,draft=None,partial_result=None)
+                    if opening['state']=='completed' and opening.get('result'):
+                        opening.update(superseded_by_full=True,draft=None,partial_result=None)
+                    else:opening.update(state='superseded' if opening['reserved'] else 'skipped',result=None,draft=None,partial_result=None)
                     self.save(doc,'full_priority',discard_provisional=True,phase='opening')
                 self._reserve(doc,'full',value);return
             if value.get('finishing'):return  # Last chunk is durable; wait for verified final publication, not another opening call.
@@ -164,7 +195,18 @@ class AnalysisWorkflow:
         self.runs[(doc['job_id'],phase)]=run
         try:thread.start()
         except Exception:
-            self.runs.pop((doc['job_id'],phase),None);entry.update(state='failed',result=None,error_code='worker_start_failed');self.save(doc,'analysis_failed',phase=phase,error_code='worker_start_failed')
+            self.runs.pop((doc['job_id'],phase),None)
+            error=RuntimeError();error.code='worker_start_failed'
+            self.record_failure(doc,phase,error,'worker_start')
+    def record_failure(self,doc,phase,error,stage):
+        details=failure_details(error,stage);entry=doc['phases'][phase]
+        entry.update(state='cancelled' if details['error_code']=='cancelled' else 'failed',result=None,draft=None,**details)
+        self.save(doc,'analysis_failed',phase=phase,generation_id=entry.get('generation_id'),discard_provisional=True,**details)
+        if phase in ('full','correction'):
+            doc['state']='completed_with_failure'
+            if phase=='full' and not doc['phases']['correction']['reserved']:
+                doc['phases']['correction'].update(state='skipped',skip_reason='full_failed')
+            self.save(doc,'workflow_completed')
     def _current(self,identifier,phase,run):
         doc=self.load(identifier)
         if not doc or self.closing or run['cancel'].is_set() or doc['state']!='armed' or doc['attempt_id']!=run['attempt'] or doc['phases'][phase].get('generation_id')!=run['generation']:raise InterruptedError()
@@ -179,7 +221,7 @@ class AnalysisWorkflow:
             self._stop(doc,'superseded','source_revision_changed');raise InterruptedError()
         return doc
     def _execute(self,identifier,phase,run):
-        provider=None;acquired=False
+        provider=None;acquired=False;execution_step='preparation'
         try:
             while not self.slots.acquire(timeout=.1):
                 if run['cancel'].is_set() or self.closing:raise InterruptedError()
@@ -205,7 +247,10 @@ class AnalysisWorkflow:
                     '范围为来源片段内去前后空白前的Unicode字符半开范围，before须逐字匹配。kind为spelling/punctuation/proper_name/number/uncertain。'
                     '没有把握可空列表；人名数字无证据不可强改，证据仅来自提供的原始来源，不编引文。')
                 messages=[{'role':'system','content':instruction},{'role':'user','content':json.dumps({'sources':sources},ensure_ascii=False)}]
-                result=validate_proposals(provider.generate_stream(messages,run['cancel'],delta),transcript)
+                execution_step='provider_response'
+                output=provider.generate_stream(messages,run['cancel'],delta)
+                execution_step='report_validation'
+                result=validate_proposals(output,transcript)
             else:
                 template=copy.deepcopy(doc.get('full_template_snapshot') or self.analysis.template(doc['request']['full_template_id']))
                 question='独立分析完整转写，开篇初判不是全文证据。先给简短概述，再分列有引用的要点与不确定性。'
@@ -225,10 +270,12 @@ class AnalysisWorkflow:
                             'source_revision':entry['input_revision'],'generation_id':run['generation'],'attempt_id':run['attempt']}
                         self.save(current,'analysis_checkpoint',phase=phase,generation_id=run['generation'],
                             completed_source_chunks=value['completed_source_chunks'],total_source_chunks=value['total_source_chunks'])
+                execution_step='analysis_processing'
                 result=plan.execute(provider,run['cancel'],stage,delta,checkpoint)
                 result.update(analysis_scope=phase,source_complete=phase=='full',provisional_scope=phase=='opening')
             with self.lock:
                 current=self._current(identifier,phase,run);entry=current['phases'][phase]
+                execution_step='result_persistence'
                 entry.update(state='completed',result=result,draft=None,partial_result=None);self.save(current,'analysis_completed',phase=phase,generation_id=run['generation'],result=result,validated=True,provisional_scope=phase=='opening')
                 if phase=='full':
                     if current['request']['correction_enabled']:self._reserve(current,'correction',{'revision':entry['input_revision'],'transcript':transcript,'stable_char_count':entry['source_char_count']})
@@ -238,10 +285,8 @@ class AnalysisWorkflow:
             with self.lock:
                 doc=self.load(identifier)
                 if doc and doc['phases'][phase].get('generation_id')==run['generation'] and doc['phases'][phase]['state'] in ('queued','running'):
-                    interrupted=isinstance(error,InterruptedError) or run['cancel'].is_set();code=getattr(error,'code','cancelled' if interrupted else 'analysis_failed')
-                    doc['phases'][phase].update(state='cancelled' if interrupted else 'failed',error_code=code,result=None,draft=None)
-                    self.save(doc,'analysis_failed',phase=phase,generation_id=run['generation'],error_code=code,discard_provisional=True)
-                    if phase in ('full','correction'):doc['state']='completed_with_failure';self.save(doc,'workflow_completed')
+                    if run['cancel'].is_set():error=InterruptedError()
+                    self.record_failure(doc,phase,error,execution_step)
         finally:
             if provider:provider.close()
             if acquired:self.slots.release()

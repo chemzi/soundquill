@@ -1,0 +1,13 @@
+# 自动阶段失败诊断与已验证开篇保留
+
+供应商HTTP成功、完整接收与解析、来源/报告校验、正式保存是独立环节。完整JSON仍可能超过中间报告预算；该失败不得改成成功、静默截断、放宽预算或自动重发。保持可选模型参数unset及所有字节/超时保护。
+
+报告超限使用report_budget_exceeded，记录规范化后UTF8 actual/limit、intermediate/final、请求序号与report_validation阶段。工作流失败只保存固定错误类别、固定安全说明和有限数字元数据（HTTP状态、重试提示、报告计数），不保存任意exception文本、响应body、凭据或私有路径。旧analysis_failed具体原因缺失时如实说明；不得用本次配置追认所有历史错误。重新读取状态不发送模型请求。
+
+full/correction失败及工作器启动失败都进入completed_with_failure；full失败后尚未预留的correction为skipped，opening失败仍可等待后续全文。已验证分块检查点保持原绑定与非全文标签；未验证草稿不成为正式结果。无法写入数据库时不能保证诊断一定持久化，不能因此称保存成功。
+
+全文启动时，已完成且已保存的opening保留其result/开篇作用域；未完成opening继续取消并丢弃草稿，迟到结果不得发布。前端事件、GET刷新和结果选择一致。完整full结果（completed、scope=full、source_complete=true）才成为主展示；opening折叠保留回看。full运行/失败时opening可见且标明只基于开篇，不能作为全文结论兜底。纠错失败不隐藏已完整保存的full。
+
+旧版本full_priority曾清除opening文档内result，但可能仍有analysis_completed事件。GET可只读派生saved_result，保持原superseded状态和原数据库字节：匹配job/workflow/attempt/generation、phase=opening、validated=true、inline完整result、scope/source_complete；重新核对原snapshot的revision和引用，且snapshot的每个来源ID/文本/真实时间仍与当前来源一致。源变化、停止/中断、错身份、缺snapshot、坏引用、事件仅document_ref无正文均不恢复。按目标终态查询，不依赖首256条事件；最多128份只读事件缓存，读取时仍核对当前来源。派生标记只由服务端提供，不从delta拼造正式结果，不自动修写历史。
+
+本轮只离线回归和只读实际记录重放，不替换正在运行实例，不读取/迁移API key，不重新转写或发送模型请求。私有截图、视频帧、回应正文只在本机检查；提交与交付不包含它们。原生GUI、字幕叠加排版、实际新版本模型行为仍需另行验证；不修改字幕时间或原视频。

@@ -2,6 +2,7 @@ import React,{useRef,useState} from 'react';
 import WorkflowContent from './WorkflowContent.js';
 import {currentWorkflow,phaseStates} from './workflow-client.js';
 import {nearLatest} from './analysis-reader-state.js';
+import {workflowStates,phaseFailure} from './workflow-failure.js';
 
 export function WorkflowConsent({destination,enabled,correction,onEnabled,onCorrection}){
  const ready=destination?.configured&&destination.text_upload_approved===true;
@@ -31,11 +32,11 @@ export default function WorkflowPanel({job,value,destination,seek}){
      <div><button className="select" disabled={busy||proposal.status==='accepted'} onClick={()=>action(()=>value.decide(proposal.proposal_id,'accepted'))}>接受到展示层</button><button className="select" disabled={busy||proposal.status==='rejected'} onClick={()=>action(()=>value.decide(proposal.proposal_id,'rejected'))}>{proposal.status==='accepted'?'撤回并恢复原文':'拒绝建议'}</button></div>
     </div>)}
    </section>}
-   {valid&&doc.phases?.correction&&<p className="notice">纠错建议：{phaseStates[doc.phases.correction.state]||'等待核对'}；所有改动均需显式接受。</p>}
+   {valid&&doc.phases?.correction&&<p className="notice">纠错建议：{doc.state==='completed_with_failure'&&doc.phases.correction.state==='pending'?'前序阶段失败，未启动':phaseStates[doc.phases.correction.state]||'等待核对'}；所有改动均需显式接受。{phaseFailure(doc.phases.correction)?.reason}</p>}
   </div>
   {unseen&&<button className="select latest-answer" onClick={()=>{log.current.scrollTop=0;following.current=true;setUnseen(false);}}>结果已更新 · 回到最新分析</button>}
   <div className="workflow-controls">
-   <p role="status">{doc?.state==='armed'?'自动阶段已开启':doc?.armed?`自动阶段：${doc.state}`:'自动分析未开启'} · 稳定原文 {value.progress?.stable_char_count??0} 字</p>
+   <p role="status">{doc?.armed?workflowStates[doc.state]||'自动阶段状态待核':'自动分析未开启'} · 稳定原文 {value.progress?.stable_char_count??0} 字</p>
    {canArm&&['queued','running','completed'].includes(job.state)&&<><WorkflowConsent destination={destination} enabled={enabled} correction={correction} onEnabled={setEnabled} onCorrection={setCorrection}/><button className="select" disabled={!enabled||busy} onClick={()=>action(()=>value.arm(destination,{correction,resume:canResume}))}>{canResume?'绑定当前任务的未调用阶段':'开启本任务自动分析'}</button></>}
    {valid&&doc.state==='armed'&&<button className="select" disabled={busy} onClick={()=>action(value.cancel)}>停止自动分析（不停止转写）</button>}
    <button className="text-action" disabled={busy} onClick={()=>action(value.refresh)}>重新读取状态（不重发分析）</button>

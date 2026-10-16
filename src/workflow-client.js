@@ -11,9 +11,14 @@ export function sourceSegments(job,progress){
 }
 export function currentWorkflow(job,doc){return !!doc?.armed&&doc.job_id===job.id&&doc.attempt_id===(job.asr_attempt_id??null);}
 export function phaseResult(job,doc,phase){
- if(!currentWorkflow(job,doc)||phase==='opening'&&doc.phases?.full?.reserved)return null;
- const item=doc.phases?.[phase],result=item?.result;
- return item?.state==='completed'&&Array.isArray(result?.points)&&result.analysis_scope===phase&&result.source_complete===(phase==='full')?result:null;
+ if(!currentWorkflow(job,doc)||['superseded','cancelled','interrupted'].includes(doc.state))return null;
+ const item=doc.phases?.[phase],archived=phase==='opening'&&item?.state==='superseded'&&item.saved_result_verified===true&&item.saved_result_origin==='matching-validated-event';
+ const result=archived?item.saved_result:item?.state==='completed'?item.result:null;
+ return Array.isArray(result?.points)&&result.analysis_scope===phase&&result.source_complete===(phase==='full')?result:null;
+}
+export function suppressOpeningDraft(entry){
+ const saved=entry?.state==='completed'&&entry.result||entry?.saved_result_verified===true&&entry.saved_result_origin==='matching-validated-event';
+ return saved?{...entry,draft:null,partial_result:null,superseded_by_full:true}:{...entry,result:null,draft:null,partial_result:null,state:entry?.state==='skipped'?'skipped':'superseded'};
 }
 export function phasePartial(job,doc,phase){
  if(!currentWorkflow(job,doc)||doc.state==='superseded'||phase==='opening'&&doc.phases?.full?.reserved)return null;
@@ -32,7 +37,7 @@ export function acceptWorkflowEvent(job,doc,event,lastSeq){
 export function reduceWorkflowEvent(doc,event){
  const next={...doc,phases:{...doc.phases}};
  const update=(phase,change)=>{if(next.phases[phase])next.phases[phase]={...next.phases[phase],...change};};
- if(event.type==='full_priority')update('opening',{result:null,draft:null,state:'superseded'});
+ if(event.type==='full_priority')update('opening',suppressOpeningDraft(next.phases.opening));
  if(event.type==='analysis_stage')update(event.phase,{stage:{stage_name:event.stage_name,completed_units:event.completed_units,total_units:event.total_units,level:event.level,pipeline_phase:event.pipeline_phase}});
  if(event.type==='workflow_stopped'||event.type==='analysis_failed'){
   for(const phase of event.phase?[event.phase]:Object.keys(next.phases))update(phase,{draft:null});
@@ -88,7 +93,7 @@ export function createWorkflowClient({job,request,authorizedFetch,onChange=()=>{
    if(state.workflow?.workflow_id!==workflow.workflow_id){lastSeq=0;openingSuppressed=false;discardedDrafts.clear();eventStages.clear();streamController?.abort();}
    else if(Object.keys(workflow.phases||{}).some(phase=>workflow.phases[phase].generation_id!==state.workflow?.phases?.[phase]?.generation_id))streamController?.abort();
    if(workflow.phases?.full?.reserved)openingSuppressed=true;
-   if(openingSuppressed&&workflow.phases?.opening)workflow.phases.opening={...workflow.phases.opening,result:null,draft:null,state:workflow.phases.opening.state==='skipped'?'skipped':'superseded'};
+   if(openingSuppressed&&workflow.phases?.opening)workflow.phases.opening=suppressOpeningDraft(workflow.phases.opening);
    for(const [phase,item] of Object.entries(workflow.phases||{})){
     const key=`${phase}:${item.generation_id}`;
     workflow.phases[phase]={...item,...(discardedDrafts.has(key)?{draft:null}:{}),...(['queued','running'].includes(item.state)&&eventStages.has(key)?{stage:eventStages.get(key)}:{})};

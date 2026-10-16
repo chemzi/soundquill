@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import React from 'react';
+import {renderToStaticMarkup} from 'react-dom/server';
+import WorkflowContent from '../src/WorkflowContent.js';
+import {phaseFailure,workflowStates} from '../src/workflow-failure.js';
+import {phaseResult,reduceWorkflowEvent,createWorkflowClient} from '../src/workflow-client.js';
+const job={id:'synthetic',state:'completed',asr_attempt_id:'a'};
+const report=scope=>({analysis_scope:scope,source_complete:scope==='full',points:[{claim:scope==='opening'?'开篇已验证观点':'完整全文观点',citations:[]}],uncertainty:'核对原文'});
+const doc={armed:true,job_id:job.id,workflow_id:'w',attempt_id:'a',state:'completed_with_failure',phases:{opening:{state:'completed',reserved:true,result:report('opening')},full:{state:'failed',reserved:true,error_code:'report_budget_exceeded',failure_stage:'report_validation',report_actual_bytes:4668,report_limit_bytes:2830,report_budget_kind:'intermediate',failure_call_index:1}}};
+const render=workflow=>renderToStaticMarkup(React.createElement(WorkflowContent,{job,workflow,seek(){}}));
+test('failed report shows bounded reason and stage, never says waiting',()=>{
+ const html=render(doc);assert.match(html,/报告校验阶段/);assert.match(html,/4668 \/ 2830 UTF-8 字节/);assert.match(html,/不会自动重试/);assert.match(html,/开篇已验证观点/);
+ assert.ok(!html.includes('等待已保存结果')&&!html.includes('完整全文观点'));
+ assert.equal(workflowStates.completed_with_failure,'自动阶段已结束，部分阶段失败');
+});
+test('legacy unknown errors, cancellation and interruption do not echo raw values or imply waiting',()=>{
+ for(const state of ['failed','cancelled','interrupted']){
+  const workflow=structuredClone(doc);workflow.phases.full={state,error_code:'PRIVATE-ERROR',error_message:'PRIVATE-RESPONSE',failure_stage:'PRIVATE-STAGE'};
+  const html=render(workflow);assert.ok(!html.includes('PRIVATE')&&!html.includes('等待已保存结果'));
+ }
+ assert.match(phaseFailure({state:'failed',error_code:'toString'}).reason,/具体原因/);
+ assert.match(phaseFailure({state:'failed',error_code:'http_error',http_status:400}).detail,/HTTP 400/);
+});
+test('completed full becomes primary and opening remains in a review disclosure',()=>{
+ const workflow=structuredClone(doc);workflow.state='completed';workflow.phases.full={state:'completed',reserved:true,result:report('full')};
+ const html=render(workflow);assert.match(html,/<details><summary>回看开篇初判/);
+ assert.ok(html.indexOf('完整全文观点')<html.indexOf('开篇已验证观点'));
+ workflow.phases.full.result.source_complete=false;assert.equal(phaseResult(job,workflow,'full'),null);assert.ok(!render(workflow).includes('<details><summary>回看'));
+});
+test('full priority preserves completed results and still discards unfinished drafts and late events',()=>{
+ const preserved=reduceWorkflowEvent(doc,{type:'full_priority'});assert.equal(phaseResult(job,preserved,'opening').analysis_scope,'opening');
+ const running=structuredClone(doc);running.phases.opening={state:'running',result:null,draft:{text:'unverified'}};
+ const reduced=reduceWorkflowEvent(running,{type:'full_priority'});assert.equal(reduced.phases.opening.draft,null);assert.equal(phaseResult(job,reduced,'opening'),null);
+ for(const state of ['superseded','cancelled','interrupted'])assert.equal(phaseResult(job,{...preserved,state},'opening'),null);
+});
+test('read refresh retains only explicitly verified saved-event opening; it never POSTs',async()=>{
+ const legacy=structuredClone(doc);legacy.phases.opening={state:'superseded',result:null,saved_result:report('opening'),saved_result_verified:true,saved_result_origin:'matching-validated-event'};
+ const calls=[];const client=createWorkflowClient({job,request:async(path,options)=>{calls.push([path,options?.method]);return path.endsWith('transcript-progress')?{job_id:job.id,attempt_id:'a',stable:true,revision:'r',segments:[]}:structuredClone(legacy);}});
+ try{
+  await client.refresh();await client.refresh();assert.equal(phaseResult(job,client.read().workflow,'opening').analysis_scope,'opening');assert.ok(calls.every(([,method])=>!method));
+  const unsafe=structuredClone(legacy);unsafe.phases.opening.saved_result_verified=false;assert.equal(phaseResult(job,unsafe,'opening'),null);
+ }finally{client.dispose();}
+});

@@ -96,7 +96,7 @@ test('real workflow HTTP routes + frontend client: 999→1000→opening→full�
   assert.match(renderToStaticMarkup(React.createElement(WorkflowContent,{job:current,workflow:client.read().workflow,seek(){}})),/本阶段/);
   await qa('integration','release-opening');await wait(async()=>{await client.refresh();return phaseResult(current,client.read().workflow,'opening');});
   assert.equal(phaseResult(current,client.read().workflow,'opening').provisional_scope,true);
-  await qa('integration','complete');client.updateJob({...current,state:'completed'});await wait(async()=>{await client.refresh();return client.read().workflow.phases.full.reserved;});assert.equal(phaseResult(current,client.read().workflow,'opening'),null);
+  await qa('integration','complete');client.updateJob({...current,state:'completed'});await wait(async()=>{await client.refresh();return client.read().workflow.phases.full.reserved;});assert.equal(phaseResult(current,client.read().workflow,'opening').provisional_scope,true);
   await qa('integration','release-full');await wait(async()=>{await client.refresh();return client.read().corrections?.proposals.length;});
   assert.match(phaseResult(current,client.read().workflow,'full').points[0].claim,/全文已修正/);
   const corrections=client.read().corrections,p=corrections.proposals[0];assert.equal(p.start_char,1);assert.equal(p.status,'suggested');assert.ok(p.needs_review);assert.equal(corrections.view[1].display_text,'🧪罗马生态适合沙拉。');
