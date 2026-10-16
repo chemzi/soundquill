@@ -18,6 +18,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from .config import ROOT, DATA, ASR_WORKER, runtime_config, runtime_config_path, binary
+from .initialization import RuntimeSetupError
 from .external_process import spawn
 from .process_diagnostics import record as record_process
 from .asr_process_observer import ObservedASR, safe_tool_output
@@ -781,10 +782,19 @@ def process_job(job):
 def health():
     try:
         config = runtime_config()
-        return {'ready':True,'version':'0.1.10-r12','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
+        return {'service_ready':True,'ready':True,'version':'0.1.10-r12','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
     except Exception as error:
-        return {'ready':False,'version':'0.1.10-r12','error':str(error),'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
+        message=str(error) if isinstance(error,RuntimeSetupError) else '本地转写配置检测失败，请检查已有引擎配置。'
+        return {'service_ready':True,'ready':False,'providers':[],'version':'0.1.10-r12','error':message,
+                'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
+
+def require_asr(provider):
+    readiness=health()
+    if not readiness['ready']:
+        raise HTTPException(503,'本地转写未就绪；未创建或继续 ASR 任务。字幕/文本导入与在线分析仍可使用。')
+    if provider not in readiness['providers']:
+        raise HTTPException(503,'所选本地转写引擎未配置；未创建或继续 ASR 任务。')
 
 @app.get('/api/jobs')
 def history():
@@ -801,6 +811,7 @@ async def create_job(file: UploadFile=File(...), provider: str='nano'):
         raise HTTPException(400,'支持 MP4、MKV、MOV、MP3、WAV，请选择有效音视频文件。')
     if provider not in ('nano','sensevoice'):
         raise HTTPException(400,'未知ASR引擎。')
+    require_asr(provider)
     identifier = uuid.uuid4().hex
     folder = new_storage_root()/identifier
     folder.mkdir()
@@ -917,6 +928,7 @@ def resume_job(identifier: str):
         public=lookup(identifier)
         if public['state'] not in ('failed','cancelled'):
             raise HTTPException(409,'仅停止或失败的任务可以继续；已有运行不会重复提交。')
+        require_asr(public.get('provider','nano'))
         folder=Path(public.get('storage_root',str(DATA)))/identifier
         if not (folder/('input'+public['extension'])).is_file():
             raise HTTPException(409,'原媒体不在已有任务目录中，未创建重跑。')

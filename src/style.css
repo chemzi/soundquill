@@ -284,6 +284,8 @@ summary::-webkit-details-marker {
 .settings-error {
   color:var(--danger)
 }
+.analysis-settings-fields { border:0; margin:0; padding:0; min-width:0; }
+.analysis-service-settings>.settings-status,.analysis-service-settings>.settings-error { padding:0 7px; }
 .settings-status {
   color:var(--green)
 }

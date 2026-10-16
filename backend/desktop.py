@@ -43,11 +43,13 @@ async def serve(listener, instance):
     if server.started and not server.should_exit:
         record('runtime_configuration','starting')
         readiness=health()
-        if not readiness['ready']:
+        if not readiness.get('service_ready'):
             server.should_exit = True
             emit(event='error', code='runtime_unavailable', message=readiness.get('error','本地转写环境尚未就绪，请重新检测。'))
             record('runtime_configuration','runtime_unavailable',2)
         else:
+            if not readiness['ready']:
+                record('runtime_configuration','runtime_unavailable')
             emit(event='ready', protocol=1, url=f'http://127.0.0.1:{listener.getsockname()[1]}', instance=instance)
             record('ready','ready')
             ready=True

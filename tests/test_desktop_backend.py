@@ -54,15 +54,19 @@ def test_desktop_readiness_eof_and_new_start(tmp_path):
     try:assert fresh['event']=='ready' and fresh['instance']!=event['instance']
     finally:close(second)
 
-def test_backend_early_failure_reports_readable_error(tmp_path):
+def test_missing_asr_reports_readable_error_without_stopping_text_service(tmp_path):
     child,event,_=start(tmp_path,config=False)
-    child.wait(timeout=10)
-    assert event['event']=='error' and event['code']=='runtime_unavailable' and not event.get('url')
-    assert '指定的本地转写配置' in event['message']
-    assert child.returncode==2
+    try:
+        assert event['event']=='ready'
+        with connect(event) as client:
+            status=client.get('/api/health').json()
+            assert status['service_ready'] is True and status['ready'] is False
+            assert '指定的本地转写配置' in status['error']
+    finally:close(child)
+    assert child.returncode==0
     records=[json.loads(line) for line in (tmp_path/'startup-diagnostics/python.jsonl').read_text().splitlines()]
     assert any(row['reason']=='runtime_unavailable' for row in records)
-    assert records[-1]['exit_code']==2
+    assert records[-1]['exit_code']==0
 
 def test_port_conflict_never_attaches_or_stops_foreign_listener(tmp_path):
     with socket.socket() as unrelated:
