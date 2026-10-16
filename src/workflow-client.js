@@ -15,6 +15,14 @@ export function phaseResult(job,doc,phase){
  const item=doc.phases?.[phase],result=item?.result;
  return item?.state==='completed'&&Array.isArray(result?.points)&&result.analysis_scope===phase&&result.source_complete===(phase==='full')?result:null;
 }
+export function phasePartial(job,doc,phase){
+ if(!currentWorkflow(job,doc)||doc.state==='superseded'||phase==='opening'&&doc.phases?.full?.reserved)return null;
+ const entry=doc.phases?.[phase],value=entry?.partial_result;
+ if(!['queued','running','failed','cancelled','interrupted'].includes(entry?.state)||value?.complete!==false||
+  value.analysis_scope!==phase||value.source_revision!==entry.input_revision||value.generation_id!==entry.generation_id||value.attempt_id!==doc.attempt_id)return null;
+ return Array.isArray(value.verified_reports)&&Number.isSafeInteger(value.completed_source_chunks)&&value.completed_source_chunks>0&&
+  value.completed_source_chunks===value.verified_reports.length&&Number.isSafeInteger(value.total_source_chunks)&&value.total_source_chunks>=value.completed_source_chunks?value:null;
+}
 export function acceptWorkflowEvent(job,doc,event,lastSeq){
  if(!currentWorkflow(job,doc)||event.job_id!==job.id||event.workflow_id!==doc.workflow_id||event.attempt_id!==doc.attempt_id||!Number.isSafeInteger(event.seq)||event.seq<=lastSeq)return false;
  if(event.generation_id&&event.generation_id!==doc.phases?.[event.phase]?.generation_id)return false;

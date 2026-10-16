@@ -56,7 +56,7 @@ def settled(w,identifier,phase='full'):
     deadline=time.monotonic()+3
     while time.monotonic()<deadline:
         d=w.read(identifier)
-        if d['phases'][phase]['state'] in ('completed','failed','cancelled','superseded','skipped'):return d
+        if d['phases'][phase]['state'] in ('completed','failed','cancelled','superseded','skipped','interrupted'):return d
         time.sleep(.01)
     pytest.fail('mock workflow did not settle')
 
@@ -249,3 +249,65 @@ def test_names_numbers_and_unsupported_guesses_are_not_auto_accepted():
         t=transcript(text);p=proposal(start_char=0,end_char=len(text),before=text,after='待核实',kind=kind,evidence=[])
         r=validate_proposals({'suggestions':[p]},t)['proposals'][0]
         assert r['needs_review'] and r['status']=='suggested' and overlay(t,[r])[0]['display_text']==text
+
+
+@pytest.mark.parametrize('boundary',['disconnect','credential-reflection','cancel','restart','source-change'])
+def test_verified_workflow_map_is_durable_before_next_call(workflow,monkeypatch,boundary):
+    w,module,identifier,current,calls,payload,complete,*_=workflow
+    complete('合成事实。'*3000)
+    w.analysis.api_config['input_budget_bytes']=8192
+    fingerprint=w.analysis.configuration()['destination_fingerprint']
+    class PartialProvider:
+        model='workflow-mock'
+        def __init__(self):self.fingerprint=fingerprint
+        def check_ready(self):pass
+        def close(self):pass
+        def generate_stream(self,messages,cancel,delta):
+            calls.append('full-map')
+            if len(calls)==2:
+                delta('{"points":')
+                if boundary=='credential-reflection':
+                    error=ValueError('synthetic credential reflection')
+                    error.code='credential_reflection';error.partial_result={'draft':{'text':'UNVERIFIED-ERROR-FRAGMENT'}}
+                    raise error
+                raise ConnectionError('synthetic second-call disconnect')
+            source=json.loads(messages[1]['content'])['sources'][0]
+            return {'points':[{'claim':'首块已核对','citations':[{'segment_id':source['id'],'quote':source['text'][:5]}]}],'uncertainty':''}
+    monkeypatch.setattr(w.analysis,'provider_factory',PartialProvider)
+    saved=[];save=w.save
+    def at_boundary(doc,kind=None,**fields):
+        save(doc,kind,**fields)
+        if kind=='analysis_stage' and fields.get('completed_units')==1 and not saved:
+            checkpoint=w.load(identifier)['phases']['full'].get('partial_result')
+            saved.append(checkpoint)
+            if boundary=='cancel':w.cancel(identifier)
+            elif boundary=='restart':w.recover()
+            elif boundary=='source-change':
+                current[0]=value('新的合成来源。'*3000,complete=True)
+    monkeypatch.setattr(w,'save',at_boundary)
+    original=copy.deepcopy(module.lookup(identifier)['transcript'])
+    w.arm(identifier,payload(correction_enabled=True))
+    document=settled(w,identifier);entry=document['phases']['full']
+    assert saved and saved[0] and saved[0]['completed_source_chunks']==1
+    assert entry['state']=={'disconnect':'failed','credential-reflection':'failed','cancel':'cancelled','restart':'interrupted','source-change':'superseded'}[boundary]
+    assert entry['result'] is None and entry['draft'] is None and entry['reserved'] is True
+    if boundary=='source-change':
+        assert entry.get('partial_result') is None
+    else:
+        partial=entry['partial_result']
+        assert partial['complete'] is False and partial['draft'] is None
+        assert partial['completed_source_chunks']==len(partial['verified_reports'])==1
+        assert partial['total_source_chunks']>1 and partial['verified_reports'][0]['points'][0]['claim']=='首块已核对'
+        assert partial['source_revision']==entry['input_revision'] and partial['generation_id']==entry['generation_id']
+        assert partial['attempt_id']==document['attempt_id'] and partial['analysis_scope']=='full'
+        w.recover()
+        assert w.read(identifier)['phases']['full']['partial_result']==partial
+    w.tick(identifier)
+    assert calls==['full-map']*(2 if boundary in ('disconnect','credential-reflection') else 1)
+    assert document['phases']['correction']['reserved'] is False
+    assert module.lookup(identifier)['transcript']==original
+    events=w.events(identifier,0)
+    checkpoints=[e for e in events if e['type']=='analysis_checkpoint']
+    assert len(checkpoints)==1 and checkpoints[0]['completed_source_chunks']==1
+    assert all('partial_result' not in e and len(json.dumps(e,ensure_ascii=False).encode())<65536 for e in events)
+    assert 'UNVERIFIED-ERROR-FRAGMENT' not in json.dumps(document,ensure_ascii=False)

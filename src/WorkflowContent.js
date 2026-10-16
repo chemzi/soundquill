@@ -1,10 +1,18 @@
 import React from 'react';
 import AnalysisContent from './AnalysisContent.js';
-import {phaseResult,phaseNames,phaseStates,currentWorkflow} from './workflow-client.js';
+import {phaseResult,phasePartial,phaseNames,phaseStates,currentWorkflow} from './workflow-client.js';
 import {countProgress} from './progress-view.js';
 import {analysisStageLabel} from './analysis-consent.js';
 import CitationButton from './CitationButton.js';
 const h=React.createElement;
+function VerifiedPartial({value,seek}){
+ return h('section',{className:'partial-results','aria-label':'尚未完成的分析结果'},
+  h('h4',null,'已保留分块结果 · 全文分析尚未完成'),
+  h('p',null,`已核对 ${value.completed_source_chunks}/${value.total_source_chunks} 个来源块的引用；引用匹配不证明结论正确，请勿将它当作全文结论。`),
+  ...value.verified_reports.map((report,index)=>h('div',{key:index},...report.points.map((point,i)=>h('div',{key:i},
+   h(AnalysisContent,{text:point.claim}),h('div',{className:'citation-list'},...(point.citations||[]).map((citation,j)=>h(CitationButton,{key:j,citation,seek}))))),
+   report.uncertainty&&h('p',null,report.uncertainty))));
+}
 export function CorrectionParts({segment,view}){
  const row=view?.find(item=>item.segment_id===segment.segment_id&&item.original_text===segment.text);
  if(!row||!Array.isArray(row.parts))return segment.text;
@@ -14,7 +22,7 @@ export function CorrectionParts({segment,view}){
 export default function WorkflowContent({job,workflow,seek}){
  if(!currentWorkflow(job,workflow))return h('p',{className:'notice'},'当前任务的自动分析尚未开启，或来源正在重新核对。');
  return h(React.Fragment,null,...['opening','full'].map(phase=>{
-  const entry=workflow.phases[phase],result=phaseResult(job,workflow,phase),counts=countProgress(entry.stage?.completed_units,entry.stage?.total_units);
+  const entry=workflow.phases[phase],result=phaseResult(job,workflow,phase),partial=phasePartial(job,workflow,phase),counts=countProgress(entry.stage?.completed_units,entry.stage?.total_units);
   return h('article',{key:phase,'aria-label':phaseNames[phase]},h('h3',null,phaseNames[phase]),
    h('p',{className:'notice'},phase==='opening'?'仅依据开篇完整句，资料不完整；全文分析可修正初判。':'独立分析完整原文，核对完成后显示保存结果。'),
    h('p',{role:'status'},phaseStates[entry.state]||'状态待核'),
@@ -22,8 +30,9 @@ export default function WorkflowContent({job,workflow,seek}){
    result?h(React.Fragment,null,...result.points.map((point,index)=>h('div',{key:index},h(AnalysisContent,{text:point.claim}),
     h('div',{className:'citation-list'},...(point.citations||[]).map((citation,i)=>h(CitationButton,{key:i,citation,seek}))))),
     result.uncertainty&&h('p',null,result.uncertainty)):
+   h(React.Fragment,null,partial&&h(VerifiedPartial,{value:partial,seek}),
    entry.state==='superseded'||entry.state==='skipped'?h('p',null,'开篇结果已让位于全文分析。'):entry.draft?.text&&['queued','running'].includes(entry.state)?
     h('details',{className:'draft'},h('summary',null,'已收到模型草稿 · 尚未核对来源'),h('pre',null,entry.draft.text)):
-    h('p',null,phase==='opening'&&entry.state==='pending'?'稳定原文达到1000字且有完整句边界后，由后端开启一次初判。':'等待已保存结果。'));
+    !partial&&h('p',null,phase==='opening'&&entry.state==='pending'?'稳定原文达到1000字且有完整句边界后，由后端开启一次初判。':'等待已保存结果。')));
  }));
 }

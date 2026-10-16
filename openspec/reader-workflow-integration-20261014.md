@@ -1,5 +1,11 @@
 # Reader / analysis workflow integration candidate
 
+## 2026-10-16: durable verified fragments after interruption
+
+Automatic opening/full analysis now reuses the existing AnalysisPlan checkpoint: each source-validated map is saved before the next cancellable callback/provider request. Phase partial_result retains complete:false, verified_reports and actual completed/total source chunk counts; its phase, generation, attempt and source revision must match the active phase before rendering. Checkpoint events contain counts only; the authoritative GET carries the saved fragments. The existing 32MiB aggregate partial protection still applies.
+
+Failed, cancelled and restart-interrupted phases retain already saved verified fragments, never the unverified draft attached to an exception. Superseded sources and an opening displaced by full analysis clear the old partial. Completion clears partial_result and still requires the existing complete-source validation. No reserved phase is replayed and a failed full analysis cannot launch correction. The reader labels fragments as incomplete and distinguishes reference matching from claim accuracy. This repair is not a real-provider quality/latency or browser/native acceptance result.
+
 Baseline: delivered backend b547f95, frontend9d34d91 and a8a510c. Independent branch: `codex/r12-reader-integration-20261014`. No native package, production deployment, real provider, GPU inference or local browser/headless operation.
 
 ## API and UI ownership

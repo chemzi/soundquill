@@ -78,7 +78,7 @@ class AnalysisWorkflow:
                 if previous['state'] in ('superseded','interrupted') and payload.get('resume_uncalled_phases') is True and not previous['phases']['full']['reserved']:
                     previous['attempt_id']=intent['attempt_id'];previous['request']=intent;previous['state']='armed';previous['destination_fingerprint']=fingerprint
                     previous.update(source_revision=None,stable_char_count=0)
-                    previous['phases']['opening'].update(state='superseded' if previous['phases']['opening']['reserved'] else 'pending',result=None,draft=None)
+                    previous['phases']['opening'].update(state='superseded' if previous['phases']['opening']['reserved'] else 'pending',result=None,draft=None,partial_result=None)
                     previous['phases']['full']['state']='pending'
                     previous['full_template_snapshot']=copy.deepcopy(self.analysis.template(template))
                     self.save(previous,'workflow_rebound');self._watch(identifier);self.tick(identifier);return self.public(self.load(identifier))
@@ -113,6 +113,7 @@ class AnalysisWorkflow:
             active=self.runs.get((doc['job_id'],phase))
             if active:active['cancel'].set()
             entry=doc['phases'][phase]
+            if state=='superseded':entry['partial_result']=None
             if entry['state'] in ('pending','queued','running'):entry.update(state=state,result=None,draft=None)
         watcher=self.watchers.get(doc['job_id'])
         if watcher:watcher[0].set()
@@ -144,7 +145,7 @@ class AnalysisWorkflow:
                 opening=doc['phases']['opening'];active=self.runs.get((identifier,'opening'))
                 if active:active['cancel'].set()
                 if opening['state'] in ('pending','queued','running','completed'):
-                    opening.update(state='superseded' if opening['reserved'] else 'skipped',result=None,draft=None)
+                    opening.update(state='superseded' if opening['reserved'] else 'skipped',result=None,draft=None,partial_result=None)
                     self.save(doc,'full_priority',discard_provisional=True,phase='opening')
                 self._reserve(doc,'full',value);return
             if value.get('finishing'):return  # Last chunk is durable; wait for verified final publication, not another opening call.
@@ -156,7 +157,7 @@ class AnalysisWorkflow:
         if entry['reserved']:return
         generation=uuid.uuid4().hex;entry.update(reserved=True,state='queued',generation_id=generation,attempt_id=doc['attempt_id'],
             input_revision=value['revision'],source_snapshot=copy.deepcopy(value['transcript']),
-            scope=phase,source_char_count=value.get('stable_char_count'),result=None,draft=None)
+            scope=phase,source_char_count=value.get('stable_char_count'),result=None,draft=None,partial_result=None)
         self.save(doc,'analysis_queued',phase=phase,generation_id=generation,input_revision=value['revision'],provisional_scope=phase=='opening')
         cancel=threading.Event();run={'cancel':cancel,'generation':generation,'attempt':doc['attempt_id']}
         thread=threading.Thread(target=self._execute,args=(doc['job_id'],phase,run),daemon=True);run['thread']=thread
@@ -216,11 +217,19 @@ class AnalysisWorkflow:
                     with self.lock:
                         current=self._current(identifier,phase,run);pipeline_phase=fields.pop('phase',None)
                         self.save(current,'analysis_stage',phase=phase,pipeline_phase=pipeline_phase,generation_id=run['generation'],stage_name=name,completed_units=completed,total_units=total,**fields)
-                result=plan.execute(provider,run['cancel'],stage,delta)
+                def checkpoint(value):
+                    with self.lock:
+                        current=self._current(identifier,phase,run);entry=current['phases'][phase]
+                        # AnalysisPlan calls this only after source validation, before the next cancellable stage.
+                        entry['partial_result']={**copy.deepcopy(value),'draft':None,'analysis_scope':phase,
+                            'source_revision':entry['input_revision'],'generation_id':run['generation'],'attempt_id':run['attempt']}
+                        self.save(current,'analysis_checkpoint',phase=phase,generation_id=run['generation'],
+                            completed_source_chunks=value['completed_source_chunks'],total_source_chunks=value['total_source_chunks'])
+                result=plan.execute(provider,run['cancel'],stage,delta,checkpoint)
                 result.update(analysis_scope=phase,source_complete=phase=='full',provisional_scope=phase=='opening')
             with self.lock:
                 current=self._current(identifier,phase,run);entry=current['phases'][phase]
-                entry.update(state='completed',result=result,draft=None);self.save(current,'analysis_completed',phase=phase,generation_id=run['generation'],result=result,validated=True,provisional_scope=phase=='opening')
+                entry.update(state='completed',result=result,draft=None,partial_result=None);self.save(current,'analysis_completed',phase=phase,generation_id=run['generation'],result=result,validated=True,provisional_scope=phase=='opening')
                 if phase=='full':
                     if current['request']['correction_enabled']:self._reserve(current,'correction',{'revision':entry['input_revision'],'transcript':transcript,'stable_char_count':entry['source_char_count']})
                     else:current['phases']['correction']['state']='skipped';current['state']='completed';self.save(current,'workflow_completed')

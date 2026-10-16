@@ -8,9 +8,30 @@ import {renderToStaticMarkup} from 'react-dom/server';
 import WorkflowContent,{CorrectionParts} from '../src/WorkflowContent.js';
 import CitationButton from '../src/CitationButton.js';
 import {bootstrapLocalSession} from '../src/session-bootstrap.js';
-import {createWorkflowClient,acceptWorkflowEvent,reduceWorkflowEvent,sourceSegments,phaseResult,workflowIntent,correctionView} from '../src/workflow-client.js';
+import {createWorkflowClient,acceptWorkflowEvent,reduceWorkflowEvent,sourceSegments,phaseResult,phasePartial,workflowIntent,correctionView} from '../src/workflow-client.js';
 const job={id:'synthetic',state:'running',asr_attempt_id:'a'};
 const doc={armed:true,job_id:job.id,workflow_id:'w',attempt_id:'a',phases:{opening:{generation_id:'o',state:'running',draft:{text:'prefix',call_index:1}},full:{state:'pending',reserved:false}}};
+
+test('failed automatic analysis shows only source-bound verified fragments and never a full conclusion',()=>{
+ const partial={complete:false,analysis_scope:'full',source_revision:'r',generation_id:'f',attempt_id:'a',completed_source_chunks:1,total_source_chunks:3,
+  verified_reports:[{points:[{claim:'首块已核对 <script>bad</script>',citations:[{segment_id:'seg000001',start:0,end:2,quote:'合成事实。'}]}],uncertainty:'仍需人工判断'}],draft:{text:'unverified-second-request'}};
+ const entry={generation_id:'f',input_revision:'r',state:'failed',reserved:true,result:null,draft:null,partial_result:partial};
+ const workflow={...doc,state:'completed_with_failure',phases:{opening:{state:'skipped'},full:entry}};
+ const html=renderToStaticMarkup(React.createElement(WorkflowContent,{job,workflow,seek(){}}));
+ assert.equal(phaseResult(job,workflow,'full'),null);assert.equal(phasePartial(job,workflow,'full'),partial);
+ assert.match(html,/已保留分块结果 · 全文分析尚未完成/);assert.match(html,/1\/3/);assert.match(html,/不证明结论正确/);
+ assert.match(html,/首块已核对/);assert.match(html,/合成事实/);assert.match(html,/仍需人工判断/);
+ assert.ok(!html.includes('<script>')&&!html.includes('unverified-second-request'));
+ for(const changed of [{generation_id:'old'},{source_revision:'old'},{attempt_id:'old'},{analysis_scope:'opening'},{complete:true},{completed_source_chunks:2}]){
+  const stale={...workflow,phases:{...workflow.phases,full:{...entry,partial_result:{...partial,...changed}}}};
+  assert.equal(phasePartial(job,stale,'full'),null);
+  assert.ok(!renderToStaticMarkup(React.createElement(WorkflowContent,{job,workflow:stale,seek(){}})).includes('首块已核对'));
+ }
+ for(const state of ['cancelled','interrupted','running'])assert.ok(phasePartial(job,{...workflow,phases:{...workflow.phases,full:{...entry,state}}},'full'));
+ assert.equal(phasePartial({...job,asr_attempt_id:'another'},workflow,'full'),null);
+ assert.equal(phasePartial(job,{...workflow,state:'superseded'},'full'),null);
+ assert.equal(phasePartial(job,{...workflow,phases:{...workflow.phases,full:{...entry,state:'completed'}}},'full'),null);
+});
 test('source revisions replace snapshots, use backend identity and reject unstable or other-attempt text',()=>{
  const p={job_id:job.id,attempt_id:'a',stable:true,revision:'r1',segments:[{text:'甲',start:0,end:1}],stable_char_count:1000};
  assert.equal(sourceSegments(job,p).length,1);assert.equal(sourceSegments(job,{...p,revision:'r2',segments:[]}).length,0);
