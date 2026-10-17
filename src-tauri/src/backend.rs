@@ -7,6 +7,7 @@ pub const API_URL:&str=if cfg!(feature="asr-trial"){"http://127.0.0.1:8766"}else
 pub fn isolate_trial_profile(){
     if cfg!(feature="asr-trial") {
         if let Some(base)=std::env::var_os("LOCALAPPDATA") {
+            std::env::set_var("SOUNDQUILL_ENGINE_HINTS_HOME",&base);
             let home=PathBuf::from(base).join("SoundQuill-ASR-Trial-20261017");
             std::env::set_var("LOCALAPPDATA",&home);
             std::env::set_var("WEBVIEW2_USER_DATA_FOLDER",home.join("WebView2"));

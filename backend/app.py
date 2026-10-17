@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from .config import ROOT, DATA, ASR_WORKER, runtime_config, runtime_config_path, binary
+from .config import ROOT, DATA, ASR_WORKER, runtime_config, runtime_config_state, runtime_config_path, worker_config_snapshot, binary
 from .initialization import RuntimeSetupError
 from .external_process import spawn
 from .process_diagnostics import record as record_process
@@ -721,7 +721,8 @@ def process_job(job):
         output=job['folder']/'asr-attempts'/attempt_id/'raw.json'
         output.parent.mkdir(parents=True,exist_ok=True)
         atomic_json(job['folder']/'asr_attempt.json',{'attempt_id':attempt_id})
-        run_process(job,[config['asr_python'],'-B',str(ASR_WORKER),'--config',str(runtime_config_path()),
+        worker_config=worker_config_snapshot(config,output.parent)
+        run_process(job,[config['asr_python'],'-B',str(ASR_WORKER),'--config',str(worker_config),
                          '--audio',str(audio),'--output',str(output),'--provider',job['provider'],
                          '--job-root',str(job['folder']),'--attempt-id',attempt_id,
                           '--input-receipt',str(input_receipt)]+worker_boundary_args(job),'transcribing',None)
@@ -783,9 +784,9 @@ def process_job(job):
 @app.get('/api/health')
 def health():
     try:
-        config = runtime_config()
+        config,engine_state = runtime_config_state()
         return {'service_ready':True,'ready':True,'version':'0.1.10-r12','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
-                'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
+                'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE'),**engine_state}
     except Exception as error:
         message=str(error) if isinstance(error,RuntimeSetupError) else '本地转写配置检测失败，请检查已有引擎配置。'
         return {'service_ready':True,'ready':False,'providers':[],'version':'0.1.10-r12','error':message,
@@ -1006,7 +1007,8 @@ def process_summary(run):
             run['state']='running';save_summary(run)
             output=run['folder']/'summary.raw.json'
             output.unlink(missing_ok=True)
-            run_process(run,command+['--config',str(runtime_config_path()),'--transcript',str(run['folder']/'transcript.json'),
+            worker_config=worker_config_snapshot(config,run['folder'])
+            run_process(run,command+['--config',str(worker_config),'--transcript',str(run['folder']/'transcript.json'),
                                     '--output',str(output)],'summarizing',300,persist=save_summary)
             result=json.loads(output.read_text(encoding='utf-8'))
             with run['lock']:

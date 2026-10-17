@@ -29,7 +29,10 @@ def test_first_engine_setup_accepts_only_explicit_three_paths_and_never_overwrit
     assert not target.exists()
     save_first_engine(target,payload);before=target.read_bytes()
     assert json.loads(before)==payload
-    with pytest.raises(ValueError,match='未覆盖'):save_first_engine(target,payload)
+    assert save_first_engine(target,payload)['unchanged']
+    assert target.read_bytes()==before
+    other=tmp_path/'other-model';other.mkdir()
+    with pytest.raises(ValueError,match='未覆盖'):save_first_engine(target,{**payload,'nano_model':str(other)})
     assert target.read_bytes()==before
     monkeypatch.delenv('SOUNDQUILL_ASR_TRIAL')
     with pytest.raises(ValueError):save_first_engine(tmp_path/'other.json',payload)

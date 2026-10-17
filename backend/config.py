@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import sys
+import uuid
 from pathlib import Path
 from .initialization import initialize_default,validated_config,RuntimeSetupError
 
@@ -13,13 +14,31 @@ ASR_WORKER = ROOT/'workers/asr_worker.py' if getattr(sys,'frozen',False) else RO
 def runtime_config_path():
     return Path(os.environ.get('SOUNDQUILL_CONFIG_PATH', APP_HOME/'runtime.json' if getattr(sys,'frozen',False) else ROOT/'.local-runtime.json'))
 
-def runtime_config():
+def runtime_config_state():
     path = runtime_config_path()
-    if path.exists():return validated_config(path)
+    if os.environ.get('SOUNDQUILL_ASR_TRIAL')=='20261017' and not os.environ.get('SOUNDQUILL_CONFIG_PATH'):
+        from .trial_engine import discover_engine
+        candidates=[]
+        base=os.environ.get('SOUNDQUILL_ENGINE_HINTS_HOME')
+        if base and Path(base).is_absolute():
+            candidates.extend([(Path(base)/'SoundQuill-R11/runtime.json','原版已配置的引擎'),(Path(base)/'SoundQuill/runtime.json','旧版引擎提示')])
+        candidates.append((ROOT/'runtime-hints.json','程序内引擎提示'))
+        return discover_engine(path,candidates)
+    if path.exists():return validated_config(path),{}
     if os.environ.get('SOUNDQUILL_CONFIG_PATH'):
         raise RuntimeSetupError('指定的本地转写配置尚未准备好。请恢复已有环境后重新检测；不会覆盖指定配置。')
     legacy=Path(os.environ.get('LOCALAPPDATA',str(ROOT)))/'SoundQuill/runtime.json'
-    return initialize_default(path,[legacy,ROOT/'runtime-hints.json'])
+    return initialize_default(path,[legacy,ROOT/'runtime-hints.json']),{}
+
+def runtime_config():
+    return runtime_config_state()[0]
+
+def worker_config_snapshot(config,folder):
+    if os.environ.get('SOUNDQUILL_ASR_TRIAL')!='20261017':return runtime_config_path()
+    from .trial_engine import engine_fields,_create_engine_file
+    path=Path(folder)/('engine-runtime-'+uuid.uuid4().hex+'.json')
+    _create_engine_file(path,engine_fields(config))
+    return path
 
 def binary(name):
     found = shutil.which(name)
