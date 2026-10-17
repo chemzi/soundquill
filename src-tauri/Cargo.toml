@@ -4,6 +4,10 @@ version = "0.1.10-r12"
 description = "SoundQuill local-first desktop shell"
 edition = "2021"
 
+[features]
+default = []
+asr-trial = []
+
 [build-dependencies]
 tauri-build = { version = "=2.7.2", features = [] }
 

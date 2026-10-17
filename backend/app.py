@@ -27,11 +27,13 @@ from .asr_checkpoint import atomic_json, read_json, file_sha, durable_count, can
 from .transcript import normalize, render_srt, render_vtt
 from .media_integrity import prepare_audio,playback_media,AudioIntegrityError
 from .audio_proxy import AudioProxyService
+from .asr_options import boundary_policy,worker_boundary_args
 
 audio_proxy_service = AudioProxyService(binary)
 
 ALLOWED = {'.mp4','.mkv','.mov','.mp3','.wav'}
 ORIGINS = {'http://127.0.0.1:1420','http://localhost:1420','http://127.0.0.1:8765','tauri://localhost','http://tauri.localhost'}
+if os.environ.get('SOUNDQUILL_ASR_TRIAL')=='20261017':ORIGINS.add('http://127.0.0.1:8766')
 @asynccontextmanager
 async def lifespan(app):
     asr_shutdown_requested.clear()
@@ -722,7 +724,7 @@ def process_job(job):
         run_process(job,[config['asr_python'],'-B',str(ASR_WORKER),'--config',str(runtime_config_path()),
                          '--audio',str(audio),'--output',str(output),'--provider',job['provider'],
                          '--job-root',str(job['folder']),'--attempt-id',attempt_id,
-                         '--input-receipt',str(input_receipt)],'transcribing',None)
+                          '--input-receipt',str(input_receipt)]+worker_boundary_args(job),'transcribing',None)
         raw = json.loads(output.read_text(encoding='utf-8'))
         if raw.get('attempt_id')!=attempt_id:
             raise ValueError('转写结果不属于本次运行，未发布。')
@@ -803,7 +805,7 @@ def history():
     return entries
 
 @app.post('/api/jobs')
-async def create_job(file: UploadFile=File(...), provider: str='nano'):
+async def create_job(file: UploadFile=File(...), provider: str='nano',input_boundary_policy: str='fixed20'):
     with asr_gate_lock:
         if asr_blocked():raise HTTPException(409,ASR_BLOCK_MESSAGE)
     extension = Path(file.filename or '').suffix.lower()
@@ -811,6 +813,8 @@ async def create_job(file: UploadFile=File(...), provider: str='nano'):
         raise HTTPException(400,'支持 MP4、MKV、MOV、MP3、WAV，请选择有效音视频文件。')
     if provider not in ('nano','sensevoice'):
         raise HTTPException(400,'未知ASR引擎。')
+    try:policy=boundary_policy(provider,input_boundary_policy)
+    except ValueError as error:raise HTTPException(400,str(error)) from None
     require_asr(provider)
     identifier = uuid.uuid4().hex
     folder = new_storage_root()/identifier
@@ -832,11 +836,20 @@ async def create_job(file: UploadFile=File(...), provider: str='nano'):
         raise HTTPException(400,'空文件，未创建转写任务。')
     job = dict(id=identifier,name=Path(file.filename).name,extension=extension,provider=provider,state='queued',stage='queued',
                exports=[],error=None,warnings=[],folder=folder,storage_root=str(folder.parent),cancel_event=threading.Event(),lock=threading.Lock(),process=None)
+    if policy!='fixed20':job['input_boundary_policy']=policy
     jobs[identifier] = job
     save(job)
     job['thread'] = threading.Thread(target=process_job,args=(job,),daemon=True)
     job['thread'].start()
     return save(job)
+
+@app.post('/api/settings/trial-engine')
+def setup_trial_engine(payload:dict):
+    from .trial_engine import save_first_engine
+    try:return save_first_engine(runtime_config_path(),payload)
+    except (ValueError,OSError) as error:
+        if isinstance(error,OSError):raise HTTPException(400,'本试用版引擎路径未能保存；未执行识别。') from None
+        raise HTTPException(400,str(error)) from None
 
 @app.post('/api/jobs/import-transcript')
 def import_transcript(payload:dict):

@@ -28,6 +28,9 @@ def snapshot(job,folder):
     root=folder/'asr-checkpoints'/signature;manifest=read_json(root/'manifest.json')
     descriptor=(manifest or {}).get('descriptor') if isinstance(manifest,dict) else None
     if not isinstance(descriptor,dict) or manifest.get('version')!=VERSION or manifest.get('signature')!=signature or digest({'version':VERSION,**descriptor})!=signature:return base
+    # The existing reader proves fixed-grid chunks only. Candidate variable
+    # windows wait for final publication instead of masquerading as that grid.
+    if descriptor.get('input_boundary'):return base
     receipt=job.get('input_preparation') or {};bound=descriptor.get('input_preparation') or {}
     if descriptor.get('provider')!='nano' or descriptor.get('alignment_code_sha256')!=REVIEWED_ALIGNMENT:return base
     if descriptor.get('audio_sha256')!=receipt.get('audio_sha256') or descriptor.get('frames')!=receipt.get('frames') or bound.get('source_sha256')!=receipt.get('source_sha256'):return base

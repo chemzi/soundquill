@@ -80,6 +80,7 @@ def main():
     parser.add_argument('--attempt-id')
     parser.add_argument('--input-receipt')
     parser.add_argument('--fingerprint-only',action='store_true')
+    parser.add_argument('--input-boundary-policy',choices=['fixed20','pause-safe-v1'],default='fixed20')
     args = parser.parse_args()
     job_root=Path(args.job_root or Path(args.output).parent)
     job_root.mkdir(parents=True,exist_ok=True)
@@ -105,7 +106,17 @@ def main():
     if channels!=1 or rate!=16000 or frames<=0:
         raise ValueError('转写音轨必须是有效16kHz单声道PCM，不沿用其他音轨的检查点。')
     chunk_frames=rate*20
-    total=(frames+chunk_frames-1)//chunk_frames
+    pause_boundary=None
+    if args.input_boundary_policy!='fixed20':
+        if args.provider!='nano':raise ValueError('停顿边界候选仅针对Nano，不自动换模型。')
+        if __package__:
+            from . import asr_pause_boundary as pause_boundary
+        else:
+            import asr_pause_boundary as pause_boundary
+        windows=pause_boundary.plan_wav(args.audio,lambda:require_active(job_root,attempt_id))
+    else:
+        windows=[{'begin_frame':begin,'end_frame':min(begin+chunk_frames,frames)} for begin in range(0,frames,chunk_frames)]
+    total=len(windows)
     def package_version(name):
         try:return version(name)
         except PackageNotFoundError:return 'unavailable'
@@ -118,6 +129,8 @@ def main():
                 'worker_sha256':file_sha(__file__),'torch_version':package_version('torch'),'funasr_version':package_version('funasr')}
     if args.provider=='nano':
         descriptor['alignment_code_sha256']={name:file_sha(Path(config['nano_code'])/name) for name in REVIEWED_ALIGNMENT}
+    if pause_boundary:
+        descriptor['input_boundary']={'settings':pause_boundary.SETTINGS,'plan':windows,'code_sha256':file_sha(pause_boundary.__file__)}
     receipt=read_json(args.input_receipt) if args.input_receipt else None
     if receipt:
         if receipt.get('audio_sha256')!=descriptor['audio_sha256'] or receipt.get('frames')!=frames:
@@ -129,7 +142,7 @@ def main():
     else:descriptor['input_preparation']={'mode':'legacy-unbound-v1'}
     previous=read_json(job_root/'asr_checkpoint_current.json')
     store=ChunkStore(job_root,descriptor)
-    chunks=[store.load(i,begin,min(chunk_frames,frames-begin),rate) for i,begin in enumerate(range(0,frames,chunk_frames))]
+    chunks=[store.load(i,w['begin_frame'],w['end_frame']-w['begin_frame'],rate) for i,w in enumerate(windows)]
     resumed=sum(chunk is not None for chunk in chunks)
     def progress():
         completed=sum(chunk is not None for chunk in chunks)
@@ -137,6 +150,10 @@ def main():
                     'total_chunks':total,'resumed_chunks':resumed,'checkpoint_signature':store.signature,
                     'checkpoint_configuration_changed':bool(previous and previous.get('signature')!=store.signature)})
     progress()
+    def publish(engine):
+        value={'chunks':chunks,'engine':engine,'attempt_id':attempt_id,'resumed_chunks':resumed}
+        if pause_boundary:value.update(input_plan=windows,input_boundary=pause_boundary.SETTINGS)
+        atomic_json(output,value)
     if args.fingerprint_only:
         stage('fingerprint_ready')
         return
@@ -144,7 +161,7 @@ def main():
     if resumed==total and saved_engine:
         stage('serializing')
         require_active(job_root,attempt_id)
-        atomic_json(output,{'chunks':chunks,'engine':saved_engine,'attempt_id':attempt_id,'resumed_chunks':resumed})
+        publish(saved_engine)
         stage('completed')
         return
     cache = output.parent / 'cache'
@@ -190,11 +207,11 @@ def main():
     load_s = time.perf_counter() - started
     infer_started = time.perf_counter()
     with sf.SoundFile(args.audio) as source:
-        for number,begin in enumerate(range(0,frames,chunk_frames)):
+        for number,window in enumerate(windows):
             if chunks[number] is not None:
                 continue
             require_active(job_root,attempt_id)
-            count=min(chunk_frames,frames-begin)
+            begin=window['begin_frame'];count=window['end_frame']-begin
             source.seek(begin);audio=source.read(count,dtype='float32')
             chunk_path=output.parent/'asr_chunk.wav'
             sf.write(str(chunk_path),audio,rate,subtype='PCM_16')
@@ -219,10 +236,13 @@ def main():
                 'load_s': load_s, 'inference_s': time.perf_counter()-infer_started,
                 'torch_peak_allocated_mib': torch.cuda.max_memory_allocated()/1048576,
                 'torch_peak_reserved_mib': torch.cuda.max_memory_reserved()/1048576}
+    if pause_boundary:
+        metadata['input_boundary']={**pause_boundary.SETTINGS,'windows':len(windows),
+            'unsafe_boundaries':sum(w['unsafe_boundary'] for w in windows),'inferred_frames':sum(w['end_frame']-w['begin_frame'] for w in windows)}
     store.engine(metadata)
     stage('serializing')
     require_active(job_root,attempt_id)
-    atomic_json(output,{'chunks':chunks,'engine':metadata,'attempt_id':attempt_id,'resumed_chunks':resumed})
+    publish(metadata)
     stage('completed')
 
 if __name__ == '__main__':

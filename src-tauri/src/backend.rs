@@ -2,6 +2,18 @@ use serde::{Deserialize, Serialize};
 use std::{io::{BufRead, BufReader, Write}, path::{Path,PathBuf}, process::{Child,Command,Stdio},
           sync::mpsc, thread, time::{Duration,Instant}};
 
+pub const API_URL:&str=if cfg!(feature="asr-trial"){"http://127.0.0.1:8766"}else{"http://127.0.0.1:8765"};
+
+pub fn isolate_trial_profile(){
+    if cfg!(feature="asr-trial") {
+        if let Some(base)=std::env::var_os("LOCALAPPDATA") {
+            let home=PathBuf::from(base).join("SoundQuill-ASR-Trial-20261017");
+            std::env::set_var("LOCALAPPDATA",&home);
+            std::env::set_var("WEBVIEW2_USER_DATA_FOLDER",home.join("WebView2"));
+        }
+    }
+}
+
 #[derive(Clone,Serialize,Deserialize)]
 pub struct Status {
     pub ready: bool,
@@ -104,7 +116,7 @@ impl Backend {
                         let url=event["url"].as_str().unwrap_or("");
                         let instance=event["instance"].as_str().unwrap_or("");
                         // Production uses the fixed, narrowly CSP-allowed port.
-                        if url!="http://127.0.0.1:8765" || instance.len()!=32 || !instance.bytes().all(|b|b.is_ascii_hexdigit()){
+                        if url!=API_URL || instance.len()!=32 || !instance.bytes().all(|b|b.is_ascii_hexdigit()){
                             backend.status=Status::error("本地后端就绪信息无效。诊断类别：invalid_ready。");backend.record("readiness","invalid_ready",None);
                             break;
                         }
@@ -193,6 +205,7 @@ pub fn start_desktop_backend()->Backend{
             if sidecar.is_file(){
                 let mut command=Command::new(sidecar);
                 candidate_environment(&mut command);
+                if cfg!(feature="asr-trial"){command.args(["--port","8766"]).env("SOUNDQUILL_ASR_TRIAL","20261017");}
                 command.env("SOUNDQUILL_DIAGNOSTICS_DIR",diagnostics_root());
                 command.current_dir(folder);
                 return Backend::launch(command,Duration::from_secs(15));
@@ -241,7 +254,7 @@ mod tests {
     fn python()->String{std::env::var("SOUNDQUILL_TEST_PYTHON").expect("Set the existing API Python path for lifecycle tests")}
     fn command(code:&str)->Command {
         let mut command=Command::new(python());
-        command.args(["-B","-c",code]);
+        command.args(["-B","-c",&code.replace("http://127.0.0.1:8765",API_URL)]);
         command
     }
     #[test]

@@ -293,3 +293,6 @@ R11用户状态与独立安装候选：0.1.9-r11 / SoundQuill R11 Candidate / co
 
 
 2026-10-16 报告目标修复：v4中间长度仅为精炼提示，回答仍核对来源及原max_output_bytes资源上限；实际merge输入和2N−1请求授权在发送前检查，超限保留完整分块，不截断或加发。安全失败草稿默认可读；历史v3首块须精确重建原计划才只读展示，永不标成全文。完成开篇在全文失败时保留，全文成功成为主结果。费用预算未配置，token留空费用上界未知；字节/超时不等于费用限制。本轮无新增模型调用；原生GUI/字幕叠加/200%缩放未验，不替换用户运行实例。验收契约见openspec/workflow-failure-and-opening-retention-20261016.md。
+
+
+2026-10-17 ASR独立试用：选择性集入aa59→f48f50f累积worker/helper/冻结资源和契约，保留52205db分析修复。试用构建使用Cargo asr-trial feature、VITE_SOUNDQUILL_ASR_TRIAL=1及tauri.asr-trial.conf.json，独立8766与资料家族；直接EXE亦先隔离，默认构建保持8765。实验复选框仅新Nano任务显式启用，默认/新文件关闭；job保存policy，经CLI传worker，续传沿原模式，环境变量不能隐式打开。实验期间无开篇增量，完成后显示全文。6秒quiet启发式、20秒上限、unsafe硬切后备及原始文字/时间保留，不宣称全片质量/提速。独立资料首次只接收用户填写的三个引擎路径，已有配置不覆盖，不导入旧设置或密钥；不自动下载模型。仅离线CPU/合成材料及自有窗口验收，新增真实识别/付费API0。独立便携程序以“启动听见-ASR试用.cmd”为入口；原版本可并行保留。详细架构和验收见openspec/asr-trial-integration-20261017.md。
