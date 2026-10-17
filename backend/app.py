@@ -12,10 +12,11 @@ import sys
 import shutil
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import quote
 from fastapi import FastAPI, File, UploadFile, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from .config import ROOT, DATA, ASR_WORKER, runtime_config, runtime_config_state, runtime_config_path, worker_config_snapshot, binary
 from .initialization import RuntimeSetupError
@@ -25,6 +26,7 @@ from .asr_process_observer import ObservedASR, safe_tool_output
 from .windows_asr_job import SuspendedASRProcess, OwnershipUnavailable
 from .asr_checkpoint import atomic_json, read_json, file_sha, durable_count, cancel_attempt, ProgressWatchdog
 from .transcript import normalize, render_srt, render_vtt
+from .subtitle_layout import subtitle_layout, render_subtitle_srt, render_subtitle_vtt
 from .media_integrity import prepare_audio,playback_media,AudioIntegrityError
 from .audio_proxy import AudioProxyService
 from .asr_options import boundary_policy,worker_boundary_args
@@ -967,13 +969,32 @@ def resume_job(identifier: str):
         return save(job)
 
 @app.get('/api/jobs/{identifier}/export/{extension}')
-def export(identifier: str, extension: str):
+def export(identifier: str, extension: str, layout: str = 'original'):
     job = lookup(identifier)
     if job['state'] != 'completed' or extension not in job['exports']:
         raise HTTPException(409,'任务未成功完成，或此格式没有可靠数据。')
     if extension not in ('txt','json','srt','vtt'):
         raise HTTPException(400,'未知导出格式。')
+    if layout not in ('original','reading') or layout == 'reading' and extension not in ('srt','vtt'):
+        raise HTTPException(400,'此格式不支持所选字幕布局。')
+    if layout == 'reading':
+        value = subtitle_layout(job['transcript'])
+        if value['status'] != 'ready':
+            raise HTTPException(409, {'code': value['status'], 'message': value['warnings'][0]})
+        content = render_subtitle_srt(value) if extension == 'srt' else render_subtitle_vtt(value)
+        suffix = '-近似时间' if value['approximate'] else ''
+        name = f'SoundQuill-{identifier[:8]}-按句字幕{suffix}.{extension}'
+        fallback = f'SoundQuill-{identifier[:8]}-reading' + ('-approximate' if value['approximate'] else '') + f'.{extension}'
+        return Response(content, media_type='application/x-subrip' if extension == 'srt' else 'text/vtt',
+                        headers={'Content-Disposition': f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(name)}'})
     return FileResponse(project_folder(job)/f'transcript.{extension}',filename=f'SoundQuill-{identifier[:8]}.{extension}')
+
+@app.get('/api/jobs/{identifier}/subtitles')
+def reading_subtitles(identifier: str):
+    job = lookup(identifier)
+    if job['state'] != 'completed':
+        raise HTTPException(409,'转写完成后才提供按句字幕。')
+    return subtitle_layout(job.get('transcript') or {})
 
 @app.get('/api/jobs/{identifier}/media')
 def job_media(identifier: str):

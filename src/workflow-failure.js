@@ -7,6 +7,7 @@ const reasons={report_budget_exceeded:'模型报告超过回答字节保护上�
  output_length:'模型达到输出 token 上限，回答尚未完整。',output_byte_limit:'回答达到应用 UTF-8 字节上限。',
  oversized_stream:'响应流达到应用字节上限。',oversized_event:'单个响应事件达到保护上限。',
  invalid_output_json:'未收到完整有效的 JSON 回答。',invalid_sse:'响应流格式无效。',incomplete_stream:'响应流中断，尚未完整接收。',
+ inconsistent_stream:'供应商在明确结束后继续输出正文，或返回矛盾的结束原因；回答保持失败，未发布。',
  stream_error:'供应商响应流报告错误。',content_filtered:'供应商未正常完成内容。',provider_finish_error:'供应商未正常完成回答。',
  credential_reflection:'回答触发凭据保护，内容未发布。',worker_start_failed:'分析工作器未能启动，未发送该阶段请求。',
  citation_mismatch:'引用不存在或引文与来源不匹配。',missing_citations:'结论缺少来源引用。',citation_limit:'引用数量超过保护上限。',

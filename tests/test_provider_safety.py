@@ -22,8 +22,10 @@ def configure(analysis,monkeypatch,factory):
     monkeypatch.setattr(service,'provider_factory',lambda:factory(service.api_config))
     sid=session(client,ids[0]);return service,client,ids[0],sid
 
-def sse(parts):
-    return ''.join('data: '+json.dumps({'choices':[{'delta':{'content':part}}]},ensure_ascii=False)+'\n\n' for part in parts)+'data: [DONE]\n\n'
+def sse(parts,finish=True):
+    body=''.join('data: '+json.dumps({'choices':[{'delta':{'content':part}}]},ensure_ascii=False)+'\n\n' for part in parts)
+    if finish:body+='data: '+json.dumps({'choices':[{'index':0,'delta':{},'finish_reason':'stop'}]})+'\n\n'
+    return body+'data: [DONE]\n\n'
 
 @pytest.mark.parametrize('encoding',['split','escaped','all-escaped','object-key','duplicate-key','nested-duplicate'])
 def test_reflected_key_never_reaches_delta_sqlite_or_replay(analysis,monkeypatch,encoding):

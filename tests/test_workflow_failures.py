@@ -29,7 +29,7 @@ def test_received_valid_json_above_advisory_target_is_retained_before_merge_pref
     assert [r['uncertainty'] for r in partial['verified_reports']]==['字'*2200]*2
     assert plan.coverage['report_budget_policy']=='advisory-target'
 
-@pytest.mark.parametrize('status,code',[(400,'http_error'),(429,'rate_limit')])
+@pytest.mark.parametrize('status,code',[(400,'http_error'),(429,'rate_limit'),(200,'inconsistent_stream')])
 def test_failed_phase_preserves_safe_metadata_not_exception_text(workflow,monkeypatch,status,code):
     w,_,jid,_,calls,payload,complete,*_=workflow;complete('合成资料。')
     factory=w.analysis.provider_factory

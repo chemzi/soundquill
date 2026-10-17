@@ -6,6 +6,7 @@ segments split only their text; every fragment retains its original time range.
 import hashlib,json,math
 from .summary import validate,SummaryValidationError
 from .analysis_budget import DEFAULTS,RANGES
+from . import citation_diagnostics as diagnostics
 
 DEFAULT_INPUT_BYTES=DEFAULTS['input_budget_bytes']
 MAX_SOURCE_CHARS=2000000
@@ -126,6 +127,14 @@ class AnalysisPlan:
         if pipeline_version==4:self.coverage.update(report_budget_policy='advisory-target',request_preflight='actual-serialized-UTF8-before-send',cost_budget='not-configured')
         signature={'pipeline_version':pipeline_version,'base':self.base,'chunks':self.chunks,'coverage':self.coverage,'template_version':template['version']}
         self.digest=hashlib.sha256(encode(signature).encode()).hexdigest()
+        # Offsets are diagnostic metadata only: never alter prompts or old plan digests.
+        self.chunk_ranges=[];offsets={key:0 for key in self.sources}
+        for chunk in self.chunks:
+            ranges=[]
+            for piece in chunk:
+                key=piece['id'];begin=offsets[key];end=begin+len(piece['text'])
+                ranges.append(dict(segment_id=key,start_char=begin,end_char=end));offsets[key]=end
+            self.chunk_ranges.append(ranges)
     def message(self,mode,**fields):
         payload=dict(self.base,mode=mode,**fields)
         return [{'role':'system','content':LEGACY_SYSTEM if self.pipeline_version==3 else SYSTEM},{'role':'user','content':encode(payload)}]
@@ -138,16 +147,16 @@ class AnalysisPlan:
         return scoped
     def checked(self,output,scoped,report_limit=None,allowed=None):
         return checked_report(output,scoped,self.final_report_budget,report_limit,allowed)
-    def execute(self,provider,cancel,stage,delta,checkpoint=lambda value:None):
+    def execute(self,provider,cancel,stage,delta,checkpoint=lambda value:None,diagnostic=lambda value:None,diagnostic_context=None):
         self.partial_result=None
-        try:return self._execute(provider,cancel,stage,delta,checkpoint)
+        try:return self._execute(provider,cancel,stage,delta,checkpoint,diagnostic,diagnostic_context or {})
         except Exception as error:
             if not getattr(error,'partial_result',None) and self.partial_result:
                 error.partial_result=self.partial_result
             raise
-    def _execute(self,provider,cancel,stage,delta,checkpoint):
+    def _execute(self,provider,cancel,stage,delta,checkpoint,diagnostic,diagnostic_context):
         calls=0;partials=[];verified_reports=[]
-        def request(messages,scope,limit,allowed=None):
+        def request(messages,scope,limit,allowed=None,ranges=None,phase='map',response_scope='source-chunk'):
             nonlocal calls
             if cancel.is_set():raise InterruptedError()
             actual=size(messages)
@@ -157,18 +166,55 @@ class AnalysisPlan:
             draft=[]
             def seen(value):draft.append(value);delta(value,calls)
             validating=False
+            def record(output=None,error=None,strict='not_run'):
+                # Diagnostics are additive and bounded. They cannot intercept a good answer.
+                try:
+                    metadata=getattr(error,'last_response_diagnostics',None) if error else None
+                    metadata=diagnostics.provider_diagnostics(metadata or getattr(provider,'last_response_diagnostics',None))
+                    partial=getattr(error,'partial',None) if error else None
+                    raw=partial.get('text') if isinstance(partial,dict) else ''.join(draft) or None
+                    secret=getattr(error,'code',None)=='credential_reflection'
+                    if secret:raw=None;output=None
+                    parse_issue=None
+                    if output is None and raw is not None:
+                        try:output=json.loads(raw)
+                        except (ValueError,TypeError):parse_issue='invalid_output_json'
+                    snapshot_digest=diagnostic_context.get('source_snapshot_digest')
+                    identity=dict(generation_id=diagnostic_context.get('generation_id'),call_index=calls,
+                        context=diagnostic_context.get('context','manual'),phase=phase,plan_digest=self.digest,
+                        source_snapshot_digest=snapshot_digest,response_sha256=diagnostics.response_digest(raw))
+                    binding=dict(kind='immutable-snapshot',digest=snapshot_digest,expected_digest=snapshot_digest)
+                    unavailable='credential_reflection' if secret else parse_issue or ('response_missing' if raw is None and output is None else None)
+                    report=diagnostics.empty_report(identity,binding,unavailable,metadata,response_scope) if unavailable else diagnostics.safe_report(
+                        output,self.sources,raw=raw,identity=identity,binding=binding,metadata=metadata,ranges=ranges,
+                        allowed=allowed,scope=response_scope,scope_known=True,max_claim_chars=self.final_report_budget)
+                    if error is not None and not validating:report['response']['completion']='incomplete'
+                    item=dict(call_index=calls,phase=phase,plan_digest=self.digest,source_snapshot_digest=snapshot_digest,
+                        response_sha256=diagnostics.response_digest(raw),response_scope=response_scope,scope_known=True,
+                        source_ranges=ranges,merge_allowed=allowed,request_bytes=actual,input_limit_bytes=self.budget,
+                        effective_limits={**{key:self.coverage[key] for key in DEFAULTS if key in self.coverage},
+                            'max_output_tokens':self.coverage.get('max_output_tokens_per_call')},
+                        provider=metadata,strict_validation_status=strict,validation_report=report)
+                    item['completion_status']=report['response']['completion']
+                    if raw is not None:item['raw_response']=raw
+                    diagnostic(item)
+                except Exception:pass
             try:
                 output=provider.generate_stream(messages,cancel,seen)
                 if cancel.is_set():raise InterruptedError()
                 validating=True
                 # The compression target is advisory. Only the declared answer
                 # resource cap and exact source checks can reject a response.
-                return self.checked(output,scope,self.final_report_budget,allowed)
+                result=self.checked(output,scope,self.final_report_budget,allowed)
+                record(output,strict='passed')
+                return result
             except Exception as error:
                 if validating:error.failure_stage='report_validation'
                 error.failure_call_index=calls
+                record(error=error,strict='failed' if validating else 'not_run')
                 partial=getattr(error,'partial',None)
                 if partial is None and draft and getattr(error,'code',None)!='credential_reflection':partial={'text':''.join(draft),'validated':False,'format':'json-draft'}
+                if isinstance(partial,dict):partial={**partial,'call_index':calls}
                 if partial or verified_reports:
                     candidate={'verified_reports':verified_reports.copy(),'completed_source_chunks':len(verified_reports),
                         'total_source_chunks':len(self.chunks),'draft':partial,'complete':False}
@@ -177,7 +223,9 @@ class AnalysisPlan:
         for index,chunk in enumerate(self.chunks):
             stage('chunk_analysis',index,len(self.chunks),phase='map',call_index=calls+1)
             limit=self.report_budget if len(self.chunks)>1 else self.final_report_budget
-            partials.append(request(self.message('map',sources=chunk,output_bytes=limit),self.scoped_sources(chunk),limit))
+            response_scope='full' if len(self.chunks)==1 and diagnostic_context.get('context')!='opening' else 'source-chunk'
+            partials.append(request(self.message('map',sources=chunk,output_bytes=limit),self.scoped_sources(chunk),limit,
+                ranges=self.chunk_ranges[index],response_scope=response_scope))
             verified_reports.append(partials[-1])
             candidate={'verified_reports':verified_reports.copy(),'completed_source_chunks':len(verified_reports),
                        'total_source_chunks':len(self.chunks),'draft':None,'complete':False}
@@ -198,7 +246,9 @@ class AnalysisPlan:
                 scope={key:self.sources[key] for key in allowed}
                 final=len(partials)==2;limit=self.final_report_budget if final else self.report_budget
                 stage('merge',completed,total,phase='reduce',level=level,call_index=calls+1)
-                next_level.append(request(self.message('merge',reports=reports,output_bytes=limit),scope,limit,allowed))
+                next_level.append(request(self.message('merge',reports=reports,output_bytes=limit),scope,limit,allowed,
+                    ranges=[dict(segment_id=key,start_char=0,end_char=len(self.sources[key]['text'])) for key in allowed],
+                    phase='reduce',response_scope='full' if final and diagnostic_context.get('context')!='opening' else 'source-chunk'))
                 completed+=1;stage('merge',completed,total,phase='reduce',level=level)
             partials=next_level
         if cancel.is_set():raise InterruptedError()

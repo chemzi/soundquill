@@ -57,7 +57,7 @@ export function reduceWorkflowEvent(doc,event){
  // Terminal events are wake-ups only. A formal answer comes from the saved GET document.
  return next;
 }
-export function workflowIntent(job,configuration,{requestId,correction=false,resume=false,template='analyst'}={}){
+export function workflowIntent(job,configuration,{requestId,correction=false,resume=false,template='summary'}={}){
  if(!configuration?.configured||configuration.text_upload_approved!==true||!configuration.destination_fingerprint)throw Error('请先配置分析服务并同意发送文字。');
  if(!requestId)throw Error('缺少本次用户操作标识。');
  return {request_id:requestId,attempt_id:job.asr_attempt_id??null,destination_fingerprint:configuration.destination_fingerprint,

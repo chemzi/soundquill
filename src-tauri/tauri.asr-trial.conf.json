@@ -1,5 +1,5 @@
 {
-  "productName":"SoundQuill ASR Trial 20261017",
+  "productName":"SoundQuill Reader Fix 20261017",
   "identifier":"com.soundquill.asrtrial20261017",
   "app":{"security":{"csp":"default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:8766; media-src 'self' blob: http://127.0.0.1:8766; img-src 'self' data: blob:"}},
   "build":{"beforeBuildCommand":"","beforeDevCommand":""},

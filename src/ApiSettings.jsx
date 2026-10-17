@@ -1,12 +1,12 @@
 import React,{useState,useEffect,useRef} from 'react';
 import Icon from './Icon';
 import {saveAnalysisSettings,settingsMessages} from './api-settings-state.js';
-import {resourceDefaults,resourceFields,loadedLimits,settingsLimits} from './analysis-settings-limits.js';
+import {resourceFields,loadedLimits,settingsLimits,recommendedLimits} from './analysis-settings-limits.js';
 const DEFAULT_URL='https://api.deepseek.com/v1',DEFAULT_MODEL='deepseek-v4-flash';
 export default function ApiSettings({request}){
- const [limits,setLimits]=useState({...resourceDefaults,max_output_tokens:''}),[approved,setApproved]=useState(false),[savedTokens,setSavedTokens]=useState(null);
+ const [limits,setLimits]=useState(()=>loadedLimits({})),[approved,setApproved]=useState(false),[savedTokens,setSavedTokens]=useState(null),[recommended,setRecommended]=useState(()=>recommendedLimits()),[effective,setEffective]=useState({});
  const [url,setUrl]=useState(DEFAULT_URL),[model,setModel]=useState(DEFAULT_MODEL),[key,setKey]=useState(''),[feedback,setFeedback]=useState('loading'),[busy,setBusy]=useState(false),[configured,setConfigured]=useState(false);
- const sequence=useRef(0),saveLock=useRef(false),mounted=useRef(true);
+ const sequence=useRef(0),saveLock=useRef(false),mounted=useRef(true),editedLimits=useRef(new Set());
  const [endpoint,setEndpoint]=useState(''),[normalized,setNormalized]=useState(false);
  useEffect(()=>{
   mounted.current=true;
@@ -17,19 +17,20 @@ export default function ApiSettings({request}){
     const value=await request('/api/settings/analysis');
     if(!mounted.current||revision!==sequence.current)return;
     setUrl(value.base_url||DEFAULT_URL);setModel(value.model||DEFAULT_MODEL);setConfigured(value.configured);setApproved(!!value.text_upload_approved);
-    setLimits(loadedLimits(value));setSavedTokens(value.max_output_tokens??null);setFeedback(value.configured?'loaded':'empty');
+    setLimits(loadedLimits(value));editedLimits.current.clear();setRecommended(recommendedLimits(value));setEffective(value.effective_limits||value);setSavedTokens(value.max_output_tokens??null);setFeedback(value.configured?'loaded':'empty');
    }catch{if(mounted.current&&revision===sequence.current)setFeedback('unavailable');}
   };
   load();window.addEventListener('soundquill-session',load);
   return()=>{mounted.current=false;++sequence.current;window.removeEventListener('soundquill-session',load);};
  },[request]);
  function dirty(){++sequence.current;setFeedback('dirty');setEndpoint('');setNormalized(false);}
+ function changeLimit(name,value){dirty();editedLimits.current.add(name);setLimits(current=>({...current,[name]:value}));}
  async function save(event){
   event.preventDefault();if(saveLock.current)return;
   saveLock.current=true;++sequence.current;setBusy(true);
   try{
-   const value=await saveAnalysisSettings(request,{base_url:url.trim(),model:model.trim(),api_key:key,...settingsLimits(limits),allow_text_upload:approved},state=>{if(mounted.current)setFeedback(state);});
-   if(value&&mounted.current){setEndpoint(key&&value.completion_url.includes(key)?'':value.completion_url);setNormalized(value.url_normalized===true);setKey('');setUrl(value.base_url||url.trim());setConfigured(value.configured);setApproved(!!value.text_upload_approved);setLimits(loadedLimits(value));setSavedTokens(value.max_output_tokens??null);window.dispatchEvent(new Event('soundquill-api-configured'));}
+   const value=await saveAnalysisSettings(request,{base_url:url.trim(),model:model.trim(),api_key:key,...settingsLimits(limits,editedLimits.current),allow_text_upload:approved},state=>{if(mounted.current)setFeedback(state);});
+   if(value&&mounted.current){setEndpoint(key&&value.completion_url.includes(key)?'':value.completion_url);setNormalized(value.url_normalized===true);setKey('');setUrl(value.base_url||url.trim());setConfigured(value.configured);setApproved(!!value.text_upload_approved);setLimits(loadedLimits(value));editedLimits.current.clear();setRecommended(recommendedLimits(value));setEffective(value.effective_limits||value);setSavedTokens(value.max_output_tokens??null);window.dispatchEvent(new Event('soundquill-api-configured'));}
   }finally{saveLock.current=false;if(mounted.current)setBusy(false);}
  }
  const failed=['failed','unavailable'].includes(feedback);
@@ -42,14 +43,14 @@ export default function ApiSettings({request}){
     <label>模型<input required value={model} onChange={e=>{dirty();setModel(e.target.value);setApproved(false);}} placeholder="服务商提供的模型名" autoComplete="off"/></label>
     <label>本次服务 API 密钥<input type="password" required={!configured} autoComplete="off" value={key} onChange={e=>{dirty();setKey(e.target.value);}} placeholder={configured?'留空保留本次密钥':'仅在本次服务内存保存'}/></label>
     <details className="budget-settings"><summary>可选模型参数</summary>
-     <label>每次最大输出 token（可留空）<input type="number" min="1" max="262144" step="1" value={limits.max_output_tokens} onChange={e=>{dirty();setLimits({...limits,max_output_tokens:e.target.value});}} placeholder="未设置：由服务商决定"/></label>
+     <label>每次最大输出 token（可留空）<input name="max_output_tokens" type="number" min="1" max="262144" step="1" value={limits.max_output_tokens} onChange={e=>changeLimit('max_output_tokens',e.target.value)} placeholder="未设置：由服务商决定"/></label>
      {savedTokens!==null&&<p className="settings-note">已保存值：{savedTokens} token。历史记录无法区分手动填写与旧版自动填入；保留原值，可自行清空后保存。</p>}
      <p className="settings-note">留空后请求省略 max_tokens；采样温度也不指定，使用服务商默认。默认不代表无限、最优或费用上限；具体模型可能拒绝不支持的值。应用接受 1–262144 token，服务商上限可能更低。</p>
      <p className="settings-note">短合成文字测试参考：512 token，仅用于控制短测开销，不是通用质量建议。只有点击应用并保存才会设置。</p>
-     <button type="button" onClick={()=>{dirty();setLimits({...limits,max_output_tokens:'512'});}}>应用短测参考 512 token</button>
+     <button type="button" onClick={()=>changeLimit('max_output_tokens','512')}>应用短测参考 512 token</button>
      <p className="settings-note">Groq qwen/qwen3.8-27b 官方输出上限为 16384 token（2026-10-16核对）；旧值 32768 会超过该上限。<a href="https://console.groq.com/docs/model/qwen/qwen3.8-27b" target="_blank" rel="noreferrer">模型说明</a></p>
     </details>
-    <details className="budget-settings"><summary>应用资源保护（必填）</summary>{resourceFields.map(([name,label,min,max])=><label key={name}>{label}<input type="number" min={min} max={max} step="1" required value={limits[name]} onChange={e=>{dirty();setLimits({...limits,[name]:e.target.value});}}/></label>)}<p className="settings-note">这些值是应用工程保护策略，尚无跨模型性能校准，并非服务商推荐。输入按序列化消息的 UTF-8 字节计量，不是上下文 token；全文自动分块。回答字节、流字节及总/空闲超时始终生效，达到上限会停止并保留安全部分，不会自动重试。</p></details>
+    <details className="budget-settings"><summary>高级资源限制（可留空）</summary>{resourceFields.map(([name,label,min,max])=><label key={name}>{label}<input name={name} type="number" min={min} max={max} step="1" value={limits[name]} placeholder={`参考 ${recommended[name]}`} onChange={e=>changeLimit(name,e.target.value)}/>{Number.isFinite(effective[name])&&<small>当前生效：{effective[name]}</small>}</label>)}<p className="settings-note">留空继承应用保护；参考数字不会自动填入或保存。已有覆盖值原样保留，只有编辑并清空后保存才移除。资源限制不是费用预算；输入按 UTF-8 字节计量，不是上下文 token。达到保护上限会停止并保留安全部分，不会自动重试。</p></details>
     <label className="upload-approval"><input type="checkbox" checked={approved} onChange={e=>{dirty();setApproved(e.target.checked);}}/><span>同意之后点击发送或一键角色，将当前项目范围的转写、问题、模板及相关对话发送至上述 API。仅发送文字，不上传音视频。更改目的地或取消同意后，停止新分析。</span></label>
     <button className="select" disabled={busy} type="submit">{busy?'正在保存…':'保存分析设置'}</button>
     <p className="settings-note">预算下次打开仍保留。密钥与发送同意仅留本次服务内存，服务重启需重新输入。</p>

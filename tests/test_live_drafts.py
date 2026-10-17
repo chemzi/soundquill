@@ -9,7 +9,7 @@ def test_first_safe_json_fragment_arrives_before_delayed_remainder():
     seen=[];times=[];start=time.monotonic()
     class Bytes(httpx.AsyncByteStream):
         async def __aiter__(self):
-            yield sse([first]).split('data: [DONE]')[0].encode()
+            yield sse([first],finish=False).split('data: [DONE]')[0].encode()
             assert seen and time.monotonic()-start<.2
             await asyncio.sleep(.25)
             yield sse([last]).encode()
@@ -35,7 +35,7 @@ def test_late_credential_is_quarantined_even_when_split_one_character_at_a_time(
     secret=''.join('\\u%04x'%ord(c) for c in KEY) if escaped else KEY
     class Bytes(httpx.AsyncByteStream):
         async def __aiter__(self):
-            for part in [prefix,*secret,'"}']:yield sse([part]).split('data: [DONE]')[0].encode()
+            for part in [prefix,*secret,'"}']:yield sse([part],finish=False).split('data: [DONE]')[0].encode()
             yield b'data: [DONE]\n\n'
     provider=OpenAICompatibleProvider('https://example.invalid/v1','mock',KEY,transport=httpx.MockTransport(lambda req:httpx.Response(200,stream=Bytes())))
     seen=[]
@@ -54,7 +54,7 @@ def test_incremental_sqlite_events_remain_provisional_until_citation_validation(
     content=json.dumps(report,ensure_ascii=False);split=content.index('下周')
     class Bytes(httpx.AsyncByteStream):
         async def __aiter__(self):
-            yield sse([content[:split]]).split('data: [DONE]')[0].encode();entered.set()
+            yield sse([content[:split]],finish=False).split('data: [DONE]')[0].encode();entered.set()
             while not released.is_set():await asyncio.sleep(.01)
             yield sse([content[split:]]).encode()
     service,client,project,sid=configure(analysis,monkeypatch,lambda config:OpenAICompatibleProvider(**config,transport=httpx.MockTransport(lambda req:httpx.Response(200,stream=Bytes()))))

@@ -12,6 +12,7 @@ MESSAGES={
  'rate_limit':'供应商限流，未自动重试。','connection_failed':'连接中断或无数据等待超时。',
  'request_timeout':'请求达到应用总时限。','invalid_output_json':'未收到完整有效的JSON回答。',
  'invalid_sse':'响应流格式无效。','stream_error':'供应商响应流报告错误。',
+ 'inconsistent_stream':'供应商结束后的响应内容或结束原因不一致，回答保持未验证。',
  'output_length':'模型达到输出token上限，回答尚未完整。','output_byte_limit':'回答达到应用UTF8字节上限。',
  'oversized_stream':'响应流达到应用字节上限。','oversized_event':'单个响应事件达到保护上限。',
  'incomplete_stream':'响应流中断，尚未完整接收。','content_filtered':'供应商未正常完成内容。',
@@ -26,7 +27,7 @@ def failure_details(error,stage='preparation'):
     if not isinstance(code,str) or code not in MESSAGES:code='analysis_failed'
     selected=getattr(error,'failure_stage',None)
     if not isinstance(selected,str) or selected not in STAGES:
-        selected='provider_response' if code in ('http_error','authentication','rate_limit','connection_failed','request_timeout') else 'output_parsing' if code in ('invalid_output_json','invalid_sse','incomplete_stream') else stage
+        selected='provider_response' if code in ('http_error','authentication','rate_limit','connection_failed','request_timeout','inconsistent_stream') else 'output_parsing' if code in ('invalid_output_json','invalid_sse','incomplete_stream') else stage
     value={'error_code':code,'error_message':MESSAGES[code],'failure_stage':selected if selected in STAGES else 'preparation'}
     status=getattr(error,'http_status',None)
     value['http_status']=status if type(status) is int and 100<=status<=599 else None

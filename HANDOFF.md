@@ -1,5 +1,21 @@
 # SoundQuill v0.1.0 — 2026-10-11
 
+## 2026-10-17 字幕与摘要阅读修复
+
+在31ae5a2上增加独立字幕投影、逐条严格引用诊断、provider结束证据和阅读界面简化。字幕父ID按原数组生成，与original_sources/sourceSegments一致，子cue记录字符/token范围；动态字幕GET和`export/{srt|vtt}?layout=reading`沿用原会话鉴权，默认原导出不变。原任务和transcript不重写；缺词时间才明确近似，重叠或不能表示的时间返回状态并保留原导出。主界面/播放器使用同一投影，跨切点搜索仍匹配父段且原文定位anchor唯一。
+
+`citation_diagnostics`独立于正式严格校验，保存不可变最小snapshot和按call范围/来源身份，私有字段不随常规HTTP/SSE公开。保留所有point/citation原索引、原因、计数和明确省略区间；matched完整point可读，失败项可定位，超过详情预算可鉴权逐点本机读取。16MiB snapshot/2MiB报告/32MiB generation/4MiB公开诊断是附加详情预算，容量不足不阻止原分析。旧结果/草稿/事件不改，旧sidecar缺结束证据保持completion unknown，不因JSON闭合而成为全文完成。
+
+provider固定choice 0，必须有明确stop；完成后正文冻结，最多2秒/64KiB且受剩余全局保护约束的尾读仅取已返回usage，不新增stream_options或默认max_tokens。结束原因、传输状态、JSON解析分开，length、仅DONE、EOF、矛盾尾帧和取消不会冒充正常完成。元数据按call隔离，只保存白名单，凭据反射门禁不变。
+
+默认模板为summary v2；只有有依据的实际行动才列待办。JSON/重复资源说明折叠，明确开启按钮不削弱后端目的地/计划/来源和同意检查。新数字空白显示，resource_overrides区分effective_limits；省略保留、显式清空删除，保存其他设置不会改历史数字。
+
+验证：核心147项、provider相关101项与后续边界39项、UI37项、字幕原41项及canonical补修3项、字幕HTTP4项、前端集成13项通过，存在交集不相加；Vite构建通过。未新增外部API或ASR调用，worker/checkpoint/媒体完整性文件保持31ae字节。两轮方案复核最终PASS，最终代码复核和冻结/原生/下载回读由独立交付凭据记录，不预先声称通过。
+
+用户确认历史可见后，借现有原生UI只读取得两条失败JSON草稿并仅存本机私有证据；当前来源核对能解释具体不匹配项，但当时请求snapshot/source digest/finish_reason/usage仍缺，不能据此确定原始错位或截断原因。当前实例不关闭、不提取会话token、不绕过401，私人视频/转写/回答/profile/凭据不入交付包。
+
+独立便携目录/启动器和窗口标明“字幕与摘要修复”，仍用原试用身份、资料家族和8766；无配置迁移，旧版保留。用户实例占用端口时不得附着或强停冒充自有原生验收。完整契约见openspec/reader-usability-and-citation-diagnostics-20261017.md。
+
 ## 2026-10-17 ASR试用版引擎发现回归补修
 
 5ab4eeb将包内引擎提示清空且隔离了旧提示位置，导致已有本地引擎不再自动定位。现恢复原LOCALAPPDATA下SoundQuill-R11/runtime.json、SoundQuill/runtime.json及包内runtime-hints有限候选；只取ENGINE_FIELDS，不扫盘/导入旧任务或API密钥。本地安装路径仅由构建时显式非敏感hints输入提供，不进通用代码。有效本版配置优先不改字节；失效可回退并可见提示，ASR与已关闭旧摘要调用均将同次解析的引擎值写入每次唯一快照，避免Python和child配置漂移。

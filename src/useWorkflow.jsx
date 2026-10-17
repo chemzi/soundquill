@@ -14,5 +14,10 @@ export default function useWorkflow(job,request,authorizedFetch){
   return()=>{current.dispose();if(client.current===current)client.current=null;};},[job?.id,job?.asr_attempt_id,request,authorizedFetch]);
  useEffect(()=>{client.current?.updateJob(job);},[job]);
  return {...value,arm:(configuration,options)=>client.current.arm(configuration,options),cancel:()=>client.current.cancel(),
-  decide:(id,decision)=>client.current.decide(id,decision),refresh:()=>client.current.start()};
+  decide:(id,decision)=>client.current.decide(id,decision),refresh:()=>client.current.start(),
+  readDiagnosticPoint:(phase,index,callIndex)=>{
+   if(!job||!['opening','full','correction'].includes(phase)||!Number.isInteger(index)||index<0)return Promise.reject(Error('诊断定位无效。'));
+   const params=new URLSearchParams();if(Number.isInteger(callIndex)&&callIndex>0)params.set('call_index',String(callIndex));
+   return request(`/api/jobs/${job.id}/analysis-workflow/phases/${phase}/diagnostics/points/${index}${params.size?'?'+params:''}`);
+  }};
 }

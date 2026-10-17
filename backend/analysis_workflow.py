@@ -14,6 +14,7 @@ from .long_analysis import AnalysisPlan,original_sources,checked_report,SYSTEM
 from .analysis_budget import budgets
 from .workflow_errors import failure_details
 from .correction_proposals import validate_proposals,overlay
+from . import citation_diagnostics as diagnostics
 
 class AnalysisWorkflow:
     def __init__(self,data,lookup,folder,analysis,watch=True):
@@ -49,7 +50,18 @@ class AnalysisWorkflow:
         if doc is None:return {'armed':False}
         result=copy.deepcopy(doc)
         self.retained_opening(doc,result)
-        for value in result['phases'].values():value.pop('source_snapshot',None)
+        extra=0
+        for phase in ('full','opening','correction'):
+            value=result['phases'][phase]
+            if phase in ('full','opening'):
+                value=diagnostics.public_document(value,context=phase,public_limit=max(4096,diagnostics.PUBLIC_BYTES-extra-4096))
+                report=value['validation_report'];addition=diagnostics.size(report)+diagnostics.size(value.get('call_diagnostics',[]))
+                if extra+addition>diagnostics.PUBLIC_BYTES:
+                    value['validation_report']=diagnostics.compact_report(report,'public_diagnostic_limit')
+                    value.pop('call_diagnostics',None);value['details_omitted_reason']='public_diagnostic_limit'
+                    addition=diagnostics.size(value['validation_report'])
+                extra+=addition
+            value.pop('source_snapshot',None);result['phases'][phase]=value
         result.pop('request',None)
         return result
     def retained_opening(self,doc,result):
@@ -98,7 +110,7 @@ class AnalysisWorkflow:
             if job.get('state') not in ('queued','running','completed'):raise HTTPException(409,'任务已停止，不能自动分析。')
             request=payload.get('request_id');fingerprint=payload.get('destination_fingerprint')
             if not isinstance(request,str) or not 0<len(request)<=100 or payload.get('allow_text_upload') is not True or not self.authorized(fingerprint):raise HTTPException(409,'请明确授权当前项目开篇、全文和可选纠错向已配置目的地发送文字。')
-            template=payload.get('full_template_id','analyst')
+            template=payload.get('full_template_id','summary')
             intent={'request_id':request,'destination_fingerprint':fingerprint,'attempt_id':payload.get('attempt_id'),
                     'full_template_id':template,'correction_enabled':payload.get('correction_enabled') is True}
             previous=self.load(identifier)
@@ -190,6 +202,7 @@ class AnalysisWorkflow:
         if entry['reserved']:return
         generation=uuid.uuid4().hex;entry.update(reserved=True,state='queued',generation_id=generation,attempt_id=doc['attempt_id'],
             input_revision=value['revision'],source_snapshot=copy.deepcopy(value['transcript']),
+            source_snapshot_digest=diagnostics.digest(value['transcript']),
             scope=phase,source_char_count=value.get('stable_char_count'),result=None,draft=None,partial_result=None)
         self.save(doc,'analysis_queued',phase=phase,generation_id=generation,input_revision=value['revision'],provisional_scope=phase=='opening')
         cancel=threading.Event();run={'cancel':cancel,'generation':generation,'attempt':doc['attempt_id']}
@@ -277,7 +290,13 @@ class AnalysisWorkflow:
                         self.save(current,'analysis_checkpoint',phase=phase,generation_id=run['generation'],
                             completed_source_chunks=value['completed_source_chunks'],total_source_chunks=value['total_source_chunks'])
                 execution_step='analysis_processing'
-                result=plan.execute(provider,run['cancel'],stage,delta,checkpoint)
+                def diagnostic(value):
+                    with self.lock:
+                        current=self._current(identifier,phase,run);entry=current['phases'][phase]
+                        diagnostics.retain_call(entry,value,plan.coverage['max_api_calls'])
+                        self.save(current)
+                result=plan.execute(provider,run['cancel'],stage,delta,checkpoint,diagnostic,
+                    {'generation_id':run['generation'],'context':phase,'source_snapshot_digest':entry.get('source_snapshot_digest')})
                 result.update(analysis_scope=phase,source_complete=phase=='full',provisional_scope=phase=='opening')
             with self.lock:
                 current=self._current(identifier,phase,run);entry=current['phases'][phase]
@@ -301,6 +320,20 @@ class AnalysisWorkflow:
     def events(self,identifier,after):
         self.job(identifier)
         with self.db() as con:return [json.loads(r[0]) for r in con.execute('SELECT document FROM workflow_events WHERE job=? AND seq>? ORDER BY seq LIMIT 256',(identifier,after))]
+    def diagnostic_point(self,identifier,phase,point_index,call_index=None):
+        if phase not in ('opening','full'):raise HTTPException(404,'分析阶段不存在。')
+        self.job(identifier)
+        with self.lock:doc=self.load(identifier)
+        if not doc:raise HTTPException(404,'自动分析记录不存在。')
+        entry=doc['phases'][phase];raw=None
+        selected=call_index
+        if selected is None and entry.get('call_diagnostics'):selected=entry['call_diagnostics'][-1]['call_index']
+        if selected is not None:
+            with self.db() as con:
+                rows=con.execute("SELECT json_extract(document,'$.text') FROM workflow_events WHERE job=? AND json_extract(document,'$.workflow_id')=? AND json_extract(document,'$.attempt_id')=? AND json_extract(document,'$.generation_id')=? AND json_extract(document,'$.phase')=? AND json_extract(document,'$.type')='analysis_delta' AND json_extract(document,'$.call_index')=? ORDER BY seq",(identifier,doc['workflow_id'],doc['attempt_id'],entry.get('generation_id'),phase,selected)).fetchall()
+            raw=''.join(row[0] for row in rows if isinstance(row[0],str)) or None
+        try:return diagnostics.report_for_document(entry,context=phase,point_index=point_index,call_index=call_index,raw_fallback=raw)
+        except IndexError:raise HTTPException(404,'原回答没有该条要点。') from None
     def corrections(self,identifier):
         job=self.job(identifier)
         with self.lock:
@@ -346,6 +379,9 @@ def install_workflow(app,data,lookup,folder,analysis):
     def arm(identifier:str,payload:dict):return service.arm(identifier,payload)
     @app.get('/api/jobs/{identifier}/analysis-workflow')
     def status(identifier:str):return service.read(identifier)
+    @app.get('/api/jobs/{identifier}/analysis-workflow/phases/{phase}/diagnostics/points/{point_index}')
+    def diagnostic_point(identifier:str,phase:str,point_index:int,call_index:int|None=None):
+        return service.diagnostic_point(identifier,phase,point_index,call_index)
     @app.post('/api/jobs/{identifier}/analysis-workflow/cancel')
     def cancel(identifier:str):return service.cancel(identifier)
     @app.get('/api/jobs/{identifier}/analysis-workflow/events')

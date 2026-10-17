@@ -22,9 +22,11 @@ from .asr_checkpoint import atomic_json,read_json
 from .revalidation import recovery_key,revalidate_received,revalidate_received_chunk
 from .analysis_budget import DEFAULTS,budgets
 from .workflow_errors import failure_details
+from .analysis_preferences import merge_resource_overrides,describe_resource_limits
+from . import citation_diagnostics as diagnostics
 
 BUILTINS=(('analyst','分析','提炼观点、论据与联系，区分资料事实和推断。'),
-          ('summary','摘要','概括主题、章节与核心要点，保留原文依据。'),
+          ('summary','摘要','总结视频主题、核心观点及其原文依据，按内容自然组织；仅在原文明示任务或下一步时列行动项，不适用则省略，不写“无待办”占位。'),
           ('review','审核','审核内容中的事实陈述、证据与结论是否一致；标出来源不足、矛盾、遗漏及需要人工核实的风险，不虚构证据或作合规认证。'),
           ('challenge','质疑','审视论据缺口、隐含前提及不确定性，不虚构反证。'))
 ACTIVE=('queued','running','cancelling')
@@ -54,7 +56,9 @@ class AnalysisService:
     def configuration(self):
         with self.lock:
             self.load_preferences()
-            value={**DEFAULTS,**self.preferences,**{k:v for k,v in self.api_config.items() if k!='api_key'}}
+            described=describe_resource_limits(self.preferences)
+            described['effective_limits']=budgets({**self.preferences,**self.api_config})
+            value={**self.preferences,**{k:v for k,v in self.api_config.items() if k!='api_key'},**described['effective_limits'],**described}
             value.update(provider='openai-compatible',configured=bool(self.api_config.get('api_key')),auth_source='session-memory',persistent=False,preferences_persistent=True)
             if value.get('base_url') and value.get('model'):value['destination_fingerprint']=hashlib.sha256((value['base_url'].rstrip('/')+'\n'+value['model']).encode()).hexdigest()
             value['text_upload_approved']=bool(value.get('configured') and self.approved_destination==value.get('destination_fingerprint'))
@@ -66,14 +70,14 @@ class AnalysisService:
             normalized,was_completion_url=normalize_base_url(payload.get('base_url'),payload.get('model'))
             same_destination=normalized==self.api_config.get('base_url') and payload.get('model','').strip()==self.api_config.get('model')
             key=payload.get('api_key') or (self.api_config.get('api_key') if same_destination else None)
-            limits=budgets({**self.preferences,**payload})
+            overrides=merge_resource_overrides(self.preferences,payload);limits=budgets(overrides)
         provider=OpenAICompatibleProvider(normalized,payload.get('model'),key,**limits)
         try:provider.check_ready()
         except (ValueError,RuntimeError) as error:raise HTTPException(400,str(error))
         finally:provider.close()
         with self.lock:
             self.api_config=dict(base_url=provider.base_url,model=provider.model,api_key=key,**limits)
-            self.preferences={k:v for k,v in self.api_config.items() if k!='api_key'}
+            self.preferences=dict(base_url=provider.base_url,model=provider.model,**overrides)
             with self.db() as con:con.execute('INSERT OR REPLACE INTO analysis_settings VALUES (1,?)',(encode(self.preferences),))
             if payload.get('allow_text_upload') is True:self.approved_destination=provider.fingerprint
             elif payload.get('allow_text_upload') is False or not same_destination:self.approved_destination=None
@@ -91,7 +95,7 @@ class AnalysisService:
                 yield con
         finally:con.close()
     def templates(self):
-        builtins=[dict(id=k,name=n,body=b,kind=k,version=2 if k=='review' else 1,editable=False) for k,n,b in BUILTINS]
+        builtins=[dict(id=k,name=n,body=b,kind=k,version=2 if k in ('review','summary') else 1,editable=False) for k,n,b in BUILTINS]
         with self.db() as con:custom=[json.loads(row[0]) for row in con.execute('SELECT document FROM prompt_templates ORDER BY rowid')]
         return builtins+custom
     def template(self,identifier):
@@ -130,12 +134,24 @@ class AnalysisService:
     def turns(self,project,session):
         self.session(project,session)
         with self.db() as con:values=[json.loads(row[0]) for row in con.execute('SELECT document FROM chat_turns WHERE project=? AND session=? ORDER BY rowid',(project,session))]
-        return [self.with_revalidation(project,value) for value in values]
+        result=[];remaining=diagnostics.PUBLIC_BYTES
+        for index,value in enumerate(values):
+            # Leave room for later compact identities/counts before spending
+            # the shared allowance on the earlier reports' detailed points.
+            allowance=max(0,remaining-4096*(len(values)-index-1))
+            public=diagnostics.limit_public_diagnostics(self.with_revalidation(project,value),allowance)
+            remaining-=diagnostics.public_diagnostic_size(public)
+            result.append(public)
+        return result
     def generation(self,project,identifier):
+        return self.with_revalidation(project,self.raw_generation(project,identifier))
+    def raw_generation(self,project,identifier):
         self.project(project)
         with self.db() as con:row=con.execute('SELECT document FROM chat_turns WHERE id=? AND project=?',(identifier,project)).fetchone()
         if not row:raise HTTPException(404,'当前项目中没有此生成。')
-        return self.with_revalidation(project,json.loads(row[0]))
+        return json.loads(row[0])
+    def public_document(self,project,document):
+        return diagnostics.public_document(document,self.lookup(project).get('transcript'),'manual')
     def revalidation_path(self,project,document):
         key=recovery_key(document)
         return self.folder(self.project(project))/'revalidated-results'/(key+'.json') if key else None
@@ -150,14 +166,33 @@ class AnalysisService:
         if isinstance(saved,dict):
             job=self.lookup(project);current=(job or {}).get('transcript')
             try:expected=revalidate_received(document,current)
-            except (ValueError,TypeError):return document
+            except (ValueError,TypeError):return self.public_document(project,document)
             if all(saved.get(key)==value for key,value in expected.items()):
                 document['local_revalidation']=saved
-        return document
+            else:
+                # Older sidecars lack completion diagnostics; recheck every old
+                # value, then add the new limitation only to this read-only view.
+                legacy={key:value for key,value in expected.items() if key!='validation_report'}
+                legacy['result']={key:value for key,value in expected['result'].items() if key not in ('source_complete','completion_status')}
+                if all(saved.get(key)==value for key,value in legacy.items()):
+                    document['local_revalidation']={**saved,'result':expected['result'],'validation_report':expected['validation_report']}
+        return self.public_document(project,document)
+    def diagnostic_point(self,project,identifier,point_index,call_index=None):
+        document=self.raw_generation(project,identifier)
+        raw=None
+        selected=call_index
+        if selected is None and document.get('call_diagnostics'):selected=document['call_diagnostics'][-1]['call_index']
+        # Events are existing local evidence, never another request. Bind one call only.
+        if selected is not None and any(item.get('call_index')==selected for item in document.get('call_diagnostics',[])):
+            with self.db() as con:
+                rows=con.execute("SELECT json_extract(document,'$.text') FROM generation_events WHERE project=? AND generation=? AND json_extract(document,'$.type')='delta' AND json_extract(document,'$.call_index')=? ORDER BY seq",(project,identifier,selected)).fetchall()
+            raw=''.join(row[0] for row in rows if isinstance(row[0],str)) or None
+        try:return diagnostics.report_for_document(document,self.lookup(project).get('transcript'),'manual',point_index,call_index,raw)
+        except IndexError:raise HTTPException(404,'原回答没有该条要点。') from None
     def revalidate(self,project,identifier):
         with self.lock:
-            document=self.generation(project,identifier);job=self.project(project)
-            try:result=revalidate_received(document,job['transcript'])
+            raw_document=self.raw_generation(project,identifier);document=self.with_revalidation(project,raw_document);job=self.project(project)
+            try:result=revalidate_received(raw_document,job['transcript'])
             except ValueError as error:raise HTTPException(409,str(error)) from None
             result['revalidated_at']=datetime.now(timezone.utc).isoformat()
             path=self.revalidation_path(project,document)
@@ -175,7 +210,7 @@ class AnalysisService:
         event.update(seq=run['seq'],type=kind,timestamp=datetime.now(timezone.utc).isoformat(),elapsed_s=round(time.monotonic()-run['began'],3),**fields)
         with self.db() as con:con.execute('INSERT INTO generation_events VALUES (?,?,?,?)',(doc['generation_id'],doc['project_id'],run['seq'],encode(event)))
     def events(self,project,identifier,after):
-        self.generation(project,identifier)
+        self.raw_generation(project,identifier)
         with self.db() as con:return [json.loads(row[0]) for row in con.execute('SELECT document FROM generation_events WHERE generation=? AND project=? AND seq>? ORDER BY seq LIMIT 256',(identifier,project,after))]
     def terminal(self,run,kind,**fields):
         run['seq']+=1;doc=run['document'];event={k:doc[k] for k in ('project_id','session_id','turn_id','generation_id')}
@@ -202,12 +237,12 @@ class AnalysisService:
     def start(self,project,session,payload):
         self.session(project,session)
         question=text(payload.get('question'),'问题',4000);request_id=text(payload.get('request_id'),'请求标识',100)
-        original=dict(question=question,template_id=payload.get('template_id','analyst'),template_version=payload.get('template_version'),allow_text_upload=payload.get('allow_text_upload'),consent_mode=payload.get('consent_mode'),destination_fingerprint=payload.get('destination_fingerprint'),transcript_digest=payload.get('transcript_digest'),analysis_plan_digest=payload.get('analysis_plan_digest'))
+        original=dict(question=question,template_id=payload.get('template_id','summary'),template_version=payload.get('template_version'),allow_text_upload=payload.get('allow_text_upload'),consent_mode=payload.get('consent_mode'),destination_fingerprint=payload.get('destination_fingerprint'),transcript_digest=payload.get('transcript_digest'),analysis_plan_digest=payload.get('analysis_plan_digest'))
         with self.lock:
             with self.db() as con:existing=con.execute('SELECT payload,document FROM chat_turns WHERE project=? AND session=? AND request_id=?',(project,session,request_id)).fetchone()
             if existing:
                 if existing[0]!=encode(original):raise HTTPException(409,'相同请求标识的内容不一致。')
-                return json.loads(existing[1])
+                return self.public_document(project,json.loads(existing[1]))
             history=self.turns(project,session)
             if any(turn['state'] in ACTIVE for turn in history):raise HTTPException(409,'此会话已有分析任务。')
             template=self.template(original['template_id'])
@@ -225,6 +260,7 @@ class AnalysisService:
                 provider.close();raise HTTPException(409,'请先确认本项目文字范围及当前API目的地；未发送内容。')
             identifier=uuid.uuid4().hex
             document=dict(project_id=project,session_id=session,turn_id=identifier,generation_id=identifier,request_id=request_id,question=question,template_snapshot=template.copy(),transcript_digest=digest,analysis_plan_digest=plan.digest,model=provider.model,model_digest=getattr(provider,'model_digest',None),destination=getattr(provider,'base_url',None),state='queued',stage='waiting_gpu',coverage=coverage,result=None,error=None)
+            diagnostics.save_snapshot(document,job['transcript'])
             run=dict(document=document,provider=provider,plan=plan,cancel=threading.Event(),seq=0,began=time.monotonic())
             run['thread']=threading.Thread(target=self.work,args=(run,),daemon=True)
             try:
@@ -236,7 +272,7 @@ class AnalysisService:
                 run['document'].update(state='failed',stage='failed',error='工作器未能启动。',result=None)
                 self.terminal(run,'failed',error=run['document']['error'])
                 provider.close();raise HTTPException(503,'工作器未能启动，请使用新请求重试。')
-            return document.copy()
+            return self.public_document(project,document)
     def work(self,run):
         acquired=False
         try:
@@ -260,7 +296,13 @@ class AnalysisService:
                 with self.lock:
                     run['document']['partial_result']=value
                     self.persist(run)
-            result=run['plan'].execute(run['provider'],run['cancel'],stage,delta,checkpoint)
+            def diagnostic(value):
+                with self.lock:
+                    diagnostics.retain_call(run['document'],value,run['plan'].coverage['max_api_calls'])
+                    self.persist(run)
+            result=run['plan'].execute(run['provider'],run['cancel'],stage,delta,checkpoint,diagnostic,
+                {'generation_id':run['document']['generation_id'],'context':'manual',
+                 'source_snapshot_digest':run['document'].get('analysis_source_snapshot_digest')})
             with self.lock:
                 if run['cancel'].is_set():raise InterruptedError()
                 self.emit(run,'stage',stage_name='validating',completed_units=0,total_units=1)
@@ -286,7 +328,7 @@ class AnalysisService:
             value=self.generation(project,identifier);run=self.runs.get(identifier)
             if not run or value['state'] not in ACTIVE:raise HTTPException(409,'分析已结束或不在当前会话运行。')
             run['cancel'].set();run['document'].update(state='cancelling');self.persist(run)
-            return run['document'].copy()
+            return self.public_document(project,run['document'])
     def recover(self):
         with self.lock,self.db() as con:
             rows=con.execute('SELECT id,project,document FROM chat_turns').fetchall()
@@ -318,7 +360,7 @@ def install_analysis(app,data,lookup,folder,gpu_lock):
     def preview(project:str,session:str,payload:dict):
         service.session(project,session);job=service.project(project)
         with service.lock:
-            template=service.template(payload.get('template_id','analyst'))
+            template=service.template(payload.get('template_id','summary'))
             if payload.get('template_version') is not None and payload['template_version']!=template['version']:raise HTTPException(409,'模板版本已变化，请刷新后预览。')
             plan=service.plan(job,text(payload.get('question'),'问题',4000),template,service.turns(project,session))
             return dict(coverage=plan.coverage,analysis_plan_digest=plan.digest,transcript_digest=hashlib.sha256(encode(job['transcript']).encode()).hexdigest(),destination=service.configuration(),sends=['all project transcript text in bounded chunks','question','template','bounded completed chat history','verified intermediate reports and original quotes'],media_uploaded=False)
@@ -336,6 +378,9 @@ def install_analysis(app,data,lookup,folder,gpu_lock):
     def start(project:str,session:str,payload:dict):return service.start(project,session,payload)
     @app.get('/api/jobs/{project}/chat/generations/{identifier}')
     def generation(project:str,identifier:str):return service.generation(project,identifier)
+    @app.get('/api/jobs/{project}/chat/generations/{identifier}/diagnostics/points/{point_index}')
+    def diagnostic_point(project:str,identifier:str,point_index:int,call_index:int|None=None):
+        return service.diagnostic_point(project,identifier,point_index,call_index)
     @app.post('/api/jobs/{project}/chat/generations/{identifier}/cancel')
     def cancel(project:str,identifier:str):return service.cancel(project,identifier)
     @app.get('/api/jobs/{project}/chat/generations/{identifier}/events')
@@ -348,7 +393,7 @@ def install_analysis(app,data,lookup,folder,gpu_lock):
                 batch=await asyncio.to_thread(service.events,project,identifier,cursor)
                 for event in batch:
                     cursor=event['seq'];yield encode(event)+'\n'
-                state=await asyncio.to_thread(service.generation,project,identifier)
+                state=await asyncio.to_thread(service.raw_generation,project,identifier)
                 if state['state'] not in ACTIVE and len(batch)<256:break
                 if len(batch)<256:await asyncio.sleep(.1)
         return StreamingResponse(stream(),media_type='application/x-ndjson')

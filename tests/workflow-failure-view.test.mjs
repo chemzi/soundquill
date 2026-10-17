@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
-import WorkflowContent from '../src/WorkflowContent.js';
+import WorkflowContent,{CitationDiagnostics} from '../src/WorkflowContent.js';
 import {phaseFailure,workflowStates} from '../src/workflow-failure.js';
 import {phaseResult,reduceWorkflowEvent,createWorkflowClient} from '../src/workflow-client.js';
 const job={id:'synthetic',state:'completed',asr_attempt_id:'a'};
@@ -47,11 +47,28 @@ test('prototype stage keys stay generic and preflight exposes actual request byt
  for(const failure_stage of ['toString','__proto__'])assert.equal(phaseFailure({state:'failed',failure_stage}).detail,'');
  const value=phaseFailure({state:'failed',error_code:'request_input_limit',failure_stage:'request_preflight',request_actual_bytes:14000,request_limit_bytes:13000,failure_call_index:3});
  assert.match(value.reason,/该次请求未发送/);assert.match(value.detail,/14000 \/ 13000 UTF-8 字节/);assert.match(value.detail,/发送前检查阶段/);
+ const workflow=structuredClone(doc);workflow.phases.full.error_code='inconsistent_stream';const html=render(workflow);
+ assert.match(html,/明确结束后继续输出正文/);assert.match(html,/矛盾的结束原因/);assert.match(html,/回答保持失败，未发布/);assert.equal(workflow.phases.full.state,'failed');assert.doesNotMatch(html,/等待已保存结果/);
 });
-test('source-bound failed raw draft is readable by default, never a formal answer',()=>{
+test('source-bound failed raw draft stays available in a closed disclosure, never a formal answer',()=>{
  const workflow=structuredClone(doc);Object.assign(workflow.phases.full,{scope:'full',attempt_id:'a',generation_id:'g',input_revision:'r',draft:{text:'<script>raw</script>',validated:false,format:'json-draft'}});
- const html=render(workflow);assert.match(html,/<details class="draft" open="">/);assert.match(html,/&lt;script&gt;raw/);assert.match(html,/可能仅覆盖一个分块/);
+ const html=render(workflow);assert.match(html,/<details class="draft">/);assert.doesNotMatch(html,/<details class="draft" open/);assert.match(html,/&lt;script&gt;raw/);assert.match(html,/可能仅覆盖一个分块/);
  workflow.phases.full.error_code='credential_reflection';assert.ok(!render(workflow).includes('&lt;script&gt;raw'));
+});
+
+const diagnostic={schema_version:1,status:'partial',source_binding:{kind:'snapshot',digest:'source'},response:{sha256:'answer',completion:'incomplete',scope:'source-chunk'},identity:{generation_id:'g',call_index:1},counts:{points_total:2,points_matched:1,points_failed:1},issues:['call_scope_unknown'],points:[{index:0,status:'matched',claim:'普通视频的主要观点',citations:[{index:0,status:'matched',segment_id:'seg000001',quote:'原文',source_locator:{segment_id:'seg000001',start:12,end:15}}]},{index:3,status:'failed',claim:'未通过的观点',citations:[{index:2,status:'failed',reason:'quote_mismatch',segment_id:'seg000004',quote:'<script>合成引文</script>',start:999,source_locator:{segment_id:'seg000004',start:20,end:24}}]}]};
+test('citation diagnostics keep matched content readable and failed original indexes explicit without promoting completion',()=>{
+ const html=renderToStaticMarkup(React.createElement(CitationDiagnostics,{report:diagnostic,seek(){}}));
+ assert.match(html,/普通视频的主要观点/);assert.match(html,/原索引 3/);assert.match(html,/引用原索引 2/);assert.match(html,/引文与指定来源不一致/);assert.match(html,/seg000004/);assert.match(html,/回答尚未完成/);assert.match(html,/仅为一个分块/);assert.match(html,/不证明观点正确/);assert.match(html,/&lt;script&gt;/);assert.doesNotMatch(html,/<script>/);
+ for(const [code,reason] of [['invalid_claim','要点文字无效'],['missing_citations','缺少来源引用'],['citation_limit','引用数量超过保护上限'],['invalid_uncertainty','不确定性说明无效'],['missing_uncertainty','资料不足但缺少说明']]){
+  const issueHtml=renderToStaticMarkup(React.createElement(CitationDiagnostics,{report:{...diagnostic,points:[{index:7,status:'failed',citations:[],issues:[code]}]}}));
+  assert.match(issueHtml,/原索引 7/);assert.ok(issueHtml.includes(reason));assert.doesNotMatch(issueHtml,/缺少有效引用或详细诊断/);
+ }
+ const unknown=renderToStaticMarkup(React.createElement(CitationDiagnostics,{report:{...diagnostic,response:{completion:'unknown',scope:'unknown'}}}));assert.match(unknown,/结束证据未知，不能认定全文已完成/);assert.match(unknown,/覆盖范围未知/);
+});
+test('a workflow failure can show citation matches while retaining its failed state and closed raw JSON',()=>{
+ const workflow=structuredClone(doc);Object.assign(workflow.phases.full,{scope:'full',attempt_id:'a',generation_id:'g',input_revision:'r',validation_report:diagnostic,draft:{text:'{"synthetic":true}',validated:false,format:'json-draft'}});
+ const html=render(workflow);assert.match(html,/普通视频的主要观点/);assert.match(html,/报告超过回答字节保护上限/);assert.match(html,/<details class="draft">/);assert.match(html,/回答尚未完成/);assert.equal(workflow.phases.full.state,'failed');assert.equal(workflow.phases.full.result,undefined);
 });
 
 test('active experimental task never promises the absent 1000-character opening',()=>{

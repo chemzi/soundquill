@@ -2,6 +2,7 @@
 import hashlib,json
 from .long_analysis import encode,original_sources,checked_report,AnalysisPlan
 from .analysis_budget import DEFAULTS,RANGES
+from .citation_diagnostics import report_for_document
 
 def recovery_key(document):
     draft=(document.get('partial_result') or {}).get('draft') or {};raw=draft.get('text')
@@ -25,9 +26,13 @@ def revalidate_received(document,transcript):
     except ValueError:raise ValueError('保留草稿不是完整JSON，不能恢复成已核验结果。') from None
     result=checked_report(output,original_sources(transcript),limit)
     result.update(coverage=coverage,accuracy_status='requires-human-review',source='existing-answer-local-revalidation')
+    report=report_for_document(document,transcript)
+    # A closed old JSON never proves the provider's completion or request scope.
+    result.update(source_complete=report['response']['completion']=='complete' and report['response']['scope']=='full',
+                  completion_status=report['response']['completion'])
     return {'revalidation_id':recovery_key(document),'project_id':document['project_id'],'origin_generation_id':document['generation_id'],
             'transcript_digest':digest,'draft_sha256':hashlib.sha256(raw.encode()).hexdigest(),'state':'locally_revalidated',
-            'original_state':document['state'],'new_api_calls':0,'regenerated':False,'result':result}
+            'original_state':document['state'],'new_api_calls':0,'regenerated':False,'result':result,'validation_report':report}
 
 def revalidate_received_chunk(document,transcript,history=()):
     """Read-only recovery of a proven first map from the legacy v3 plan only."""
@@ -54,7 +59,8 @@ def revalidate_received_chunk(document,transcript,history=()):
     try:output=json.loads(raw)
     except ValueError:raise ValueError('保留回答不是完整JSON。') from None
     result=checked_report(output,plan.scoped_sources(plan.chunks[0]),limits['max_output_bytes'])
-    result.update(analysis_scope='first-source-chunk',source_complete=False,accuracy_status='requires-human-review')
+    result.update(analysis_scope='first-source-chunk',source_complete=False,accuracy_status='requires-human-review',completion_status='unknown')
     return dict(state='locally_revalidated_partial',project_id=document['project_id'],origin_generation_id=document['generation_id'],
         transcript_digest=digest,analysis_plan_digest=plan.digest,draft_sha256=hashlib.sha256(raw.encode()).hexdigest(),
-        completed_source_chunks=1,total_source_chunks=len(plan.chunks),new_api_calls=0,regenerated=False,result=result)
+        completed_source_chunks=1,total_source_chunks=len(plan.chunks),new_api_calls=0,regenerated=False,result=result,
+        validation_report=report_for_document(document,transcript))

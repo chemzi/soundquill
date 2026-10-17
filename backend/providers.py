@@ -1,7 +1,7 @@
 """User-configured analysis, explicit budgets and safe partial retention."""
 from typing import Protocol,Callable
 from urllib.parse import urlsplit,urlunsplit
-import asyncio,hashlib,json,time,re,httpx
+import asyncio,copy,hashlib,json,time,re,httpx
 from .analysis_budget import DEFAULTS,budgets
 from .summary import SummaryUnavailable
 from .draft_guard import DraftGuard
@@ -9,6 +9,12 @@ from .draft_guard import DraftGuard
 REQUEST_TOTAL_SECONDS=DEFAULTS['request_timeout_seconds']
 MAX_EVENT_BYTES=2097152
 MAX_STREAM_BYTES=DEFAULTS['stream_budget_bytes']
+TAIL_READ_SECONDS=2
+TAIL_READ_BYTES=65536
+FINISH_REASONS={'stop','length','content_filter','tool_calls','function_call'}
+USAGE_FIELDS={'prompt_tokens','completion_tokens','total_tokens','input_tokens','output_tokens'}
+USAGE_DETAILS={'prompt_tokens_details':{'cached_tokens','audio_tokens'},
+               'completion_tokens_details':{'reasoning_tokens','audio_tokens','accepted_prediction_tokens','rejected_prediction_tokens'}}
 
 class AnalysisAPIError(SummaryUnavailable):
     def __init__(self,message,code,retryable=False,retry_after_s=None,http_status=None):
@@ -76,6 +82,7 @@ class OpenAICompatibleProvider:
         self.has_key=isinstance(api_key,str) and 0<len(api_key)<=4096 and '\r' not in api_key and '\n' not in api_key
         self._key=api_key if self.has_key else '';self._transport=transport
         self.client=self._new_client()
+        self.last_response_diagnostics=None
     def _new_client(self):
         return httpx.AsyncClient(base_url=self.base_url+'/',headers={'Authorization':'Bearer '+self._key} if self.has_key else {},
             transport=self._transport,trust_env=False,follow_redirects=False,
@@ -108,10 +115,11 @@ class OpenAICompatibleProvider:
                 raise AnalysisAPIError('API输出疑似包含会话密钥片段，已拒绝保留或发布。','credential_reflection')
         return {'text':content,'validated':False,'format':'json-draft'}
     def generate_stream(self,messages,cancel,on_delta):
-        self.check_ready()
-        if len(json.dumps(messages,ensure_ascii=False,separators=(',',':')).encode('utf-8'))>self.input_budget_bytes:raise ValueError('实际消息超过输入字节预算，未发送。')
-        if cancel.is_set():raise InterruptedError()
-        state={'parts':[],'output_bytes':0,'received_bytes':0}
+        diagnostics={'model_finish_reason':None,'transport_end':'not_started','json_parse_status':'not_attempted',
+            'http_status':None,'received_bytes':0,'answer_bytes':0,'usage':None,
+            'request':{'max_tokens_sent':False,'max_tokens':None}}
+        self.last_response_diagnostics=diagnostics
+        state={'parts':[],'output_bytes':0,'received_bytes':0,'model_stopped':False,'diagnostics':diagnostics}
         def publish(value):
             # Bound NDJSON event size even when a quarantined JSON string is huge.
             for begin in range(0,len(value),8192):
@@ -120,6 +128,9 @@ class OpenAICompatibleProvider:
         state['draft_guard']=DraftGuard(self._key,self._safe_partial,publish,
             lambda:AnalysisAPIError('API回答的JSON字符串无效，未发布结果。','invalid_output_json'))
         try:
+            self.check_ready()
+            if len(json.dumps(messages,ensure_ascii=False,separators=(',',':')).encode('utf-8'))>self.input_budget_bytes:raise ValueError('实际消息超过输入字节预算，未发送。')
+            if cancel.is_set():raise InterruptedError()
             try:content=asyncio.run(self._bounded_request(messages,cancel,state))
             except httpx.HTTPStatusError as error:
                 status=error.response.status_code
@@ -130,19 +141,38 @@ class OpenAICompatibleProvider:
                     raise AnalysisAPIError('API限流（HTTP 429），未自动重试；请稍后重试，可能产生费用。','rate_limit',True,retry_after,http_status=status) from None
                 if status in (401,403):raise AnalysisAPIError(f'API认证或权限失败（HTTP {status}），请重新输入用户配置。','authentication',http_status=status) from None
                 raise AnalysisAPIError(f'API响应失败（HTTP {status}），未自动重试。','http_error',status>=500,http_status=status) from None
-            except httpx.HTTPError:raise AnalysisAPIError('API连接中断或无数据等待超时；可查看已保留部分，不会自动重试。','connection_failed',True) from None
+            except httpx.HTTPError as error:
+                diagnostics['transport_end']='idle_timeout' if isinstance(error,httpx.TimeoutException) else 'connection_error'
+                raise AnalysisAPIError('API连接中断或无数据等待超时；可查看已保留部分，不会自动重试。','connection_failed',True) from None
             try:output=json.loads(content,object_pairs_hook=self._pairs)
-            except json.JSONDecodeError:raise AnalysisAPIError('API回答不是完整有效JSON；保留安全草稿供查看。','invalid_output_json') from None
+            except json.JSONDecodeError:
+                diagnostics['json_parse_status']='invalid'
+                raise AnalysisAPIError('API回答不是完整有效JSON；保留安全草稿供查看。','invalid_output_json') from None
+            diagnostics['json_parse_status']='complete'
             if self._reflected(content) or self._reflected(output):raise AnalysisAPIError('API输出包含会话密钥，已拒绝保留或发布。','credential_reflection')
             if cancel.is_set():raise InterruptedError()
             state['draft_guard'].finish()
             if cancel.is_set():raise InterruptedError()
             return output
         except Exception as error:
-            if getattr(error,'code',None)!='credential_reflection':
-                partial=self._safe_partial(''.join(state['parts']))
-                if partial:error.partial=partial
-            raise
+            original=error
+            if isinstance(error,InterruptedError):diagnostics['transport_end']='cancelled'
+            try:
+                content=''.join(state['parts'])
+                if content and diagnostics['json_parse_status']=='not_attempted':
+                    try:json.loads(content,object_pairs_hook=self._pairs)
+                    except (ValueError,UnicodeError):diagnostics['json_parse_status']='invalid'
+                    else:diagnostics['json_parse_status']='complete'
+                if getattr(error,'code',None)!='credential_reflection':
+                    partial=self._safe_partial(content)
+                    if partial:error.partial=partial
+            except Exception as protected:error=protected
+            diagnostics.update(received_bytes=state['received_bytes'],answer_bytes=state['output_bytes'])
+            error.last_response_diagnostics=copy.deepcopy(diagnostics)
+            if error is original:raise
+            raise error from None
+        finally:
+            diagnostics.update(received_bytes=state['received_bytes'],answer_bytes=state['output_bytes'])
     async def _bounded_request(self,messages,cancel,state):
         async def cancellation():
             while not cancel.is_set():await asyncio.sleep(.05)
@@ -152,6 +182,10 @@ class OpenAICompatibleProvider:
             done,_=await asyncio.wait({request,cancelled},timeout=self.request_timeout_seconds,return_when=asyncio.FIRST_COMPLETED)
             if cancel.is_set():raise InterruptedError()
             if request in done:return await request
+            if state['model_stopped']:
+                state['diagnostics']['transport_end']='request_timeout'
+                return ''.join(state['parts'])
+            state['diagnostics']['transport_end']='request_timeout'
             raise AnalysisAPIError('分析请求达到所选总时限；保留安全部分，不会自动重试。','request_timeout',True)
         finally:
             for task in (request,cancelled):
@@ -159,12 +193,28 @@ class OpenAICompatibleProvider:
             await asyncio.gather(request,cancelled,return_exceptions=True)
     async def _read_bytes(self,messages,cancel,deadline,state):
         if self.client.is_closed:self.client=self._new_client()
+        diagnostics=state['diagnostics']
         pending=b'';fields=[];event_bytes=0;finished=False;first_line=True
+        consumed_bytes=0;accepted_bytes=0;tail_start=None;tail_deadline=None
+        def usage(value):
+            if not isinstance(value,dict):return
+            valid=lambda number:type(number) is int and 0<=number<=9223372036854775807
+            selected={key:number for key,number in value.items() if key in USAGE_FIELDS and valid(number)}
+            for key,allowed in USAGE_DETAILS.items():
+                if isinstance(value.get(key),dict):
+                    details={name:number for name,number in value[key].items() if name in allowed and valid(number)}
+                    if details:selected[key]=details
+            if selected:
+                previous=diagnostics['usage'] or {}
+                for key,value in selected.items():
+                    if isinstance(value,dict):previous[key]={**previous.get(key,{}),**value}
+                    else:previous[key]=value
+                diagnostics['usage']=previous
         def dispatch():
-            nonlocal fields,event_bytes,finished
+            nonlocal fields,event_bytes,finished,tail_start,tail_deadline
             if not fields:return
             raw=b'\n'.join(fields);fields=[];event_bytes=0
-            if raw.strip()==b'[DONE]':finished=True;return
+            if raw.strip()==b'[DONE]':diagnostics['transport_end']='done';finished=True;return
             try:event=json.loads(raw.decode('utf-8'))
             except (ValueError,UnicodeError):raise AnalysisAPIError('API事件不是有效UTF8 JSON，保留此前安全部分。','invalid_sse') from None
             if not isinstance(event,dict):raise AnalysisAPIError('API流格式无效。','invalid_sse')
@@ -172,8 +222,22 @@ class OpenAICompatibleProvider:
             choices=event.get('choices',[])
             if not isinstance(choices,list):raise AnalysisAPIError('API流格式无效。','invalid_sse')
             for choice in choices:
-                if not isinstance(choice,dict) or not isinstance(choice.get('delta',{}),dict):raise AnalysisAPIError('API流格式无效。','invalid_sse')
-                delta=choice.get('delta',{}).get('content') or ''
+                if not isinstance(choice,dict):raise AnalysisAPIError('API流格式无效。','invalid_sse')
+                # Legacy single-choice services may omit index. Never guess among alternatives.
+                index=choice.get('index',0 if len(choices)==1 else None)
+                if type(index) is not int or index<0:raise AnalysisAPIError('API流格式无效。','invalid_sse')
+                if index!=0:continue
+                change=choice.get('delta',{})
+                if not isinstance(change,dict):raise AnalysisAPIError('API流格式无效。','invalid_sse')
+                reason=choice.get('finish_reason')
+                if state['model_stopped']:
+                    if any(value is not None and value!='' for value in change.values()) or reason is not None and reason!='stop':
+                        diagnostics['transport_end']='inconsistent_stream'
+                        raise AnalysisAPIError('API在完成标记后继续输出或改变结束原因，未发布结果；已保留此前安全回答。','inconsistent_stream')
+                    continue
+                if reason is not None and diagnostics['model_finish_reason'] is None:
+                    diagnostics['model_finish_reason']=reason if isinstance(reason,str) and reason in FINISH_REASONS else 'other'
+                delta=change.get('content') or ''
                 if not isinstance(delta,str):raise AnalysisAPIError('API流格式无效。','invalid_sse')
                 if delta:
                     count=len(delta.encode('utf-8'))
@@ -187,10 +251,16 @@ class OpenAICompatibleProvider:
                     if self._reflected(tail):raise AnalysisAPIError('API输出包含会话密钥，已拒绝保留或发布。','credential_reflection')
                     state['draft_guard'].feed(delta)
                     if cancel.is_set():raise InterruptedError()
-                reason=choice.get('finish_reason')
-                if reason=='stop':finished=True
-                elif reason=='length':raise AnalysisAPIError('模型达到输出token上限，回答尚未完整；已保留安全部分，可调整预算后重试。','output_length')
-                elif reason is not None:raise AnalysisAPIError('模型未正常完成回答；已保留安全部分。','content_filtered' if reason=='content_filter' else 'provider_finish_error')
+                if reason=='stop':
+                    state['model_stopped']=True;tail_start=consumed_bytes
+                    tail_deadline=min(deadline,time.monotonic()+TAIL_READ_SECONDS)
+                elif reason=='length':
+                    diagnostics['transport_end']='model_finish_error'
+                    raise AnalysisAPIError('模型达到输出token上限，回答尚未完整；已保留安全部分，可调整预算后重试。','output_length')
+                elif reason is not None:
+                    diagnostics['transport_end']='model_finish_error'
+                    raise AnalysisAPIError('模型未正常完成回答；已保留安全部分。','content_filtered' if reason=='content_filter' else 'provider_finish_error')
+            usage(event.get('usage'))
         def line(raw):
             nonlocal event_bytes,first_line
             if first_line:raw=raw.removeprefix(b'\xef\xbb\xbf');first_line=False
@@ -201,32 +271,86 @@ class OpenAICompatibleProvider:
                 fields.append(data);event_bytes+=len(data)+1
                 if event_bytes>self.max_event_bytes:raise AnalysisAPIError('单个API事件达到保护上限；保留之前安全部分。','oversized_event')
         def consume(eof=False):
-            nonlocal pending
+            nonlocal pending,consumed_bytes,finished
             while pending and not finished:
+                remaining=min(self.stream_budget_bytes,tail_start+TAIL_READ_BYTES)-consumed_bytes if tail_start is not None else None
+                if remaining is not None and remaining<=0:
+                    diagnostics['transport_end']='stream_byte_limit' if consumed_bytes>=self.stream_budget_bytes else 'tail_byte_limit'
+                    finished=True;break
                 lf=pending.find(b'\n');cr=pending.find(b'\r');positions=[v for v in (lf,cr) if v>=0]
-                if not positions:break
+                if not positions:
+                    if remaining is not None and len(pending)>=remaining:
+                        diagnostics['transport_end']='stream_byte_limit' if consumed_bytes+remaining>=self.stream_budget_bytes else 'tail_byte_limit'
+                        finished=True
+                    break
                 index=min(positions)
                 if pending[index:index+1]==b'\r' and index==len(pending)-1 and not eof:break
                 count=2 if pending[index:index+2]==b'\r\n' else 1
-                raw,pending=pending[:index],pending[index+count:];line(raw)
+                if remaining is not None and index+count>remaining:
+                    diagnostics['transport_end']='stream_byte_limit' if consumed_bytes+remaining>=self.stream_budget_bytes else 'tail_byte_limit'
+                    finished=True;break
+                raw,pending=pending[:index],pending[index+count:];consumed_bytes+=index+count;line(raw)
             if len(pending)>self.max_event_bytes and not finished:raise AnalysisAPIError('单个API事件达到保护上限；保留之前安全部分。','oversized_event')
         try:
             async with self.client:
                 payload={'model':self.model,'messages':messages,'stream':True,'response_format':{'type':'json_object'}}
                 if self.max_output_tokens is not None:payload['max_tokens']=self.max_output_tokens
+                diagnostics['request']={'max_tokens_sent':'max_tokens' in payload,'max_tokens':payload.get('max_tokens')}
+                diagnostics['transport_end']='reading'
                 async with self.client.stream('POST','chat/completions',json=payload) as response:
+                    diagnostics['http_status']=response.status_code
+                    if not 200<=response.status_code<300:diagnostics['transport_end']='http_error'
                     response.raise_for_status()
-                    async for chunk in response.aiter_bytes():
+                    chunks=response.aiter_bytes().__aiter__()
+                    while not finished:
                         if cancel.is_set():raise InterruptedError()
-                        if time.monotonic()>=deadline:raise AnalysisAPIError('分析请求达到所选总时限。','request_timeout',True)
+                        if tail_start is not None and consumed_bytes>=min(self.stream_budget_bytes,tail_start+TAIL_READ_BYTES):
+                            diagnostics['transport_end']='stream_byte_limit' if consumed_bytes>=self.stream_budget_bytes else 'tail_byte_limit'
+                            break
+                        remaining=(tail_deadline if tail_deadline is not None else deadline)-time.monotonic()
+                        if remaining<=0:
+                            diagnostics['transport_end']='request_timeout' if time.monotonic()>=deadline else 'tail_timeout'
+                            if state['model_stopped']:break
+                            raise AnalysisAPIError('分析请求达到所选总时限。','request_timeout',True)
+                        try:chunk=await asyncio.wait_for(chunks.__anext__(),timeout=remaining)
+                        except StopAsyncIteration:
+                            consume(eof=True)
+                            if not finished:diagnostics['transport_end']='eof'
+                            break
+                        except asyncio.TimeoutError:
+                            diagnostics['transport_end']='request_timeout' if time.monotonic()>=deadline else 'tail_timeout'
+                            if state['model_stopped']:break
+                            raise AnalysisAPIError('分析请求达到所选总时限。','request_timeout',True) from None
+                        except httpx.HTTPError as error:
+                            diagnostics['transport_end']='idle_timeout' if isinstance(error,httpx.TimeoutException) else 'connection_error'
+                            if state['model_stopped']:break
+                            raise
+                        if cancel.is_set():raise InterruptedError()
                         state['received_bytes']+=len(chunk)
-                        if state['received_bytes']>self.stream_budget_bytes:raise AnalysisAPIError('响应流达到所选字节预算；保留此前安全部分。','oversized_stream')
-                        pending+=chunk;consume()
-                        if finished:break
-                    if not finished:
-                        consume(eof=True)
-                        # EOF does not dispatch an event without its blank line.
-                    if not finished:raise AnalysisAPIError('API流中断，回答尚未完整；保留此前安全部分。','incomplete_stream',True)
+                        allowed=max(0,self.stream_budget_bytes-accepted_bytes)
+                        pending+=chunk[:allowed];accepted_bytes+=min(len(chunk),allowed)
+                        try:consume()
+                        except AnalysisAPIError as error:
+                            if state['model_stopped'] and error.code not in ('inconsistent_stream','credential_reflection'):
+                                diagnostics['transport_end']=error.code;break
+                            raise
+                        if len(chunk)>allowed and not finished:
+                            diagnostics['transport_end']='stream_byte_limit'
+                            if state['model_stopped']:break
+                            raise AnalysisAPIError('响应流达到所选字节预算；保留此前安全部分。','oversized_stream')
+                    if cancel.is_set():raise InterruptedError()
+                    if not state['model_stopped']:raise AnalysisAPIError('API流未提供正常模型完成标记，回答尚未完整；保留此前安全部分。','incomplete_stream',True)
+        except Exception as error:
+            if cancel.is_set():raise InterruptedError() from None
+            if isinstance(error,InterruptedError):raise
+            if state['model_stopped'] and getattr(error,'code',None) not in ('inconsistent_stream','credential_reflection'):
+                if isinstance(error,httpx.HTTPError):diagnostics['transport_end']='idle_timeout' if isinstance(error,httpx.TimeoutException) else 'connection_error'
+                else:diagnostics['transport_end']='tail_error'
+            else:
+                if diagnostics['transport_end']=='reading':
+                    code=getattr(error,'code',None)
+                    diagnostics['transport_end']=code if code in ('output_byte_limit','oversized_event','invalid_sse','stream_error') else 'aborted'
+                raise
         finally:self.client.headers.pop('Authorization',None)
         return ''.join(state['parts'])
     def close(self):

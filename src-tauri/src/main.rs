@@ -17,7 +17,7 @@ fn main() {
     backend::isolate_trial_profile();
     let app=tauri::Builder::default()
         .setup(|app|{
-            if cfg!(feature="asr-trial"){if let Some(window)=app.get_webview_window("main"){let _=window.set_title("听见 · ASR 实验试用 2026.10.17");}}
+            if cfg!(feature="asr-trial"){if let Some(window)=app.get_webview_window("main"){let _=window.set_title("听见 · 字幕与摘要修复 2026.10.17");}}
             let owned=backend::start_desktop_backend();
             app.manage(Mutex::new(owned));
             Ok(())
