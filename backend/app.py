@@ -30,6 +30,7 @@ from .subtitle_layout import subtitle_layout, render_subtitle_srt, render_subtit
 from .media_integrity import prepare_audio,playback_media,AudioIntegrityError
 from .audio_proxy import AudioProxyService
 from .asr_options import boundary_policy,worker_boundary_args
+from .file_records import native_source,copy_native_source,source_file_info
 
 audio_proxy_service = AudioProxyService(binary)
 
@@ -91,7 +92,7 @@ async def lifespan(app):
             await asyncio.to_thread(thread.join, 15)
     app.state.session_capability = None
 
-app = FastAPI(title='SoundQuill', version='0.1.10-r12', lifespan=lifespan)
+app = FastAPI(title='SoundQuill', version='1.0.0', lifespan=lifespan)
 DATA.mkdir(parents=True,exist_ok=True)
 jobs = {}
 jobs_registry_lock = threading.RLock()
@@ -428,6 +429,7 @@ def asr_recovery_view(public):
 def db():
     con = sqlite3.connect(DATA/'soundquill.sqlite3')
     con.execute('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, metadata TEXT NOT NULL)')
+    con.execute('CREATE TABLE IF NOT EXISTS deleted_file_records (id TEXT PRIMARY KEY)')
     return con
 
 def save(job):
@@ -436,7 +438,9 @@ def save(job):
         if job.get('state')=='failed' and job.get('asr_attempt_id'):
             public['asr_failed_terminal_attempts']={**job.get('asr_failed_terminal_attempts',{}),job['asr_attempt_id']:True}
         with db() as con:
-            con.execute('INSERT OR REPLACE INTO jobs VALUES (?,?)', (job['id'],json.dumps(public,ensure_ascii=False)))
+            saved=con.execute('INSERT OR REPLACE INTO jobs SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM deleted_file_records WHERE id=?)',
+                (job['id'],json.dumps(public,ensure_ascii=False),job['id']))
+            if not saved.rowcount:raise HTTPException(404,'此任务记录已移除。')
         if 'asr_failed_terminal_attempts' in public:job['asr_failed_terminal_attempts']=public['asr_failed_terminal_attempts']
         return public
 
@@ -787,11 +791,11 @@ def process_job(job):
 def health():
     try:
         config,engine_state = runtime_config_state()
-        return {'service_ready':True,'ready':True,'version':'0.1.10-r12','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
+        return {'service_ready':True,'ready':True,'version':'1.0.0','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE'),**engine_state}
     except Exception as error:
         message=str(error) if isinstance(error,RuntimeSetupError) else '本地转写配置检测失败，请检查已有引擎配置。'
-        return {'service_ready':True,'ready':False,'providers':[],'version':'0.1.10-r12','error':message,
+        return {'service_ready':True,'ready':False,'providers':[],'version':'1.0.0','error':message,
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
 
 def require_asr(provider):
@@ -806,6 +810,101 @@ def history():
     with db() as con:
         entries = [json.loads(row[0]) for row in con.execute('SELECT metadata FROM jobs ORDER BY rowid DESC LIMIT 50')]
     return entries
+
+def file_record_busy(public):
+    """Do not remove a row while any owner or unresolved ASR gate needs it."""
+    identifier=public['id']
+    if public.get('asr_exit_guard_pending') or public.get('asr_exit_unconfirmed') or identifier in unconfirmed_asr or asr_blocked():
+        return '转写退出安全状态尚未确认，暂不能移除记录或回收原文件。'
+    if public.get('state') not in ('completed','failed','cancelled'):
+        return '任务仍在运行，请完成或停止任务后再移除记录。'
+    owner=jobs.get(identifier,{})
+    summary=summary_runs.get(identifier,{})
+    for run in (owner,summary):
+        thread=run.get('thread')
+        if run.get('process') is not None or thread is not None and thread.is_alive():
+            return '任务工作器尚未退出，暂不能移除记录或回收原文件。'
+    if public.get('summary_status') in ('queued','running','cancelling') or summary.get('state') in ('queued','running','cancelling'):
+        return '摘要仍在运行，请完成或停止后再移除记录。'
+    if any(run.get('document',{}).get('project_id')==identifier for run in analysis_service.runs.values()):
+        return '项目分析仍在运行，请完成或停止后再移除记录。'
+    if identifier in workflow_service.watchers or any(key[0]==identifier for key in workflow_service.runs):
+        return '自动分析仍在运行，请完成或停止后再移除记录。'
+    workflow=workflow_service.load(identifier)
+    if workflow and workflow.get('state')=='armed':
+        return '自动分析仍已开启，请完成或停止后再移除记录。'
+    folder=project_folder(public).resolve()
+    if any(Path(run.get('folder','')).resolve()==folder for run in audio_proxy_service.live):
+        return '音轨处理工作器尚未退出，请稍后再移除记录。'
+    proxy=audio_proxy_service.tasks.get(str(folder))
+    if proxy and (proxy.get('process') is not None or proxy.get('thread') is not None and proxy['thread'].is_alive() or
+                  proxy.get('public',{}).get('state') in ('queued','encoding','validating','cancelling')):
+        return '音轨仍在处理，请完成或停止后再移除记录。'
+    return None
+
+@app.get('/api/jobs/{identifier}/source-file')
+def original_file_info(identifier:str):
+    with workflow_service.lock,analysis_service.lock,jobs_registry_lock,summary_registry_lock,asr_gate_lock,audio_proxy_service.lock:
+        public=lookup(identifier)
+        result=source_file_info(public)
+        busy=file_record_busy(public)
+        if busy:
+            result['can_trash']=False
+            result['message']=result['message']+' '+busy
+        return result
+
+@app.delete('/api/jobs/{identifier}')
+def delete_file_record(identifier:str):
+    # Match workflow -> analysis -> registry ordering used by arm/resume.
+    # Summary registration rechecks the row while holding its own registry lock.
+    # A tombstone also rejects a concurrent reader's already-captured stale save.
+    with workflow_service.lock,analysis_service.lock,jobs_registry_lock,summary_registry_lock,asr_gate_lock,audio_proxy_service.lock:
+        public=lookup(identifier)
+        busy=file_record_busy(public)
+        if busy:raise HTTPException(409,busy)
+        with db() as con:
+            con.execute('INSERT OR IGNORE INTO deleted_file_records VALUES (?)',(identifier,))
+            con.execute('DELETE FROM jobs WHERE id=?',(identifier,))
+        jobs.pop(identifier,None)
+        summary_runs.pop(identifier,None)
+        return {'status':'deleted','id':identifier,'original_file_unchanged':True,'project_files_retained':True}
+
+def enqueue_media_job(identifier,folder,name,extension,provider,policy,provenance):
+    job = dict(id=identifier,name=name,extension=extension,provider=provider,state='queued',stage='queued',
+               exports=[],error=None,warnings=[],folder=folder,storage_root=str(folder.parent),cancel_event=threading.Event(),lock=threading.Lock(),process=None,
+               source_file=provenance)
+    if policy!='fixed20':job['input_boundary_policy']=policy
+    jobs[identifier] = job
+    save(job)
+    job['thread'] = threading.Thread(target=process_job,args=(job,),daemon=True)
+    job['thread'].start()
+    return save(job)
+
+@app.post('/api/jobs/import-media')
+def import_native_media(payload:dict):
+    with asr_gate_lock:
+        if asr_blocked():raise HTTPException(409,ASR_BLOCK_MESSAGE)
+    provider=payload.get('provider','nano')
+    if provider not in ('nano','sensevoice'):raise HTTPException(400,'未知ASR引擎。')
+    try:
+        policy=boundary_policy(provider,payload.get('input_boundary_policy','fixed20'))
+        path,provenance=native_source(payload.get('path'),ALLOWED)
+    except OverflowError as error:raise HTTPException(413,str(error)) from None
+    except ValueError as error:raise HTTPException(400,str(error)) from None
+    except OSError as error:raise HTTPException(400,f'无法读取所选原文件：{error}') from None
+    require_asr(provider)
+    identifier=uuid.uuid4().hex
+    folder=new_storage_root()/identifier
+    folder.mkdir()
+    source=folder/('input'+path.suffix.lower())
+    try:
+        copy_native_source(path,source,provenance)
+    except (OSError,ValueError,OverflowError) as error:
+        source.unlink(missing_ok=True)
+        folder.rmdir()
+        if isinstance(error,OverflowError):raise HTTPException(413,str(error)) from None
+        raise HTTPException(400,str(error) if isinstance(error,ValueError) else f'原文件未能导入：{error}') from None
+    return enqueue_media_job(identifier,folder,path.name,path.suffix.lower(),provider,policy,provenance)
 
 @app.post('/api/jobs')
 async def create_job(file: UploadFile=File(...), provider: str='nano',input_boundary_policy: str='fixed20'):
@@ -837,14 +936,7 @@ async def create_job(file: UploadFile=File(...), provider: str='nano',input_boun
         source.unlink()
         folder.rmdir()
         raise HTTPException(400,'空文件，未创建转写任务。')
-    job = dict(id=identifier,name=Path(file.filename).name,extension=extension,provider=provider,state='queued',stage='queued',
-               exports=[],error=None,warnings=[],folder=folder,storage_root=str(folder.parent),cancel_event=threading.Event(),lock=threading.Lock(),process=None)
-    if policy!='fixed20':job['input_boundary_policy']=policy
-    jobs[identifier] = job
-    save(job)
-    job['thread'] = threading.Thread(target=process_job,args=(job,),daemon=True)
-    job['thread'].start()
-    return save(job)
+    return enqueue_media_job(identifier,folder,Path(file.filename).name,extension,provider,policy,{'kind':'browser-upload','original_path':None})
 
 @app.post('/api/settings/trial-engine')
 def setup_trial_engine(payload:dict):
@@ -1053,6 +1145,7 @@ def start_summary(identifier:str):
     # Complete ownership registration before exposing or starting a worker.
     # The same registry lock also binds cancellation to this registered run.
     with summary_registry_lock:
+        job=lookup(identifier)  # Deletion may have won after the earlier read.
         old=summary_runs.get(identifier)
         if old and old['thread'].is_alive():raise HTTPException(409,'摘要任务已在运行。')
         run=dict(id=identifier,folder=project_folder(job),state='queued',stage='waiting_gpu',error=None,

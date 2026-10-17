@@ -27,6 +27,7 @@ def test_import_source_route_does_not_extract_audio_or_touch_asr_even_with_an_ex
     monkeypatch.setattr(module,'prepare_audio',forbidden);monkeypatch.setattr(module,'asr_blocked',lambda:True)
     def no_engine():raise ValueError('synthetic engine configuration unavailable')
     monkeypatch.setattr(module,'runtime_config',no_engine)
+    monkeypatch.setattr(module,'runtime_config_state',no_engine)
     assert client.get('/api/health').json()['ready'] is False
     before=dict(module.unconfirmed_asr)
     for kind,text in [('srt',srt_text(2)),('plain','原始文字，没有时间。')]:

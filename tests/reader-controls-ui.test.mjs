@@ -10,6 +10,7 @@ import {roleQuestion} from '../src/analysis-actions.js';
 import {bindAnalysisConsent} from '../src/analysis-consent.js';
 import {phaseFailure,workflowStates} from '../src/workflow-failure.js';
 import {CitationDiagnostics} from '../src/WorkflowContent.js';
+import UnderstandingView from '../src/UnderstandingView.js';
 
 async function compile(file){
  const source=await readFile(new URL('../src/'+file,import.meta.url),'utf8');
@@ -24,7 +25,7 @@ function harness(code,name,dependencies,props){
  const useRef=initial=>{const index=cursor++;if(!(index in slots))slots[index]={current:initial};return slots[index];};
  const useEffect=effect=>{const index=cursor++;if(!(index in slots)){slots[index]=true;effects.push(effect);}};
  const mockReact={createElement:(type,attributes,...children)=>({type,props:{...attributes,children}}),Fragment:Symbol('fragment'),useLayoutEffect:useEffect};
- const deps={React:mockReact,useState,useRef,useEffect,useLayoutEffect:useEffect,window:fakeWindow,...dependencies};
+ const deps={React:mockReact,useState,useRef,useEffect,useMemo:factory=>factory(),useLayoutEffect:useEffect,window:fakeWindow,...dependencies};
  const Component=Function(...Object.keys(deps),code+`;return ${name};`)(...Object.values(deps));
  const render=()=>{cursor=0;return Component(props);};
  function all(value){if(Array.isArray(value))return value.flatMap(all);if(!value||typeof value!=='object')return [];return [value,...all(value.props?.children)];}
@@ -75,7 +76,7 @@ test('import choice still asks explicitly for automatic analysis and optional co
  h.all(tree).find(node=>node.type==='input').props.onChange({target:{checked:true}});assert.equal(enabled,true);assert.equal(corrected,false);
  props.enabled=true;tree=h.render();assert.equal(h.all(tree).filter(node=>node.type==='input').length,2);
 });
-const analysisDependencies={CitationButton:empty,acceptEvent:()=>true,readEvents:async()=>{},readGeneration:async()=>{},Icon:empty,StageProgress:empty,RevalidatedAnswer:empty,AnalysisContent:empty,nearLatest:()=>true,analysisReadingStatus:()=>null,bindAnalysisConsent,analysisStageLabel:()=>'',roleQuestion,phaseFailure,CitationDiagnostics:empty};
+const analysisDependencies={UnderstandingView:empty,acceptEvent:()=>true,readEvents:async()=>{},readGeneration:async()=>{},Icon:empty,StageProgress:empty,nearLatest:()=>true,analysisReadingStatus:()=>null,bindAnalysisConsent,analysisStageLabel:()=>'',roleQuestion,phaseFailure,CitationDiagnostics:empty};
 test('actual analysis controls select summary first and a double click performs one bound preview and submission',async()=>{
  const calls=[],templates=['analyst','summary','review','challenge'].map(id=>({id,name:id,body:'synthetic template',version:id==='summary'?2:1,editable:false}));
  const request=async(path,options)=>{calls.push({path,options});if(path==='/api/templates')return templates;if(path==='/api/settings/analysis')return destination;if(path.endsWith('/chat/sessions'))return [{id:'s'}];if(path.endsWith('/preview'))return {destination,transcript_digest:'source',analysis_plan_digest:'plan'};if(path.endsWith('/turns')&&options?.method==='POST')return {project_id:'j',session_id:'s',generation_id:'g',turn_id:'g',state:'queued'};if(path.endsWith('/turns'))return [];throw Error('unexpected synthetic path');};
@@ -90,19 +91,36 @@ test('an unapproved current preview blocks the real analysis control before any 
  const h=harness(analysisCode,'AnalysisPanel',analysisDependencies,{projectId:'j',request,authorizedFetch:()=>{throw Error('no stream allowed');},seek(){}});const tree=await h.mount();const button=h.all(tree).find(node=>node.type==='button'&&h.text(node)==='总结');await button.props.onClick();
  assert.equal(calls.filter(call=>call.path.endsWith('/turns')&&call.options?.method==='POST').length,0);assert.match(h.text(h.render()),/一次性同意/);
 });
+const TurnAnswer=Function('React','UnderstandingView','CitationDiagnostics','phaseFailure',analysisCode+';return TurnAnswer;')(React,UnderstandingView,CitationDiagnostics,phaseFailure);
 test('manual failed raw JSON is folded and a legacy sidecar still shows unknown completion',()=>{
- const Component=Function('React','CitationButton','AnalysisContent','RevalidatedAnswer','CitationDiagnostics','phaseFailure',analysisCode+';return TurnAnswer;')(React,empty,empty,()=>React.createElement('p',null,'合成本机校验内容'),CitationDiagnostics,phaseFailure);
+ const Component=TurnAnswer;
  const html=renderToStaticMarkup(React.createElement(Component,{turn:{state:'failed',local_revalidation:{result:{points:[]}},partial_result:{draft:{text:'<script>synthetic</script>'}}},seek(){}}));
  assert.match(html,/<details class="draft">/);assert.doesNotMatch(html,/<details class="draft" open/);assert.match(html,/结束证据未知，不能认定全文已完成/);assert.match(html,/&lt;script&gt;/);
 });
 test('diagnostic locator uses verified source time and a single-point read never submits analysis',async()=>{
  const moves=[],reads=[],report={schema_version:1,status:'partial',identity:{generation_id:'g',call_index:1,response_sha256:'answer'},response:{sha256:'answer',completion:'unknown',scope:'unknown'},source_binding:{digest:'source'},points:[{index:0,status:'failed',citations:[{index:2,status:'failed',reason:'quote_mismatch',segment_id:'seg1',start:999,source_locator:{segment_id:'seg1',start:12}}]}],omitted_point_ranges:[{start_index:3,end_index:8}],issues:[]};
- const h=harness(diagnosticCode,'CitationDiagnostics',{AnalysisContent:empty,phaseResult:()=>null,phasePartial:()=>null,phaseDraft:()=>null,phaseNames:{},phaseStates:{},currentWorkflow:()=>false,countProgress:()=>null,analysisStageLabel:()=>'',CitationButton:empty,phaseFailure},{report,seek:value=>moves.push(value),loadPoint:async(index,call)=>{reads.push({index,call});return {...report,points:[{index,status:'matched',claim:'合成单项',citations:[]}],omitted_point_ranges:[]};}});
+ const h=harness(diagnosticCode,'CitationDiagnostics',{UnderstandingView:empty,AnalysisContent:empty,phaseResult:()=>null,phasePartial:()=>null,phaseDraft:()=>null,phaseNames:{},phaseStates:{},currentWorkflow:()=>false,countProgress:()=>null,analysisStageLabel:()=>'',phaseFailure},{report,seek:value=>moves.push(value),loadPoint:async(index,call)=>{reads.push({index,call});return {...report,points:[{index,status:'matched',claim:'合成单项',citations:[]}],omitted_point_ranges:[]};}});
  let tree=h.render();const locator=h.all(tree).find(node=>typeof node.type==='function'&&node.type.name==='LocatorButton');locator.type(locator.props).props.onClick();assert.deepEqual(moves,[12]);assert.deepEqual(reads,[]);
  h.all(tree).find(node=>node.type==='input').props.onChange({target:{value:'5'}});tree=h.render();await h.all(tree).find(node=>node.type==='button'&&h.text(node)==='读取此项诊断（不发送）').props.onClick();assert.deepEqual(reads,[{index:5,call:1}]);
 });
 test('a single-point diagnostic with a foreign response identity is not displayed',async()=>{
  const report={schema_version:1,status:'partial',identity:{generation_id:'original',call_index:2,response_sha256:'original-response'},response:{sha256:'original-response',completion:'unknown'},points:[],omitted_point_ranges:[{start_index:0,end_index:1}]};
- const h=harness(diagnosticCode,'CitationDiagnostics',{AnalysisContent:empty,phaseResult:()=>null,phasePartial:()=>null,phaseDraft:()=>null,phaseNames:{},phaseStates:{},currentWorkflow:()=>false,countProgress:()=>null,analysisStageLabel:()=>'',CitationButton:empty,phaseFailure},{report,loadPoint:async()=>({...report,identity:{...report.identity,generation_id:'foreign'},points:[{index:0,status:'matched',claim:'foreign answer'}]})});
+ const h=harness(diagnosticCode,'CitationDiagnostics',{UnderstandingView:empty,AnalysisContent:empty,phaseResult:()=>null,phasePartial:()=>null,phaseDraft:()=>null,phaseNames:{},phaseStates:{},currentWorkflow:()=>false,countProgress:()=>null,analysisStageLabel:()=>'',phaseFailure},{report,loadPoint:async()=>({...report,identity:{...report.identity,generation_id:'foreign'},points:[{index:0,status:'matched',claim:'foreign answer'}]})});
  const button=h.all(h.render()).find(node=>node.type==='button');await button.props.onClick();assert.match(h.text(h.render()),/详细诊断暂不可用/);assert.doesNotMatch(h.text(h.render()),/foreign answer/);
+});
+test('manual completed content precedes closed generation details and protected output never renders',()=>{
+ const report={schema_version:1,status:'complete',response:{completion:'complete',scope:'full'},counts:{points_total:1,points_matched:1},points:[]};
+ const turn={state:'completed',validation_report:report,result:{points:[{claim:'合成正式结论',citations:[]}]}};
+ const html=renderToStaticMarkup(React.createElement(TurnAnswer,{turn,seek(){}}));
+ assert.ok(html.indexOf('合成正式结论')<html.indexOf('<details class="source-details">'));
+ assert.match(html,/<details class="source-details"><summary>来源与生成详情/);assert.doesNotMatch(html,/<details class="source-details" open/);
+ const protectedHtml=renderToStaticMarkup(React.createElement(TurnAnswer,{turn:{...turn,state:'failed',error_code:'credential_reflection',validation_report:{...report,points:[{status:'matched',claim:'受保护诊断',citations:[]}]},partial_result:{draft:{text:'受保护草稿'}}},seek(){}}));
+ assert.doesNotMatch(protectedHtml,/合成正式结论|受保护诊断|受保护草稿/);assert.match(protectedHtml,/失败/);
+});
+test('diagnostic reading uses only verified locators and keeps nonformal results partial',()=>{
+ const view=()=>null,report={schema_version:1,status:'partial',response:{completion:'incomplete',scope:'full'},points:[{index:0,status:'matched',claim:'合成保留观点',citations:[{status:'matched',segment_id:'model-id',start:999,quote:'已核对引文',source_locator:{segment_id:'verified-id',start:12,end:13}},{status:'matched',segment_id:'model-only',start:888,quote:'无定位引文'}]}]};
+ const h=harness(diagnosticCode,'CitationDiagnostics',{UnderstandingView:view,AnalysisContent:empty,phaseFailure},{report});
+ const tree=h.render(),reading=h.all(tree).find(node=>node.type===view),citations=reading.props.result.points[0].citations;
+ assert.equal(reading.props.scope,'partial');assert.equal(citations[0].start,12);assert.equal(citations[0].segment_id,'verified-id');assert.equal(citations[1].start,undefined);assert.equal(citations[1].segment_id,undefined);assert.equal(citations[1].quote,'无定位引文');
+ const disclosure=h.all(tree).find(node=>node.type==='details'&&node.props.className==='source-details');assert.equal(disclosure.props.open,undefined);
 });

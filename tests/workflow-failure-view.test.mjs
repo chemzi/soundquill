@@ -71,11 +71,18 @@ test('a workflow failure can show citation matches while retaining its failed st
  const html=render(workflow);assert.match(html,/普通视频的主要观点/);assert.match(html,/报告超过回答字节保护上限/);assert.match(html,/<details class="draft">/);assert.match(html,/回答尚未完成/);assert.equal(workflow.phases.full.state,'failed');assert.equal(workflow.phases.full.result,undefined);
 });
 
-test('active experimental task never promises the absent 1000-character opening',()=>{
+test('pause segmentation explains its actual opening availability without experiment labels',()=>{
  const pending=structuredClone(doc);pending.state='armed';pending.phases.opening={state:'pending'};pending.phases.full={state:'pending'};
  const renderJob=job=>renderToStaticMarkup(React.createElement(WorkflowContent,{job,workflow:pending,seek(){}}));
- assert.match(renderJob({...job,state:'running'}),/达到1000字/);
+ assert.match(renderJob({...job,state:'running'}),/等待足够的开篇原文/);
  const html=renderJob({...job,state:'running',input_boundary_policy:'pause-safe-v1'});
  assert.match(html,/不提供开篇增量或初判/);assert.match(html,/等待转写完成/);assert.ok(!html.includes('达到1000字'));
- const completed=renderJob({...job,state:'completed',input_boundary_policy:'pause-safe-v1'});assert.match(completed,/本实验未运行开篇初判/);
+ const completed=renderJob({...job,state:'completed',input_boundary_policy:'pause-safe-v1'});assert.match(completed,/本次未运行开篇初判/);assert.doesNotMatch(html+completed,/实验|测试/);
+});
+test('matched reading remains outside default-closed diagnostics while failure stays explicit',()=>{
+ const html=renderToStaticMarkup(React.createElement(CitationDiagnostics,{report:diagnostic,seek(){},rawDraft:'合成原始回答'}));
+ const split=html.indexOf('<details class="source-details">');assert.ok(split>0);const reading=html.slice(0,split),details=html.slice(split);
+ assert.match(reading,/普通视频的主要观点/);assert.match(reading,/回答尚未完成/);assert.doesNotMatch(reading,/指定来源引用匹配的部分内容|引用匹配只说明|结束证据|引用匹配 1\/2|原索引/);
+ assert.match(details,/来源与生成详情/);assert.match(details,/引用匹配 1\/2/);assert.match(details,/原索引 3/);assert.match(details,/合成原始回答/);assert.doesNotMatch(html,/<details class="source-details" open/);
+ const workflow=structuredClone(doc);Object.assign(workflow.phases.full,{error_code:'credential_reflection',validation_report:diagnostic});const protectedHtml=render(workflow);assert.doesNotMatch(protectedHtml,/普通视频的主要观点|未通过的观点/);assert.match(protectedHtml,/凭据保护/);
 });

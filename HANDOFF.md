@@ -1,5 +1,15 @@
 # SoundQuill v0.1.0 — 2026-10-11
 
+## 2026-10-17 听见1.0.0成熟桌面版
+
+基于48962a8，按单一`openspec/mature-desktop-v1-20261017.md`与已通过的需求/工程方案复核执行。三个并行模块分别负责本地阅读投影与样式、正文/诊断/介绍、原生文件与后端生命周期，主集成统一接入main/版本/打包；最终工程复核PASS，没有重新扩审查或ASR调查。
+
+`UnderstandingView`只展示已有要点、原顺序和引用关系，完整内容逐点可读，来源定位优先严格核对的source_locator，部分/未知结果不冒充全文。正文优先，失败保持可见，JSON/计数/结束证据收入默认折叠详情。ProductWelcome只写本机版本已读标记，帮助可重看，不代替真实文字发送同意。主壳去掉试用/修复标签，产品版本1.0.0，内部资料身份与端口不迁移。
+
+桌面保存将已鉴权响应原始字节交给GetSaveFileNameW，取消不报错，覆盖由系统确认；同目录临时写入并原子替换，失败保留旧目标。菜单的source-file端点只使用明确原生导入的原路径和身份，旧unknown不猜。DELETE在事务内加墓碑再删jobs行，保留媒体、转写、导出和分析资料，旧owner再保存返回404。删除持锁顺序workflow→analysis→jobs→summary→ASR gate→audio proxy，检查当前/过代活跃owner。回收先显示完整路径确认，IFileOperation强制系统回收并校验回收结果，取消/失败不删记录；回收成功而记录删除失败分步报告。
+
+源码验收：Node98/98、Python相关143/143、独立文件HTTP27/27（有交集）、Rust4/4；前端生产构建及diff检查通过。旧imported_sources测试同时模拟当前runtime_config_state，修复原有fixture与health接口不符，未改health行为。浏览器下载通知明确交由浏览器下载列表，不冒称本机落盘。最终包的Windows Save As/SRT与VTT字节读回、准确路径、取消/覆盖/错误、菜单/合成文件回收证据位于交付附证，不以HTTP200代替真实保存。外部模型/ASR均0，没有读取或改写用户API设置、私人源文件或旧失败历史。
+
 ## 2026-10-17 字幕与摘要阅读修复
 
 在31ae5a2上增加独立字幕投影、逐条严格引用诊断、provider结束证据和阅读界面简化。字幕父ID按原数组生成，与original_sources/sourceSegments一致，子cue记录字符/token范围；动态字幕GET和`export/{srt|vtt}?layout=reading`沿用原会话鉴权，默认原导出不变。原任务和transcript不重写；缺词时间才明确近似，重叠或不能表示的时间返回状态并保留原导出。主界面/播放器使用同一投影，跨切点搜索仍匹配父段且原文定位anchor唯一。

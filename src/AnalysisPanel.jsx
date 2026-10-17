@@ -1,32 +1,29 @@
-import CitationButton from './CitationButton.js';
 import React,{useState,useEffect,useLayoutEffect,useRef} from 'react';
 import {acceptEvent,readEvents,readGeneration} from './analysis-stream';
 import Icon from './Icon';
 import StageProgress from './StageProgress';
-import RevalidatedAnswer from './RevalidatedAnswer';
-import AnalysisContent from './AnalysisContent';
 import {nearLatest,analysisReadingStatus} from './analysis-reader-state';
 import {bindAnalysisConsent,analysisStageLabel} from './analysis-consent';
 import {roleQuestion} from './analysis-actions';
 import {phaseFailure} from './workflow-failure.js';
 import {CitationDiagnostics} from './WorkflowContent.js';
+import UnderstandingView from './UnderstandingView.js';
 const active=state=>['queued','running','cancelling'].includes(state);
 const names={queued:'等待分析服务',running:'分析中',cancelling:'正在停止',waiting_gpu:'等待分析服务',waiting_api:'等待分析服务',generating:'生成回答',chunk_analysis:'逐块分析原文',merge:'合并已验证归纳',validating:'核对来源',saving:'保存结果',completed:'已完成',cancelled:'已取消',failed:'失败',interrupted:'上次连接中断'};
 
-function PartialResults({value,seek}){return <section className="partial-results" aria-label="尚未完成的分析结果">{value.verified_reports?.length>0&&<><h3>已保留分块结果 · 全文分析尚未完成</h3><p>已核对 {value.completed_source_chunks}/{value.total_source_chunks} 个来源块的引用；请勿将它当作全文结论。</p>{value.verified_reports.map((report,index)=><div key={index}>{report.points.map((point,i)=><div key={i}><AnalysisContent text={point.claim}/><div className="citation-list">{point.citations.map((citation,j)=><CitationButton key={j} citation={citation} seek={seek}/>)}</div></div>)}{report.uncertainty&&<p>{report.uncertainty}</p>}</div>)}</>}{value.draft?.text&&<details className="draft"><summary>查看原始回答 · 未核对来源、可能仅覆盖一个分块</summary><pre>{value.draft.text}</pre></details>}</section>;}
+function PartialResults({value,seek,showDraft=true}){return <section className="partial-results" aria-label="尚未完成的分析结果">{value.verified_reports?.length>0&&<><p className="notice" role="status">全文分析尚未完成 · 已保留 {value.completed_source_chunks}/{value.total_source_chunks} 块</p>{value.verified_reports.map((report,index)=><UnderstandingView key={index} result={report} seek={seek} scope="partial" label="已保留的要点"/>)}</>}{showDraft&&value.draft?.text&&<details className="draft"><summary>来源与生成详情</summary><p>原始回答 · 未核对来源、可能仅覆盖一个分块</p><pre>{value.draft.text}</pre></details>}</section>;}
 function TurnAnswer({turn,seek,canRevalidate,revalidating,onRevalidate,loadPoint}){
  const report=turn.validation_report||turn.local_revalidation?.validation_report||turn.local_partial_revalidation?.validation_report,failure=phaseFailure(turn);
  const legacy=turn.local_revalidation||turn.local_partial_revalidation,protectedOutput=turn.error_code==='credential_reflection';
  return <div className="answer"><small>{turn.template_snapshot?.name} · {names[turn.state]||turn.state}</small>
   {turn.error&&<p className="turn-error" role="status">{turn.error}{Number.isFinite(turn.retry_after_s)&&turn.retry_after_s>=0&&<><br/>服务建议至少等待 {turn.retry_after_s} 秒。</>}{turn.retryable&&<><br/>不会自动重试；重新发送可能产生费用。</>}</p>}
   {failure?.detail&&<details><summary>查看失败诊断</summary><p>{failure.detail}</p></details>}
-  {!protectedOutput&&turn.partial_result&&<PartialResults value={turn.partial_result} seek={seek}/>}
-  {report?<CitationDiagnostics report={report} seek={seek} showMatched={!turn.result&&!protectedOutput} loadPoint={loadPoint}/>:!protectedOutput&&legacy&&<><p className="notice">回答结束证据未知，不能认定全文已完成。</p><RevalidatedAnswer value={legacy} seek={seek}/></>}
+  {!protectedOutput&&turn.partial_result&&<PartialResults value={turn.partial_result} seek={seek} showDraft={!report}/>}
+  {!protectedOutput&&!turn.result&&(report?<CitationDiagnostics report={report} seek={seek} loadPoint={loadPoint} rawDraft={turn.partial_result?.draft?.text}/>:legacy&&<><p className="notice" role="status">回答完整性待核{legacy.state==='locally_revalidated_partial'?' · 仅保留首块内容':''}</p><UnderstandingView result={legacy.result} seek={seek} scope={legacy.state==='locally_revalidated_partial'?'partial':'unknown'} label="已有回答"/><details className="source-details"><summary>来源与生成详情</summary><p>回答结束证据未知，不能认定全文已完成。</p><p>已在本机重新核对来源，未重新请求 API；原失败记录和草稿保留。{legacy.state==='locally_revalidated_partial'&&<>仅核对第 1/{legacy.total_source_chunks} 个来源块。</>}</p></details></>)}
   {!turn.local_revalidation&&turn.state==='failed'&&[undefined,null,'analysis_failed','citation_limit','missing_citations','citation_mismatch','invalid_claim','invalid_analysis_structure','invalid_citation'].includes(turn.error_code)&&turn.partial_result?.draft?.text&&turn.coverage?.mode==='full'&&turn.coverage?.source_chunks===1&&<button className="select" disabled={!canRevalidate||!!revalidating} onClick={onRevalidate}>{revalidating===turn.generation_id?'正在本机校验…':'重新校验已有回答（不发送）'}</button>}
-  {turn.result?.points.map((point,i)=><div key={i}><AnalysisContent text={point.claim}/><div className="citation-list">{point.citations.map((citation,j)=><CitationButton key={j} citation={citation} seek={seek}/>)}</div></div>)}
-  {turn.result?.uncertainty&&<p className="notice">{turn.result.uncertainty}</p>}
+  {!protectedOutput&&turn.result&&<UnderstandingView result={turn.result} seek={seek} scope={turn.coverage?.mode==='source-prefix'?'partial':'full'}/>}
+  {!protectedOutput&&turn.result&&report&&<CitationDiagnostics report={report} seek={seek} showMatched={false} loadPoint={loadPoint} rawDraft={turn.partial_result?.draft?.text}/>}
   {turn.coverage?.mode==='source-prefix'&&<p className="notice">本轮只使用前 {turn.coverage.included_segments}/{turn.coverage.total_segments} 段，不能代表全文。</p>}
-  {turn.result&&<details className="answer-disclaimer"><summary>结果范围与阅读提示</summary><p>{turn.coverage?.mode==='full-chunked'&&<>完整转写已分块处理；细节仍可能遗漏。<br/></>}AI 整理结果，请核对来源。</p></details>}
  </div>;
 }
 function HistoryTurn({turn,latest,onBrowse,children}){return latest?<article><div className="user-question"><small>我</small><h3>{turn.question}</h3></div>{children}</article>:<details className="past-answer" onToggle={event=>{if(event.currentTarget.open)onBrowse();}}><summary>此前回答 · {turn.question} · {names[turn.state]||turn.state}</summary>{children}</details>;}
@@ -65,22 +62,21 @@ export default function AnalysisPanel({projectId,request,authorizedFetch,seek,on
  return <section className="analysis-panel" aria-label="当前项目分析">
   <div className="analysis-heading"><div><h2>分析与阅读</h2><p>基于这份转写，找到有依据的答案。</p></div></div>
   {error&&<div className="alert" role="alert">{error}</div>}
- {activity&&<div className="analysis-activity" role="status" aria-live="polite"><strong>{activity.label}</strong><span>{activity.detail}</span></div>}
+ {activity&&<div className="analysis-activity" role="status" aria-live="polite"><strong>{activity.label}</strong>{activity.detail&&<span>{activity.detail}</span>}</div>}
   {active(run?.state)&&<div className="analysis-progress" role="status"><StageProgress label={analysisStageLabel(stage,run.stage)} completed={stage?.stage_name==='saving'?undefined:stage?.completed_units} total={stage?.stage_name==='saving'?undefined:stage?.total_units} stopping={run.state==='cancelling'}/><button className="select" onClick={cancel} disabled={run.state==='cancelling'}>{run.state==='cancelling'?'正在停止…':'取消分析'}</button></div>}
   <div ref={chatHistory} className="chat-history" tabIndex={0} aria-label="分析回答阅读区" onScroll={trackScroll}>{displayed.length?displayed.map((turn,turnIndex)=><HistoryTurn key={turn.generation_id} turn={turn} latest={turnIndex===displayed.length-1} onBrowse={()=>{followLatest.current=false;}}><TurnAnswer turn={turn} seek={seek} canRevalidate={!!session&&!active(run?.state)} revalidating={revalidating} onRevalidate={()=>revalidate(turn)} loadPoint={(index,call)=>request(`/api/jobs/${projectId}/chat/generations/${turn.generation_id}/diagnostics/points/${index}${Number.isSafeInteger(call)?`?call_index=${call}`:''}`)}/></HistoryTurn>):<div className="chat-empty"><h3>从一个问题开始</h3><p>可以先总结要点，再核对论据或提出质疑。</p></div>}</div>
  {unseenOutput&&<button className="select latest-answer" onClick={goLatest}>回答已更新 · 回到最新内容</button>}
  <div className="analysis-controls">
-  <div className="role-section"><label>一键分析当前全文</label><p className="analysis-destination">{destination?.configured?<>本项目全文文字 → <strong>{destination.base_url}</strong> · {destination.model}；可能产生费用，音视频留在本机。</>:'请先在左侧“分析服务”配置 API 并同意文字发送。'}</p><div className="role-selector" role="group" aria-label="分析角色">{templates.filter(t=>!t.editable).sort((a,b)=>Number(b.id==='summary')-Number(a.id==='summary')).map(t=><button key={t.id} aria-pressed={templateId===t.id} disabled={sending||active(run?.state)} onClick={()=>{setTemplateId(t.id);send({template:t,quick:true});}} title={t.body}>{builtinName(t)}</button>)}</div>
+  <div className="role-section"><label>一键分析当前全文</label>{!destination?.configured?<p className="analysis-destination">请先在“分析服务”配置 API。</p>:!destination.text_upload_approved&&<p className="analysis-destination">请先在“分析服务”同意文字发送。</p>}<div className="role-selector" role="group" aria-label="分析角色">{templates.filter(t=>!t.editable).sort((a,b)=>Number(b.id==='summary')-Number(a.id==='summary')).map(t=><button key={t.id} aria-pressed={templateId===t.id} disabled={sending||active(run?.state)} onClick={()=>{setTemplateId(t.id);send({template:t,quick:true});}} title={t.body}>{builtinName(t)}</button>)}</div>
  </div>
- <details className="analysis-more"><summary>模板、资源与诊断</summary>
-  <p className="notice">资源限制不是费用预算。按来源块限制请求次数；未设置输出 token 上限时，输出费用上界未知。中间报告长度是精炼目标，合并前检查实际大小，超限不自动重试。</p>
+ <details className="analysis-more"><summary>模板与连接诊断</summary>
    <div className="template-actions"><label className="custom-template-select"><select disabled={sending} aria-label="自定义模板" value={selected?.editable?templateId:''} onChange={e=>{if(e.target.value)setTemplateId(e.target.value);}}><option value="">自定义模板</option>{templates.filter(t=>t.editable).map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label><button className="text-action" disabled={sending} onClick={()=>{setEditing('new');setEditName('');setEditBody('');}}><Icon name="add"/>新建</button>{selected?.editable&&<><button className="text-action" disabled={sending} onClick={()=>{setEditing('existing');setEditName(selected.name);setEditBody(selected.body);}}>编辑</button><button className="text-action danger-text" disabled={sending} onClick={deleteTemplate}>删除</button></>}{selected?.editable&&<button className="select" disabled={sending||active(run?.state)} onClick={()=>send({template:selected,quick:true})}>按此模板分析</button>}</div>
    {selected&&<details className="prompt-preview"><summary>当前提示词</summary><p>{selected.body}</p></details>}
-  {editing&&<div className="template-editor"><label>模板名称<input disabled={sending} value={editName} maxLength={80} onChange={e=>setEditName(e.target.value)}/></label><label>分析要求<textarea disabled={sending} value={editBody} maxLength={8000} onChange={e=>setEditBody(e.target.value)}/></label><div className="template-actions"><button className="select" disabled={sending} onClick={saveTemplate}>保存模板</button><button className="select" onClick={()=>setEditing(false)}>收起</button></div><p>模板定义分析要求，不执行命令或读取文件；分析文字经已配置 API 发送。</p></div>}
+  {editing&&<div className="template-editor"><label>模板名称<input disabled={sending} value={editName} maxLength={80} onChange={e=>setEditName(e.target.value)}/></label><label>分析要求<textarea disabled={sending} value={editBody} maxLength={8000} onChange={e=>setEditBody(e.target.value)}/></label><div className="template-actions"><button className="select" disabled={sending} onClick={saveTemplate}>保存模板</button><button className="select" onClick={()=>setEditing(false)}>收起</button></div></div>}
   {draft&&<details className="draft"><summary>当前子请求草稿 · 来源尚未校验</summary><pre>{draft}</pre></details>}
   {run&&<button className="text-action resume" onClick={()=>{setError('');follow(run);}}>恢复同一轮连接</button>}
  </details>
-  <div className="composer"><label className="sr-only" htmlFor={`question-${projectId}`}>你的问题</label><textarea rows={questionFocused||question.trim()?3:1} onFocus={()=>setQuestionFocused(true)} onBlur={()=>setQuestionFocused(false)} id={`question-${projectId}`} disabled={sending} placeholder="基于这份转写提问…" value={question} maxLength={4000} onChange={e=>setQuestion(e.target.value)}/><div className="composer-bottom"><small>{destination?.text_upload_approved?'点击后发送本项目文字':'请先同意文字发送'}</small><button ref={sendButton} className="primary" onClick={()=>send()} disabled={!session||!question.trim()||sending||active(run?.state)}>{sending?'准备本轮分析…':'发送'}<Icon name="send"/></button></div></div>
+  <div className="composer"><label className="sr-only" htmlFor={`question-${projectId}`}>你的问题</label><textarea rows={questionFocused||question.trim()?3:1} onFocus={()=>setQuestionFocused(true)} onBlur={()=>setQuestionFocused(false)} id={`question-${projectId}`} disabled={sending} placeholder="基于这份转写提问…" value={question} maxLength={4000} onChange={e=>setQuestion(e.target.value)}/><div className="composer-bottom"><small>{destination?.text_upload_approved?'基于当前转写':'请先同意文字发送'}</small><button ref={sendButton} className="primary" onClick={()=>send()} disabled={!session||!question.trim()||sending||active(run?.state)}>{sending?'准备本轮分析…':'发送'}<Icon name="send"/></button></div></div>
  </div>
  </section>;
 }

@@ -1,5 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod backend;
+mod desktop_files;
 use std::sync::Mutex;
 use tauri::Manager;
 
@@ -17,12 +18,12 @@ fn main() {
     backend::isolate_trial_profile();
     let app=tauri::Builder::default()
         .setup(|app|{
-            if cfg!(feature="asr-trial"){if let Some(window)=app.get_webview_window("main"){let _=window.set_title("听见 · 字幕与摘要修复 2026.10.17");}}
+            if let Some(window)=app.get_webview_window("main"){let _=window.set_title("听见");}
             let owned=backend::start_desktop_backend();
             app.manage(Mutex::new(owned));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![backend_status,backend_retry])
+        .invoke_handler(tauri::generate_handler![backend_status,backend_retry,desktop_files::native_save_export,desktop_files::native_pick_media,desktop_files::native_reveal_file,desktop_files::native_copy_path,desktop_files::native_trash_file])
         .build(tauri::generate_context!())
         .expect("SoundQuill desktop window could not be initialized");
     app.run(|handle,event|{

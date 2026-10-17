@@ -19,7 +19,7 @@ test('failed automatic analysis shows only source-bound verified fragments and n
  const workflow={...doc,state:'completed_with_failure',phases:{opening:{state:'skipped'},full:entry}};
  const html=renderToStaticMarkup(React.createElement(WorkflowContent,{job,workflow,seek(){}}));
  assert.equal(phaseResult(job,workflow,'full'),null);assert.equal(phasePartial(job,workflow,'full'),partial);
- assert.match(html,/已保留分块结果 · 全文分析尚未完成/);assert.match(html,/1\/3/);assert.match(html,/不证明结论正确/);
+ assert.match(html,/全文分析尚未完成 · 已保留 1\/3 块/);assert.match(html,/data-scope="partial"/);assert.match(html,/部分内容/);
  assert.match(html,/首块已核对/);assert.match(html,/合成事实/);assert.match(html,/仍需人工判断/);
  assert.ok(!html.includes('<script>')&&!html.includes('unverified-second-request'));
  for(const changed of [{generation_id:'old'},{source_revision:'old'},{attempt_id:'old'},{analysis_scope:'opening'},{complete:true},{completed_source_chunks:2}]){

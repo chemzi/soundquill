@@ -9,7 +9,7 @@ export default forwardRef(function AnalysisWorkspace({children,analysisAvailable
  return <div ref={root} className="reader-workspace" data-view={mode} data-media-collapsed={mediaCollapsed} style={{'--source-share':ratio+'%'}}>
   <div className="reader-toolbar" role="group" aria-label="阅读布局">
    <div><button className="select" aria-pressed={mode==='reading'} onClick={()=>setMode('reading')}>阅读分析</button><button className="select" aria-pressed={mode==='compare'} onClick={()=>setMode('compare')}>对照原文</button>{analysisTools}</div>
-   {mode==='compare'?<button className="text-action" aria-expanded={!mediaCollapsed} onClick={()=>setMediaCollapsed(value=>!value)}>{mediaCollapsed?'展开媒体':'收起媒体'}</button>:<span className="reader-hint">原文与媒体已收起 · 引用可展开定位</span>}
+   {mode==='compare'&&<button className="text-action" aria-expanded={!mediaCollapsed} onClick={()=>setMediaCollapsed(value=>!value)}>{mediaCollapsed?'展开媒体':'收起媒体'}</button>}
   </div>
   <div className="reader-source" hidden={mode!=='compare'}>{children[0]}</div>
   <div ref={separator} className="reader-separator" hidden={mode!=='compare'} role="separator" tabIndex={mode==='compare'?0:-1} aria-label="调整原文与分析宽度" aria-orientation="vertical" aria-valuemin={24} aria-valuemax={60} aria-valuenow={Math.round(ratio)} onKeyDown={keyResize} onPointerDown={event=>{if(event.button!==0)return;event.preventDefault();event.currentTarget.setPointerCapture(event.pointerId);}} onPointerMove={resize} onPointerUp={event=>{if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);}}><span/></div>

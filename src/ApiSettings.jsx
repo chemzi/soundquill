@@ -37,23 +37,31 @@ export default function ApiSettings({request}){
  return <section className="analysis-service-settings">
   <details className="sidebar-detail"><summary><Icon name="settings"/><span>分析服务<small>{busy?'保存中':feedback==='dirty'?'未保存':failed?'保存或连接失败':configured?'本次服务已配置':'待保存设置'}</small></span><Icon name="chevron_right"/></summary>
    <form onSubmit={save} aria-busy={busy}><fieldset disabled={busy} className="analysis-settings-fields">
-    <p>通过你选择的兼容 OpenAI 格式服务分析文字。填写后需保存；保存不会测试外部连接。</p>
+    <p>选择用于文字分析的服务，填写后保存。</p>
     <label>HTTPS Base URL<input type="url" required value={url} onChange={e=>{dirty();setUrl(e.target.value);setApproved(false);}} placeholder="服务商提供的 /v1 地址" autoComplete="off"/></label>
-    <p className="settings-note">可填服务根地址、/v1 或完整 /chat/completions；完整地址只规范化一次，不会发送请求。</p>
     <label>模型<input required value={model} onChange={e=>{dirty();setModel(e.target.value);setApproved(false);}} placeholder="服务商提供的模型名" autoComplete="off"/></label>
     <label>本次服务 API 密钥<input type="password" required={!configured} autoComplete="off" value={key} onChange={e=>{dirty();setKey(e.target.value);}} placeholder={configured?'留空保留本次密钥':'仅在本次服务内存保存'}/></label>
     <details className="budget-settings"><summary>可选模型参数</summary>
      <label>每次最大输出 token（可留空）<input name="max_output_tokens" type="number" min="1" max="262144" step="1" value={limits.max_output_tokens} onChange={e=>changeLimit('max_output_tokens',e.target.value)} placeholder="未设置：由服务商决定"/></label>
-     {savedTokens!==null&&<p className="settings-note">已保存值：{savedTokens} token。历史记录无法区分手动填写与旧版自动填入；保留原值，可自行清空后保存。</p>}
-     <p className="settings-note">留空后请求省略 max_tokens；采样温度也不指定，使用服务商默认。默认不代表无限、最优或费用上限；具体模型可能拒绝不支持的值。应用接受 1–262144 token，服务商上限可能更低。</p>
-     <p className="settings-note">短合成文字测试参考：512 token，仅用于控制短测开销，不是通用质量建议。只有点击应用并保存才会设置。</p>
-     <button type="button" onClick={()=>changeLimit('max_output_tokens','512')}>应用短测参考 512 token</button>
-     <p className="settings-note">Groq qwen/qwen3.8-27b 官方输出上限为 16384 token（2026-10-16核对）；旧值 32768 会超过该上限。<a href="https://console.groq.com/docs/model/qwen/qwen3.8-27b" target="_blank" rel="noreferrer">模型说明</a></p>
+     {savedTokens!==null&&<p className="settings-note">已保存：{savedTokens} token。</p>}
+     <p className="settings-note">留空使用服务商默认。应用接受 1–262144 token，服务商上限可能更低。</p>
+     <details><summary>参数说明与参考</summary>
+      <p className="settings-note">留空后请求省略 max_tokens；采样温度也不指定。默认参数不是费用上限；模型可能拒绝不支持的值。</p>
+      {savedTokens!==null&&<p className="settings-note">历史记录无法区分手动填写与旧版自动填入。已有值保留，清空后保存才会移除。</p>}
+      <p className="settings-note">512 token 适合短文字验证，仅用于控制单次输出长度，不是通用质量建议。点击填入后仍需保存。</p>
+      <button type="button" onClick={()=>changeLimit('max_output_tokens','512')}>填入 512 token</button>
+      <p className="settings-note">Groq qwen/qwen3.8-27b 输出上限参考为 16384 token（2026-10-16核对），旧值 32768 超过该上限。<a href="https://console.groq.com/docs/model/qwen/qwen3.8-27b" target="_blank" rel="noreferrer">模型说明</a></p>
+     </details>
     </details>
     <details className="budget-settings"><summary>高级资源限制（可留空）</summary>{resourceFields.map(([name,label,min,max])=><label key={name}>{label}<input name={name} type="number" min={min} max={max} step="1" value={limits[name]} placeholder={`参考 ${recommended[name]}`} onChange={e=>changeLimit(name,e.target.value)}/>{Number.isFinite(effective[name])&&<small>当前生效：{effective[name]}</small>}</label>)}<p className="settings-note">留空继承应用保护；参考数字不会自动填入或保存。已有覆盖值原样保留，只有编辑并清空后保存才移除。资源限制不是费用预算；输入按 UTF-8 字节计量，不是上下文 token。达到保护上限会停止并保留安全部分，不会自动重试。</p></details>
-    <label className="upload-approval"><input type="checkbox" checked={approved} onChange={e=>{dirty();setApproved(e.target.checked);}}/><span>同意之后点击发送或一键角色，将当前项目范围的转写、问题、模板及相关对话发送至上述 API。仅发送文字，不上传音视频。更改目的地或取消同意后，停止新分析。</span></label>
+    <label className="upload-approval"><input type="checkbox" checked={approved} onChange={e=>{dirty();setApproved(e.target.checked);}}/><span>同意在点击分析后，将当前项目的转写、问题、模板及相关对话发送至上述 API。仅发送文字，可能产生服务商费用。</span></label>
     <button className="select" disabled={busy} type="submit">{busy?'正在保存…':'保存分析设置'}</button>
-    <p className="settings-note">预算下次打开仍保留。密钥与发送同意仅留本次服务内存，服务重启需重新输入。</p>
+    <details className="settings-help"><summary>发送、隐私与设置说明</summary>
+     <p>音视频留在本机。只有点击发送、一键分析，或为本任务开启自动分析后，才会按绑定的目标与文字计划请求服务。更改目的地或模型会撤销同意；取消同意后停止新分析。</p>
+     <p>密钥与发送同意仅保留在本次本地服务内存，服务重启需重新输入。参数设置下次打开仍保留。首次介绍的已读记录不授予文字发送权限。</p>
+     <p>可填服务根地址、/v1 或完整 /chat/completions，保存时会规范化地址。保存只由本地服务确认，不测试外部连接。</p>
+     <p>资源限制不是费用预算。未设置输出 token 上限时，输出费用上界未知。请求按来源块限制次数，合并前核对报告大小，超限不补发压缩请求或自动重试。</p>
+    </details>
    </fieldset></form>
   </details>
   <p className={failed?'settings-error':'settings-status'} role={failed?'alert':'status'} aria-live={failed?'assertive':'polite'} aria-atomic="true">{settingsMessages[feedback]}{feedback==='saved'&&endpoint&&<><br/>{normalized&&'完整接口地址已规范化。'}最终请求地址：{endpoint}</>}</p>
