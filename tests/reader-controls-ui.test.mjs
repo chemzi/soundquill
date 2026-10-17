@@ -11,6 +11,7 @@ import {bindAnalysisConsent} from '../src/analysis-consent.js';
 import {phaseFailure,workflowStates} from '../src/workflow-failure.js';
 import {CitationDiagnostics} from '../src/WorkflowContent.js';
 import UnderstandingView from '../src/UnderstandingView.js';
+import SummaryLengthControl from '../src/SummaryLengthControl.js';
 
 async function compile(file){
  const source=await readFile(new URL('../src/'+file,import.meta.url),'utf8');
@@ -59,7 +60,7 @@ test('clearing a saved output token limit is explicit and patches null without a
  h.all(tree).find(node=>node.props?.name==='max_output_tokens').props.onChange({target:{value:''}});tree=h.render();await h.all(tree).find(node=>node.type==='form').props.onSubmit({preventDefault(){}});
  const payload=JSON.parse(h.calls.find(call=>call.options?.method==='POST').options.body);assert.equal(payload.max_output_tokens,null);for(const [name] of resourceFields)assert.equal(Object.hasOwn(payload,name),false);
 });
-const workflowDependencies={WorkflowContent:empty,currentWorkflow:()=>false,phaseStates:{},nearLatest:()=>true,workflowStates,phaseFailure};
+const workflowDependencies={SummaryLengthControl,WorkflowContent:empty,currentWorkflow:()=>false,phaseStates:{},nearLatest:()=>true,workflowStates,phaseFailure};
 const destination={configured:true,text_upload_approved:true,base_url:'https://example.invalid/v1',model:'synthetic',destination_fingerprint:'f'};
 test('existing task uses one explicit analysis action, with correction independently off and a double-click lock',async()=>{
  let calls=0,options;let release;const pending=new Promise(resolve=>release=resolve);
@@ -76,7 +77,7 @@ test('import choice still asks explicitly for automatic analysis and optional co
  h.all(tree).find(node=>node.type==='input').props.onChange({target:{checked:true}});assert.equal(enabled,true);assert.equal(corrected,false);
  props.enabled=true;tree=h.render();assert.equal(h.all(tree).filter(node=>node.type==='input').length,2);
 });
-const analysisDependencies={UnderstandingView:empty,acceptEvent:()=>true,readEvents:async()=>{},readGeneration:async()=>{},Icon:empty,StageProgress:empty,nearLatest:()=>true,analysisReadingStatus:()=>null,bindAnalysisConsent,analysisStageLabel:()=>'',roleQuestion,phaseFailure,CitationDiagnostics:empty};
+const analysisDependencies={SummaryLengthControl,UnderstandingView:empty,acceptEvent:()=>true,readEvents:async()=>{},readGeneration:async()=>{},Icon:empty,StageProgress:empty,nearLatest:()=>true,analysisReadingStatus:()=>null,bindAnalysisConsent,analysisStageLabel:()=>'',roleQuestion,phaseFailure,CitationDiagnostics:empty};
 test('actual analysis controls select summary first and a double click performs one bound preview and submission',async()=>{
  const calls=[],templates=['analyst','summary','review','challenge'].map(id=>({id,name:id,body:'synthetic template',version:id==='summary'?2:1,editable:false}));
  const request=async(path,options)=>{calls.push({path,options});if(path==='/api/templates')return templates;if(path==='/api/settings/analysis')return destination;if(path.endsWith('/chat/sessions'))return [{id:'s'}];if(path.endsWith('/preview'))return {destination,transcript_digest:'source',analysis_plan_digest:'plan'};if(path.endsWith('/turns')&&options?.method==='POST')return {project_id:'j',session_id:'s',generation_id:'g',turn_id:'g',state:'queued'};if(path.endsWith('/turns'))return [];throw Error('unexpected synthetic path');};
@@ -90,6 +91,16 @@ test('an unapproved current preview blocks the real analysis control before any 
  const calls=[];const request=async(path,options)=>{calls.push({path,options});if(path==='/api/templates')return [{id:'summary',name:'总结',version:2}];if(path==='/api/settings/analysis')return destination;if(path.endsWith('/chat/sessions'))return [{id:'s'}];if(path.endsWith('/turns'))return [];if(path.endsWith('/preview'))return {destination:{...destination,text_upload_approved:false},transcript_digest:'source',analysis_plan_digest:'plan'};throw Error('unexpected synthetic path');};
  const h=harness(analysisCode,'AnalysisPanel',analysisDependencies,{projectId:'j',request,authorizedFetch:()=>{throw Error('no stream allowed');},seek(){}});const tree=await h.mount();const button=h.all(tree).find(node=>node.type==='button'&&h.text(node)==='总结');await button.props.onClick();
  assert.equal(calls.filter(call=>call.path.endsWith('/turns')&&call.options?.method==='POST').length,0);assert.match(h.text(h.render()),/一次性同意/);
+});
+
+test('changing summary length sends nothing until one explicit generation binds the selected level',async()=>{
+ const calls=[];
+ const request=async(path,options)=>{calls.push({path,options});if(path==='/api/templates')return [{id:'summary',name:'总结',version:3,body:'synthetic summary'}];if(path==='/api/settings/analysis')return destination;if(path.endsWith('/chat/sessions'))return [{id:'s'}];if(path.endsWith('/preview'))return {destination,transcript_digest:'source',analysis_plan_digest:'plan-short'};if(path.endsWith('/turns')&&options?.method==='POST')return {project_id:'j',session_id:'s',generation_id:'g',turn_id:'g',state:'queued'};if(path.endsWith('/turns'))return [];throw Error('unexpected path');};
+ const h=harness(analysisCode,'AnalysisPanel',analysisDependencies,{projectId:'j',request,authorizedFetch:()=>new Promise(()=>{}),seek(){}});
+ let tree=await h.mount();const before=calls.length,control=h.all(tree).find(node=>node.type===SummaryLengthControl);assert.equal(control.props.value,'medium');control.props.onChange('long');tree=h.render();h.all(tree).find(node=>node.type===SummaryLengthControl).props.onChange('short');tree=h.render();assert.equal(calls.length,before);
+ const button=h.all(tree).find(node=>node.type==='button'&&h.text(node)==='总结');await button.props.onClick();
+ const generated=calls.filter(call=>call.path.endsWith('/preview')||call.path.endsWith('/turns')&&call.options?.method==='POST');assert.equal(generated.length,2);
+ for(const call of generated){const body=JSON.parse(call.options.body);assert.equal(body.detail_level,'short');assert.equal(Object.hasOwn(body,'max_output_tokens'),false);assert.equal(Object.hasOwn(body,'request_timeout_seconds'),false);}
 });
 const TurnAnswer=Function('React','UnderstandingView','CitationDiagnostics','phaseFailure',analysisCode+';return TurnAnswer;')(React,UnderstandingView,CitationDiagnostics,phaseFailure);
 test('manual failed raw JSON is folded and a legacy sidecar still shows unknown completion',()=>{

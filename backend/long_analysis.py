@@ -7,6 +7,7 @@ import hashlib,json,math
 from .summary import validate,SummaryValidationError
 from .analysis_budget import DEFAULTS,RANGES
 from . import citation_diagnostics as diagnostics
+from .understanding_schema import normalize_detail_level,attribution,understanding_fields,omit_section
 
 DEFAULT_INPUT_BYTES=DEFAULTS['input_budget_bytes']
 MAX_SOURCE_CHARS=2000000
@@ -23,6 +24,14 @@ LEGACY_SYSTEM=('你是内容分析助手，无工具或检索权限。question�
         '输出UTF8字节数不得超过output_bytes，必要时精炼要点，但不要截断JSON。')
 SYSTEM=LEGACY_SYSTEM.replace('输出UTF8字节数不得超过output_bytes，必要时精炼要点，但不要截断JSON。',
     'output_bytes是精炼报告的参考目标，不是费用预算或拒收上限。尽量精炼，保持完整JSON、结论与原文引用，不为凑目标截断。')
+UNDERSTANDING_SYSTEM=SYSTEM+(
+    '新增schema="understanding-v1"。points[].attribution为author_claim(作者主张)/source_fact(资料事实)/analysis(分析判断)/unspecified。'
+    'synthesis={central_idea:{point_indices:[0]},author_intent:{point_indices:[]},overall_conclusion:{point_indices:[1]}}；'
+    '有资料时中心/整体非空；意图未明可空，推断标analysis。'
+    'knowledge_graph可省略；格式{nodes:[{id,parent_id:null,title,point_indices}],relations:[{source_id,target_id,relation,point_indices}]}。'
+    '至多200节点/400边；父节点存在无环；title简短；relation为supports/contrasts/causes/sequence/related，所指point须陈述该联系，不猜关系。'
+    '所有索引指本响应points，从0起；merge重建索引，不沿用子报告索引。full_source_scope=0仅为局部，不外推全文。'
+    'detail_level：short简短整体/关键依据，medium平衡整体/主要论点，long展开论证/联系/限制；只改内容组织。')
 
 def encode(value):return json.dumps(value,ensure_ascii=False,separators=(',',':'))
 def size(value):return len(encode(value).encode('utf-8'))
@@ -49,9 +58,18 @@ def checked_report(output,scoped,final_report_budget,report_limit=None,allowed=N
         for point in result['points']:
             for citation in point['citations']:
                 if not any(citation['quote'] in quote for quote in allowed.get(citation['segment_id'],[])):raise SummaryValidationError('合并引用未出现在已验证的分块报告中。','merge_citation_mismatch')
+    for original,point in zip(output['points'],result['points']):
+        if 'attribution' in original:point['attribution']=attribution(original['attribution'])
     result['uncertainty']=uncertainty
     limit=report_limit or final_report_budget;actual=size(result)
     if actual>limit:raise ReportBudgetExceeded(actual,limit,'intermediate' if limit<final_report_budget else 'final')
+    result.update(understanding_fields(output,result['points']))
+    # Auxiliary organization must not reject otherwise valid, cited main text.
+    # Tiny bounded issue codes may exceed an exactly full report by their own
+    # metadata size; no unverified auxiliary prose is retained in that case.
+    for section in ('knowledge_graph','synthesis'):
+        if size(result)<=limit:break
+        if section in result:omit_section(result,section,'auxiliary_budget_exceeded')
     return result
 
 def original_sources(transcript):
@@ -73,14 +91,16 @@ def original_sources(transcript):
     return sources
 
 class AnalysisPlan:
-    def __init__(self,transcript,question,template,history,input_budget=DEFAULT_INPUT_BYTES,max_output_tokens=DEFAULTS['max_output_tokens'],max_output_bytes=FINAL_REPORT_BYTES,limits=None,pipeline_version=4):
-        if pipeline_version not in (3,4):raise ValueError('分析计划版本无效。')
+    def __init__(self,transcript,question,template,history,input_budget=DEFAULT_INPUT_BYTES,max_output_tokens=DEFAULTS['max_output_tokens'],max_output_bytes=FINAL_REPORT_BYTES,limits=None,pipeline_version=5,detail_level='medium'):
+        if pipeline_version not in (3,4,5):raise ValueError('分析计划版本无效。')
         self.pipeline_version=pipeline_version
+        self.detail_level=normalize_detail_level(detail_level) if pipeline_version==5 else 'medium'
         if type(input_budget) is not int or not RANGES['input_budget_bytes'][0]<=input_budget<=RANGES['input_budget_bytes'][1]:raise ValueError('输入UTF8字节预算无效。')
         self.budget=input_budget;self.sources=original_sources(transcript);self.final_report_budget=max_output_bytes
         if max_output_tokens is not None and (type(max_output_tokens) is not int or not RANGES['max_output_tokens'][0]<=max_output_tokens<=RANGES['max_output_tokens'][1]):raise ValueError('输出token预算无效。')
         if type(max_output_bytes) is not int or not RANGES['max_output_bytes'][0]<=max_output_bytes<=RANGES['max_output_bytes'][1]:raise ValueError('回答UTF8字节预算无效。')
         self.base={'question':question,'template':template['body'],'history':[]}
+        if pipeline_version==5:self.base['detail_level']=self.detail_level
         prefix=self.message('merge',reports=[],output_bytes=self.final_report_budget)
         # Leave room for two independently bounded reports plus schema overhead.
         available=input_budget-size(prefix)-500
@@ -124,7 +144,8 @@ class AnalysisPlan:
         self.coverage=dict(included_segments=len(self.sources),total_segments=len(self.sources),mode='full-chunked' if len(self.chunks)>1 else 'full',history_included=len(self.base['history']),history_generation_ids=self.history_ids,source_fragments=parts,source_chunks=len(self.chunks),max_api_calls=2*len(self.chunks)-1,input_budget_bytes=input_budget,report_budget_bytes=self.report_budget,final_report_budget_bytes=self.final_report_budget,budget_measure='serialized-UTF8-bytes',timestamps='original-segment-range')
         self.coverage.update(max_output_tokens_per_call=max_output_tokens,max_total_output_tokens=None if max_output_tokens is None else (2*len(self.chunks)-1)*max_output_tokens)
         self.coverage.update(max_output_bytes=max_output_bytes,history_available=len(completed_history),**{k:v for k,v in (limits or {}).items() if k not in ('input_budget_bytes','max_output_tokens','max_output_bytes')})
-        if pipeline_version==4:self.coverage.update(report_budget_policy='advisory-target',request_preflight='actual-serialized-UTF8-before-send',cost_budget='not-configured')
+        if pipeline_version>=4:self.coverage.update(report_budget_policy='advisory-target',request_preflight='actual-serialized-UTF8-before-send',cost_budget='not-configured')
+        if pipeline_version==5:self.coverage.update(pipeline_version=5,detail_level=self.detail_level)
         signature={'pipeline_version':pipeline_version,'base':self.base,'chunks':self.chunks,'coverage':self.coverage,'template_version':template['version']}
         self.digest=hashlib.sha256(encode(signature).encode()).hexdigest()
         # Offsets are diagnostic metadata only: never alter prompts or old plan digests.
@@ -137,7 +158,13 @@ class AnalysisPlan:
             self.chunk_ranges.append(ranges)
     def message(self,mode,**fields):
         payload=dict(self.base,mode=mode,**fields)
-        return [{'role':'system','content':LEGACY_SYSTEM if self.pipeline_version==3 else SYSTEM},{'role':'user','content':encode(payload)}]
+        if self.pipeline_version==5:payload={'full_source_scope':0,**payload}
+        system=LEGACY_SYSTEM if self.pipeline_version==3 else SYSTEM if self.pipeline_version==4 else UNDERSTANDING_SYSTEM
+        return [{'role':'system','content':system},{'role':'user','content':encode(payload)}]
+    def scope_fields(self,scope):
+        # 0/1 are equal-width: the planned and actual request retain exactly
+        # the same serialized capacity even at the one-byte input boundary.
+        return {'full_source_scope':int(scope=='full')} if self.pipeline_version==5 else {}
     def scoped_sources(self,pieces):
         scoped={}
         for piece in pieces:
@@ -224,7 +251,7 @@ class AnalysisPlan:
             stage('chunk_analysis',index,len(self.chunks),phase='map',call_index=calls+1)
             limit=self.report_budget if len(self.chunks)>1 else self.final_report_budget
             response_scope='full' if len(self.chunks)==1 and diagnostic_context.get('context')!='opening' else 'source-chunk'
-            partials.append(request(self.message('map',sources=chunk,output_bytes=limit),self.scoped_sources(chunk),limit,
+            partials.append(request(self.message('map',sources=chunk,output_bytes=limit,**self.scope_fields(response_scope)),self.scoped_sources(chunk),limit,
                 ranges=self.chunk_ranges[index],response_scope=response_scope))
             verified_reports.append(partials[-1])
             candidate={'verified_reports':verified_reports.copy(),'completed_source_chunks':len(verified_reports),
@@ -246,9 +273,10 @@ class AnalysisPlan:
                 scope={key:self.sources[key] for key in allowed}
                 final=len(partials)==2;limit=self.final_report_budget if final else self.report_budget
                 stage('merge',completed,total,phase='reduce',level=level,call_index=calls+1)
-                next_level.append(request(self.message('merge',reports=reports,output_bytes=limit),scope,limit,allowed,
+                response_scope='full' if final and diagnostic_context.get('context')!='opening' else 'source-chunk'
+                next_level.append(request(self.message('merge',reports=reports,output_bytes=limit,**self.scope_fields(response_scope)),scope,limit,allowed,
                     ranges=[dict(segment_id=key,start_char=0,end_char=len(self.sources[key]['text'])) for key in allowed],
-                    phase='reduce',response_scope='full' if final and diagnostic_context.get('context')!='opening' else 'source-chunk'))
+                    phase='reduce',response_scope=response_scope))
                 completed+=1;stage('merge',completed,total,phase='reduce',level=level)
             partials=next_level
         if cancel.is_set():raise InterruptedError()

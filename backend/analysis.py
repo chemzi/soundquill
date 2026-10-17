@@ -23,6 +23,7 @@ from .revalidation import recovery_key,revalidate_received,revalidate_received_c
 from .analysis_budget import DEFAULTS,budgets
 from .workflow_errors import failure_details
 from .analysis_preferences import merge_resource_overrides,describe_resource_limits
+from .understanding_schema import normalize_detail_level
 from . import citation_diagnostics as diagnostics
 
 BUILTINS=(('analyst','分析','提炼观点、论据与联系，区分资料事实和推断。'),
@@ -226,28 +227,31 @@ class AnalysisService:
             event.update(document_ref=True,result_available=bool(document.get('result')),
                          partial_result_available=bool(document.get('partial_result')))
         return event
-    def messages(self,job,question,template,history):
-        plan=self.plan(job,question,template,history)
+    def messages(self,job,question,template,history,detail_level='medium'):
+        plan=self.plan(job,question,template,history,detail_level)
         return plan.message('map',sources=plan.chunks[0],output_bytes=plan.report_budget),plan.sources,plan.coverage
-    def plan(self,job,question,template,history):
+    def plan(self,job,question,template,history,detail_level='medium'):
         self.load_preferences()
         limits=budgets({**self.preferences,**self.api_config})
-        try:return AnalysisPlan(job['transcript'],question,template,history,limits['input_budget_bytes'],limits['max_output_tokens'],limits['max_output_bytes'],limits)
+        try:return AnalysisPlan(job['transcript'],question,template,history,limits['input_budget_bytes'],limits['max_output_tokens'],limits['max_output_bytes'],limits,detail_level=detail_level)
         except ValueError as error:raise HTTPException(400,str(error))
     def start(self,project,session,payload):
         self.session(project,session)
         question=text(payload.get('question'),'问题',4000);request_id=text(payload.get('request_id'),'请求标识',100)
-        original=dict(question=question,template_id=payload.get('template_id','summary'),template_version=payload.get('template_version'),allow_text_upload=payload.get('allow_text_upload'),consent_mode=payload.get('consent_mode'),destination_fingerprint=payload.get('destination_fingerprint'),transcript_digest=payload.get('transcript_digest'),analysis_plan_digest=payload.get('analysis_plan_digest'))
+        try:detail_level=normalize_detail_level(payload.get('detail_level','medium'))
+        except ValueError as error:raise HTTPException(400,str(error)) from None
+        original=dict(question=question,template_id=payload.get('template_id','summary'),template_version=payload.get('template_version'),allow_text_upload=payload.get('allow_text_upload'),consent_mode=payload.get('consent_mode'),destination_fingerprint=payload.get('destination_fingerprint'),transcript_digest=payload.get('transcript_digest'),analysis_plan_digest=payload.get('analysis_plan_digest'),detail_level=detail_level)
         with self.lock:
             with self.db() as con:existing=con.execute('SELECT payload,document FROM chat_turns WHERE project=? AND session=? AND request_id=?',(project,session,request_id)).fetchone()
             if existing:
-                if existing[0]!=encode(original):raise HTTPException(409,'相同请求标识的内容不一致。')
+                previous=json.loads(existing[0]);previous.setdefault('detail_level','medium')
+                if previous!=original:raise HTTPException(409,'相同请求标识的内容不一致。')
                 return self.public_document(project,json.loads(existing[1]))
             history=self.turns(project,session)
             if any(turn['state'] in ACTIVE for turn in history):raise HTTPException(409,'此会话已有分析任务。')
             template=self.template(original['template_id'])
             if original['template_version'] is not None and original['template_version']!=template['version']:raise HTTPException(409,'模板版本已变化，请刷新。')
-            job=self.project(project);plan=self.plan(job,question,template,history);coverage=plan.coverage
+            job=self.project(project);plan=self.plan(job,question,template,history,detail_level);coverage=plan.coverage
             try:provider=self.provider_factory()
             except (RuntimeError,ValueError) as error:raise HTTPException(409,str(error))
             try:provider.check_ready()
@@ -259,7 +263,7 @@ class AnalysisService:
             if getattr(provider,'requires_text_consent',False) and (payload.get('allow_text_upload') is not True or payload.get('destination_fingerprint')!=provider.fingerprint or payload.get('transcript_digest')!=digest or payload.get('analysis_plan_digest')!=plan.digest):
                 provider.close();raise HTTPException(409,'请先确认本项目文字范围及当前API目的地；未发送内容。')
             identifier=uuid.uuid4().hex
-            document=dict(project_id=project,session_id=session,turn_id=identifier,generation_id=identifier,request_id=request_id,question=question,template_snapshot=template.copy(),transcript_digest=digest,analysis_plan_digest=plan.digest,model=provider.model,model_digest=getattr(provider,'model_digest',None),destination=getattr(provider,'base_url',None),state='queued',stage='waiting_gpu',coverage=coverage,result=None,error=None)
+            document=dict(project_id=project,session_id=session,turn_id=identifier,generation_id=identifier,request_id=request_id,question=question,template_snapshot=template.copy(),transcript_digest=digest,analysis_plan_digest=plan.digest,detail_level=detail_level,pipeline_version=plan.pipeline_version,model=provider.model,model_digest=getattr(provider,'model_digest',None),destination=getattr(provider,'base_url',None),state='queued',stage='waiting_gpu',coverage=coverage,result=None,error=None)
             diagnostics.save_snapshot(document,job['transcript'])
             run=dict(document=document,provider=provider,plan=plan,cancel=threading.Event(),seq=0,began=time.monotonic())
             run['thread']=threading.Thread(target=self.work,args=(run,),daemon=True)
@@ -362,7 +366,7 @@ def install_analysis(app,data,lookup,folder,gpu_lock):
         with service.lock:
             template=service.template(payload.get('template_id','summary'))
             if payload.get('template_version') is not None and payload['template_version']!=template['version']:raise HTTPException(409,'模板版本已变化，请刷新后预览。')
-            plan=service.plan(job,text(payload.get('question'),'问题',4000),template,service.turns(project,session))
+            plan=service.plan(job,text(payload.get('question'),'问题',4000),template,service.turns(project,session),payload.get('detail_level','medium'))
             return dict(coverage=plan.coverage,analysis_plan_digest=plan.digest,transcript_digest=hashlib.sha256(encode(job['transcript']).encode()).hexdigest(),destination=service.configuration(),sends=['all project transcript text in bounded chunks','question','template','bounded completed chat history','verified intermediate reports and original quotes'],media_uploaded=False)
     app.get('/api/templates')(service.templates)
     app.post('/api/templates')(service.create_template)

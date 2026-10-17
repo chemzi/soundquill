@@ -3,12 +3,13 @@ import WorkflowContent from './WorkflowContent.js';
 import {currentWorkflow,phaseStates} from './workflow-client.js';
 import {nearLatest} from './analysis-reader-state.js';
 import {workflowStates,phaseFailure} from './workflow-failure.js';
+import SummaryLengthControl from './SummaryLengthControl.js';
 
-export function WorkflowConsent({destination,enabled,correction,onEnabled,onCorrection}){
+export function WorkflowConsent({destination,enabled,correction,onEnabled,onCorrection,detailLevel='medium',onDetailLevel}){
  const ready=destination?.configured&&destination.text_upload_approved===true;
  return <div className="workflow-consent">
   <label><input type="checkbox" checked={enabled} disabled={!ready} onChange={e=>onEnabled(e.target.checked)}/>自动分析本任务：开篇初判与全文分析</label>
-  {enabled&&<><WorkflowDestination destination={destination}/>
+  {enabled&&<><WorkflowDestination destination={destination}/>{onDetailLevel&&<SummaryLengthControl value={detailLevel} onChange={onDetailLevel}/>}
    <label><input type="checkbox" checked={correction} onChange={e=>onCorrection(e.target.checked)}/>完成后提出纠错建议（额外请求，逐条确认）</label></>}
   {!ready&&<p>请先在“分析服务”配置 API 并同意文字发送；可继续仅做本地转写。</p>}
  </div>;
@@ -18,6 +19,7 @@ function WorkflowDestination({destination}){
 }
 export default function WorkflowPanel({job,value,destination,seek}){
  const [correction,setCorrection]=useState(false),[busy,setBusy]=useState(false),[error,setError]=useState(''),[unseen,setUnseen]=useState(false);
+ const [detailLevel,setDetailLevel]=useState('medium');
  const lock=useRef(false),log=useRef(null),following=useRef(true),lastResult=useRef(null);
  const doc=value.workflow,valid=currentWorkflow(job,doc),canResume=['superseded','interrupted'].includes(doc?.state)&&!doc?.phases?.full?.reserved;
  const canArm=!doc?.armed||canResume;
@@ -40,10 +42,10 @@ export default function WorkflowPanel({job,value,destination,seek}){
   </div>
   {unseen&&<button className="select latest-answer" onClick={()=>{log.current.scrollTop=0;following.current=true;setUnseen(false);}}>结果已更新 · 回到最新分析</button>}
   <div className="workflow-controls">
-   <p role="status">{doc?.armed?workflowStates[doc.state]||'自动阶段状态待核':'自动分析未开启'}{job.input_boundary_policy==='pause-safe-v1'&&job.state!=='completed'?' · 等待最终全文':''}</p>
-   {canArm&&['queued','running','completed'].includes(job.state)&&<><WorkflowDestination destination={destination}/>{!ready&&<p>请先在“分析服务”配置 API 并同意文字发送。</p>}<label><input type="checkbox" checked={correction} disabled={!ready||busy} onChange={e=>setCorrection(e.target.checked)}/>全文完成后提出纠错建议（额外请求，仍需逐条确认）</label><button className="select" disabled={!ready||busy} onClick={()=>action(()=>value.arm(destination,{correction,resume:canResume,template:'summary'}))}>{canResume?'绑定当前任务的未调用阶段':'开启本任务自动分析'}</button></>}
+   <p role="status">{doc?.armed?workflowStates[doc.state]||'自动阶段状态待核':'自动分析未开启'}</p>
+   {canArm&&['queued','running','completed'].includes(job.state)&&<><WorkflowDestination destination={destination}/><SummaryLengthControl value={detailLevel} onChange={setDetailLevel} disabled={busy}/>{!ready&&<p>请先在“分析服务”配置 API 并同意文字发送。</p>}<label><input type="checkbox" checked={correction} disabled={!ready||busy} onChange={e=>setCorrection(e.target.checked)}/>全文完成后提出纠错建议（额外请求，仍需逐条确认）</label><button className="select" disabled={!ready||busy} onClick={()=>action(()=>value.arm(destination,{correction,resume:canResume,template:'summary',detailLevel}))}>{canResume?'绑定当前任务的未调用阶段':'开启本任务自动分析'}</button></>}
    {valid&&doc.state==='armed'&&<button className="select" disabled={busy} onClick={()=>action(value.cancel)}>停止自动分析（不停止转写）</button>}
-   <details><summary>流程与连接诊断</summary><p>{job.input_source?.kind==='text'?'已有字幕或文本直接分析，不经过音频提取或 ASR。':job.input_boundary_policy==='pause-safe-v1'?'按停顿分段时，转写完成后发布全文，不提供开篇初判。':'稳定原文按已保存的完整 ASR 块更新，不是逐字原生流式。'} 稳定原文 {value.progress?.stable_char_count??0} 字。</p><button className="text-action" disabled={busy} onClick={()=>action(value.refresh)}>重新读取状态（不重发分析）</button></details>
+   <details><summary>流程与连接诊断</summary><p>{job.input_source?.kind==='text'?'已有字幕或文本直接分析，不经过音频提取或 ASR。':'稳定原文按已确认的 ASR 块累积，开篇仅概括开头部分。'} 稳定原文 {value.progress?.stable_char_count??0} 字。</p><button className="text-action" disabled={busy} onClick={()=>action(value.refresh)}>重新读取状态（不重发分析）</button></details>
   </div>
  </section>;
 }

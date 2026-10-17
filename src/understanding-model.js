@@ -1,4 +1,5 @@
 import {inlineNodes,markdownBlocks} from './analysis-markdown.js';
+import {pointAttribution} from './knowledge-model.js';
 
 const scopes={full:'全文资料',opening:'开篇资料',partial:'部分内容',unknown:'范围未确认'};
 const clean=value=>inlineNodes(value).map(node=>node.text).join('').replace(/\s+/g,' ').trim();
@@ -37,7 +38,7 @@ export function buildUnderstandingModel(result,{scope='full',label}={}){
   const blocks=markdownBlocks(point.claim),heading=blocks.find(block=>block.type==='heading');
   const content=blocks.find(block=>block.type!=='heading'&&block.type!=='code')||heading||blocks[0];
   const excerpt=content?excerptBlock(content):clean(point.claim);
-  return [{id:`point-${index+1}`,index,number:index+1,claim:point.claim,
+  return [{id:`point-${index+1}`,index,number:index+1,claim:point.claim,attribution:pointAttribution(point.attribution),
    title:heading?clean(heading.text):`要点 ${index+1}`,hasExplicitTitle:!!heading,
    excerpt:shortExcerpt(excerpt),citations:(Array.isArray(point.citations)?point.citations:[]).map(sourceModel).filter(Boolean)}];
  });

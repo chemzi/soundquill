@@ -92,7 +92,7 @@ async def lifespan(app):
             await asyncio.to_thread(thread.join, 15)
     app.state.session_capability = None
 
-app = FastAPI(title='SoundQuill', version='1.0.0', lifespan=lifespan)
+app = FastAPI(title='SoundQuill', version='1.1.0', lifespan=lifespan)
 DATA.mkdir(parents=True,exist_ok=True)
 jobs = {}
 jobs_registry_lock = threading.RLock()
@@ -791,11 +791,11 @@ def process_job(job):
 def health():
     try:
         config,engine_state = runtime_config_state()
-        return {'service_ready':True,'ready':True,'version':'1.0.0','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
+        return {'service_ready':True,'ready':True,'version':'1.1.0','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE'),**engine_state}
     except Exception as error:
         message=str(error) if isinstance(error,RuntimeSetupError) else '本地转写配置检测失败，请检查已有引擎配置。'
-        return {'service_ready':True,'ready':False,'providers':[],'version':'1.0.0','error':message,
+        return {'service_ready':True,'ready':False,'providers':[],'version':'1.1.0','error':message,
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
 
 def require_asr(provider):

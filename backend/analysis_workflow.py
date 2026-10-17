@@ -15,6 +15,25 @@ from .analysis_budget import budgets
 from .workflow_errors import failure_details
 from .correction_proposals import validate_proposals,overlay
 from . import citation_diagnostics as diagnostics
+from .understanding_schema import normalize_detail_level
+
+def opening_compatible(source,value):
+    """Only the used canonical prefix is binding; appended text/metadata may grow."""
+    if not isinstance(source,dict) or not isinstance(value,dict) or value.get('stable') is not True:return False
+    current=value.get('transcript')
+    if not isinstance(current,dict):return False
+    try:
+        original=original_sources(source);available=original_sources(current)
+        if any(available.get(key)!=item for key,item in original.items()):return False
+        for key in ('tokens','words','timestamps'):
+            if isinstance(source.get(key),list):
+                now=current.get(key)
+                if not isinstance(now,list) or len(now)<len(source[key]):return False
+                for before,after in zip(source[key],now):
+                    if not isinstance(before,dict) or not isinstance(after,dict):return False
+                    if any(before.get(field)!=after.get(field) for field in ('text','start','end')):return False
+        return True
+    except (ValueError,KeyError,TypeError,OverflowError):return False
 
 class AnalysisWorkflow:
     def __init__(self,data,lookup,folder,analysis,watch=True):
@@ -49,7 +68,8 @@ class AnalysisWorkflow:
     def public(self,doc):
         if doc is None:return {'armed':False}
         result=copy.deepcopy(doc)
-        self.retained_opening(doc,result)
+        self.check_opening(result,persist=False)
+        self.retained_opening(result,result)
         extra=0
         for phase in ('full','opening','correction'):
             value=result['phases'][phase]
@@ -67,7 +87,7 @@ class AnalysisWorkflow:
     def retained_opening(self,doc,result):
         """Derive an old opening from its saved event; never rewrite history."""
         opening=doc.get('phases',{}).get('opening',{})
-        if doc.get('state') in ('superseded','cancelled','interrupted') or opening.get('state')!='superseded' or opening.get('result') or not opening.get('reserved'):return
+        if doc.get('state') in ('superseded','cancelled','interrupted') or opening.get('source_expired') or opening.get('state')!='superseded' or opening.get('result') or not opening.get('reserved'):return
         job=self.job(doc['job_id']);source=opening.get('source_snapshot')
         if job.get('asr_attempt_id')!=doc.get('attempt_id') or not source or not opening.get('generation_id'):return
         if digest({'attempt':doc['attempt_id'],'scope':'opening','transcript':source})!=opening.get('input_revision'):return
@@ -83,7 +103,7 @@ class AnalysisWorkflow:
             originals=original_sources(source)
             checked_report(saved,originals,16777216)
             snapshot=self.snapshot_reader(job)
-            if not isinstance(snapshot,dict) or snapshot.get('stable') is not True or not isinstance(snapshot.get('transcript'),dict):return
+            if not opening_compatible(source,snapshot):return
             current=original_sources(snapshot['transcript'])
             if any(current.get(key)!=original for key,original in originals.items()):return
             for point in saved['points']:
@@ -95,6 +115,21 @@ class AnalysisWorkflow:
     def read(self,identifier):
         self.job(identifier)
         with self.lock:return self.public(self.load(identifier))
+    def check_opening(self,doc,value=None,persist=True):
+        entry=doc.get('phases',{}).get('opening',{})
+        if not entry.get('reserved') or entry.get('source_expired'):return not entry.get('source_expired')
+        if doc.get('state') in ('superseded','cancelled','interrupted'):return False
+        job=self.job(doc['job_id'])
+        if value is None:value=self.snapshot_reader(job)
+        compatible=(job.get('asr_attempt_id')==doc.get('attempt_id') and isinstance(value,dict)
+                    and value.get('attempt_id')==doc.get('attempt_id') and opening_compatible(entry.get('source_snapshot'),value))
+        if compatible:return True
+        active=self.runs.get((doc['job_id'],'opening'))
+        if active and persist:active['cancel'].set()
+        entry.update(state='superseded',source_expired=True,stop_reason='opening_source_changed',result=None,draft=None,partial_result=None)
+        entry.pop('saved_result',None);entry.pop('saved_result_verified',None)
+        if persist:self.save(doc,'opening_source_changed',phase='opening',generation_id=entry.get('generation_id'),discard_provisional=True)
+        return False
     def progress(self,identifier):
         job=self.job(identifier);value=self.snapshot_reader(job)
         result={k:v for k,v in value.items() if k!='transcript'};result['job_id']=identifier
@@ -111,11 +146,13 @@ class AnalysisWorkflow:
             request=payload.get('request_id');fingerprint=payload.get('destination_fingerprint')
             if not isinstance(request,str) or not 0<len(request)<=100 or payload.get('allow_text_upload') is not True or not self.authorized(fingerprint):raise HTTPException(409,'请明确授权当前项目开篇、全文和可选纠错向已配置目的地发送文字。')
             template=payload.get('full_template_id','summary')
+            try:detail_level=normalize_detail_level(payload.get('detail_level','medium'))
+            except ValueError:raise HTTPException(400,'请选择短、中或长分析档位。') from None
             intent={'request_id':request,'destination_fingerprint':fingerprint,'attempt_id':payload.get('attempt_id'),
-                    'full_template_id':template,'correction_enabled':payload.get('correction_enabled') is True}
+                    'full_template_id':template,'correction_enabled':payload.get('correction_enabled') is True,'detail_level':detail_level}
             previous=self.load(identifier)
             if previous:
-                if previous['request']==intent:return self.public(previous)
+                if {**previous['request'],'detail_level':previous['request'].get('detail_level','medium')}==intent:return self.public(previous)
                 if intent['attempt_id']!=job.get('asr_attempt_id'):raise HTTPException(409,'转写attempt已变化，请刷新。')
                 # An ASR resume may rebind the uncalled phases, but never calls opening again.
                 if previous['state'] in ('superseded','interrupted') and payload.get('resume_uncalled_phases') is True and not previous['phases']['full']['reserved']:
@@ -181,6 +218,7 @@ class AnalysisWorkflow:
             value=self.snapshot_reader(job)
             if value.get('cancelled'):self._stop(doc,'cancelled','asr_cancel_requested');return
             if value.get('attempt_id')!=doc['attempt_id'] or value.get('stable') is not True:return
+            self.check_opening(doc,value)
             if value.get('revision') and value['revision']!=doc.get('source_revision'):
                 doc.update(source_revision=value['revision'],stable_char_count=value['stable_char_count'])
                 self.save(doc,'stable_transcript',revision=value['revision'],stable_char_count=value['stable_char_count'],mode=value['mode'],complete=value['complete'])
@@ -233,7 +271,9 @@ class AnalysisWorkflow:
             self._stop(doc,'cancelled','asr_cancel_requested');raise InterruptedError()
         if job.get('asr_attempt_id')!=run['attempt'] or job.get('state') in ('failed','cancelled','cancelling') or not self.authorized(doc['destination_fingerprint']):
             self._stop(doc,'superseded' if job.get('asr_attempt_id')!=run['attempt'] else 'cancelled','source_or_destination_changed');raise InterruptedError()
-        if phase=='opening' and job.get('state')=='completed':self.tick(identifier);raise InterruptedError()
+        if phase=='opening':
+            if not self.check_opening(doc):raise InterruptedError()
+            if job.get('state')=='completed':self.tick(identifier);raise InterruptedError()
         if phase in ('full','correction') and self.snapshot_reader(job).get('revision')!=doc['phases'][phase]['input_revision']:
             self._stop(doc,'superseded','source_revision_changed');raise InterruptedError()
         return doc
@@ -273,9 +313,10 @@ class AnalysisWorkflow:
                 template=copy.deepcopy(doc.get('full_template_snapshot') or self.analysis.template(doc['request']['full_template_id']))
                 question='独立分析完整转写，开篇初判不是全文证据。先给简短概述，再分列有引用的要点与不确定性。'
                 if phase=='opening':
-                    template['body']='仅基于提供的完整开篇句子给视频初步定调；明确标注开篇初判、资料尚不完整，不外推全文。'
+                    template['body']='仅基于提供的开篇原始来源给视频初步定调；明确标注开篇初判、资料尚不完整，不外推全文。'
                     question='开篇初判：主题、表达方向和待全文验证的问题。'
-                plan=AnalysisPlan(transcript,question,template,[],limits['input_budget_bytes'],limits['max_output_tokens'],limits['max_output_bytes'],limits)
+                plan=AnalysisPlan(transcript,question,template,[],limits['input_budget_bytes'],limits['max_output_tokens'],limits['max_output_bytes'],limits,
+                                  pipeline_version=5,detail_level=doc['request'].get('detail_level','medium'))
                 def stage(name,completed,total,**fields):
                     with self.lock:
                         current=self._current(identifier,phase,run);pipeline_phase=fields.pop('phase',None)

@@ -68,12 +68,11 @@ def test_999_no_opening_1000_complete_boundary_once_despite_duplicate_events(wor
     settled(w,identifier,'opening');assert calls==['opening']
     w.arm(identifier,intent);w.tick(identifier);assert calls==['opening']
 
-def test_unstable_revisions_do_not_count_and_opening_waits_for_sentence_end(workflow):
+def test_unstable_revisions_do_not_count_and_stable_source_boundary_can_trigger_opening(workflow):
     w,_,identifier,current,calls,payload,*_=workflow;w.arm(identifier,payload())
     current[0]=value('甲'*1000,stable=False);w.tick(identifier);assert not calls
-    current[0]=value('甲'*1000);w.tick(identifier);assert not calls
-    current[0]=value('甲'*1000+'，0.75欧。');w.tick(identifier);settled(w,identifier,'opening')
-    source=w.load(identifier)['phases']['opening']['source_snapshot']['text'];assert source.endswith('0.75欧。') and calls==['opening']
+    current[0]=value('甲'*1000);w.tick(identifier);settled(w,identifier,'opening')
+    source=w.load(identifier)['phases']['opening']['source_snapshot']['text'];assert source=='甲'*1000 and calls==['opening']
     assert character_count('甲 \t\n💡　乙')==3
 
 @pytest.mark.parametrize('length',[998,999,1000,1100])

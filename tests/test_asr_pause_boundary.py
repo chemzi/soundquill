@@ -128,7 +128,7 @@ def test_gpu_gate_and_provider_scope_are_not_relaxed(tmp_path,monkeypatch):
     with pytest.raises(RuntimeError,match='可用显存不足'):run('b')
     assert not calls and controls['loads']==0
 
-def test_variable_window_candidate_cannot_masquerade_as_fixed_grid_incremental_text(tmp_path,monkeypatch):
+def test_variable_window_incremental_text_uses_the_bound_real_plan(tmp_path,monkeypatch):
     calls,controls,run=runtime(tmp_path,monkeypatch)
     from backend import incremental_transcript
     attempt='a'*32;run(attempt)
@@ -137,4 +137,5 @@ def test_variable_window_candidate_cannot_masquerade_as_fixed_grid_incremental_t
     monkeypatch.setattr(incremental_transcript,'REVIEWED_ALIGNMENT',descriptor['alignment_code_sha256'])
     value=incremental_transcript.snapshot({'state':'running','asr_attempt_id':attempt,'input_preparation':{
         'audio_sha256':descriptor['audio_sha256'],'frames':descriptor['frames']}},tmp_path)
-    assert value['stable_char_count']==0 and value['segments']==[] and value['revision'] is None
+    assert value['stable_char_count']==3 and value['text']=='好'*3 and value['revision']
+    assert value['transcript']['tokens'][1]['start']==descriptor['input_boundary']['plan'][1]['begin_frame']/RATE+.1

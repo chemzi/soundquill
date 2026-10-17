@@ -63,7 +63,7 @@ def test_worker_start_failure_finishes_workflow_without_provider_call(workflow,m
     assert calls==([] if phase=='full' else ['full']) and not w.runs
 
 def test_completed_opening_survives_full_and_full_failure(workflow,monkeypatch):
-    w,_,jid,current,calls,payload,complete,*_=workflow
+    w,module,jid,current,calls,payload,complete,*_=workflow
     current[0]=value('甲'*1000+'。');w.arm(jid,payload());settled(w,jid,'opening')
     saved=w.load(jid)['phases']['opening']['result'];factory=w.analysis.provider_factory
     class Failure:
@@ -72,7 +72,11 @@ def test_completed_opening_survives_full_and_full_failure(workflow,monkeypatch):
         def close(self):pass
         def generate_stream(self,*args):raise ValueError('not for rendering')
     monkeypatch.setattr(w.analysis,'provider_factory',Failure)
-    complete('甲'*1100+'。');w.tick(jid);settled(w,jid)
+    final=copy.deepcopy(current[0]['transcript']);final['duration']=40;final['text']+='尾部。'
+    final['segments'].append({'text':'尾部。','start':20.,'end':40.})
+    complete(final['text']);current[0].update(transcript=final,segments=final['segments'],revision=digest(final))
+    job=module.lookup(jid);job['transcript']=final;module.save(job)
+    w.tick(jid);settled(w,jid)
     doc=w.read(jid);assert doc['state']=='completed_with_failure' and doc['phases']['opening']['state']=='completed'
     assert doc['phases']['opening']['result']==saved and doc['phases']['full']['result'] is None
 
