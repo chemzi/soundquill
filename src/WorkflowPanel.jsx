@@ -22,7 +22,7 @@ export default function WorkflowPanel({job,value,destination,seek}){
  React.useLayoutEffect(()=>{if(published!==lastResult.current){if(following.current&&log.current)log.current.scrollTop=0;else setUnseen(true);lastResult.current=published;}},[published]);
  async function action(run){if(lock.current)return;lock.current=true;setBusy(true);setError('');try{await run();}catch(e){setError(e.message);}finally{lock.current=false;setBusy(false);}}
  return <section className="analysis-panel workflow-panel" aria-label="自动分析与阅读">
-  <div className="analysis-heading"><h2>开篇与全文分析</h2><p>{job.input_source?.kind==='text'?'已有字幕或文本直接分析，不经过音频提取或 ASR。':'稳定原文逐块更新；这是完整 ASR 块增量，不是逐字原生流式。'}</p></div>
+  <div className="analysis-heading"><h2>开篇与全文分析</h2><p>{job.input_boundary_policy==='pause-safe-v1'?'停顿切分实验：原文在转写全部完成后发布，期间不提供开篇增量或初判。':job.input_source?.kind==='text'?'已有字幕或文本直接分析，不经过音频提取或 ASR。':'稳定原文逐块更新；这是完整 ASR 块增量，不是逐字原生流式。'}</p></div>
   {(error||value.error)&&<p role="alert" className="alert">{error||value.error}</p>}
   <div className="chat-history" ref={log} tabIndex={0} aria-label="自动分析回答阅读区" onScroll={()=>{following.current=nearLatest(log.current);if(following.current)setUnseen(false);}}>
    <WorkflowContent job={job} workflow={doc} seek={seek}/>
@@ -36,7 +36,7 @@ export default function WorkflowPanel({job,value,destination,seek}){
   </div>
   {unseen&&<button className="select latest-answer" onClick={()=>{log.current.scrollTop=0;following.current=true;setUnseen(false);}}>结果已更新 · 回到最新分析</button>}
   <div className="workflow-controls">
-   <p role="status">{doc?.armed?workflowStates[doc.state]||'自动阶段状态待核':'自动分析未开启'} · 稳定原文 {value.progress?.stable_char_count??0} 字</p>
+   <p role="status">{doc?.armed?workflowStates[doc.state]||'自动阶段状态待核':'自动分析未开启'} · {job.input_boundary_policy==='pause-safe-v1'&&job.state!=='completed'?'实验无增量，等待最终全文':<>稳定原文 {value.progress?.stable_char_count??0} 字</>}</p>
    {canArm&&['queued','running','completed'].includes(job.state)&&<><WorkflowConsent destination={destination} enabled={enabled} correction={correction} onEnabled={setEnabled} onCorrection={setCorrection}/><button className="select" disabled={!enabled||busy} onClick={()=>action(()=>value.arm(destination,{correction,resume:canResume}))}>{canResume?'绑定当前任务的未调用阶段':'开启本任务自动分析'}</button></>}
    {valid&&doc.state==='armed'&&<button className="select" disabled={busy} onClick={()=>action(value.cancel)}>停止自动分析（不停止转写）</button>}
    <button className="text-action" disabled={busy} onClick={()=>action(value.refresh)}>重新读取状态（不重发分析）</button>

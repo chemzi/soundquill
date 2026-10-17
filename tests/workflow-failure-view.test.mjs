@@ -53,3 +53,12 @@ test('source-bound failed raw draft is readable by default, never a formal answe
  const html=render(workflow);assert.match(html,/<details class="draft" open="">/);assert.match(html,/&lt;script&gt;raw/);assert.match(html,/可能仅覆盖一个分块/);
  workflow.phases.full.error_code='credential_reflection';assert.ok(!render(workflow).includes('&lt;script&gt;raw'));
 });
+
+test('active experimental task never promises the absent 1000-character opening',()=>{
+ const pending=structuredClone(doc);pending.state='armed';pending.phases.opening={state:'pending'};pending.phases.full={state:'pending'};
+ const renderJob=job=>renderToStaticMarkup(React.createElement(WorkflowContent,{job,workflow:pending,seek(){}}));
+ assert.match(renderJob({...job,state:'running'}),/达到1000字/);
+ const html=renderJob({...job,state:'running',input_boundary_policy:'pause-safe-v1'});
+ assert.match(html,/不提供开篇增量或初判/);assert.match(html,/等待转写完成/);assert.ok(!html.includes('达到1000字'));
+ const completed=renderJob({...job,state:'completed',input_boundary_policy:'pause-safe-v1'});assert.match(completed,/本实验未运行开篇初判/);
+});

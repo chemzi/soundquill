@@ -25,6 +25,7 @@ export default function WorkflowContent({job,workflow,seek}){
  const full=phaseResult(job,workflow,'full');
  return h(React.Fragment,null,...(full?['full','opening']:['opening','full']).map(phase=>{
   const entry=workflow.phases[phase],result=phaseResult(job,workflow,phase),partial=phasePartial(job,workflow,phase),counts=countProgress(entry.stage?.completed_units,entry.stage?.total_units);
+  if(job.input_boundary_policy==='pause-safe-v1'&&phase==='opening'&&!result&&['pending','skipped','superseded'].includes(entry.state))return h('article',{key:phase,'aria-label':phaseNames[phase]},h('h3',null,phaseNames[phase]),h('p',{className:'notice',role:'status'},job.state==='completed'?'本实验未运行开篇初判；使用最终全文进入后续分析。':'停顿切分实验不提供开篇增量或初判；等待转写完成后直接使用最终全文。'));
   const failure=phaseFailure(entry),draft=phaseDraft(job,workflow,phase);
   const article=h('article',{key:phase,'aria-label':phaseNames[phase]},h('h3',null,phaseNames[phase]),
    h('p',{className:'notice'},phase==='opening'?'仅依据开篇完整句，资料不完整；全文分析可修正初判。':'独立分析完整原文，核对完成后显示保存结果。'),
