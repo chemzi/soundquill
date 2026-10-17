@@ -66,35 +66,36 @@ export function buildKnowledgeModel(result,points){
  return {declared,schema,overview,synthesis,graph,issues:[...new Set(issues)]};
 }
 
-export function initialKnowledgeTopic(graph){
- const roots=graph.nodes.filter(node=>node.parentId===null);
- return graph.nodes.length<=12&&roots.length>1?'':roots[0]?.id||'';
-}
+export function initialKnowledgeTopic(){return '';}
 
-export function layoutKnowledgeGraph(graph,{collapsed=[],rootId=null,maxNodes=12}={}){
+export function layoutKnowledgeGraph(graph,{collapsed=[],rootId=null,maxNodes=200}={}){
  const children=new Map(),byId=new Map(graph.nodes.map(node=>[node.id,node])),closed=new Set(collapsed);
  for(const node of graph.nodes){const key=node.parentId;children.set(key,[...(children.get(key)||[]),node]);}
  const roots=rootId&&byId.has(rootId)?[byId.get(rootId)]:(children.get(null)||[]),nodes=[],edges=[];
+ const descendants=node=>(children.get(node.id)||[]).reduce((count,child)=>count+1+descendants(child),0);
  let row=0,truncated=false;
  function place(node,depth){
   if(nodes.length>=maxNodes){truncated=true;return null;}
  const visible=closed.has(node.id)?[]:(children.get(node.id)||[]);
-  const own={...node,x:depth*252+24,y:0,width:198,height:76,childCount:(children.get(node.id)||[]).length,collapsed:closed.has(node.id)};
+  const own={...node,x:depth*268+24,y:0,width:204,height:100,childCount:(children.get(node.id)||[]).length,collapsed:closed.has(node.id),hiddenCount:closed.has(node.id)?descendants(node):0};
   nodes.push(own);
   const placedChildren=[];
   for(const child of visible){const placed=place(child,depth+1);if(placed){placedChildren.push(placed);edges.push({source:own,target:placed});}}
-  if(!placedChildren.length){own.y=row*106+24;row++;}else{own.y=(placedChildren[0].y+placedChildren.at(-1).y)/2;}
+  if(!placedChildren.length){own.y=row*128+24;row++;}else{own.y=(placedChildren[0].y+placedChildren.at(-1).y)/2;}
   return own;
  }
  roots.forEach(node=>{place(node,0);row+=.35;});
  const visibleIds=new Set(nodes.map(node=>node.id));
- return {nodes,edges,truncated,relations:graph.relations.filter(edge=>visibleIds.has(edge.sourceId)&&visibleIds.has(edge.targetId)),width:Math.max(280,...nodes.map(node=>node.x+node.width+24)),height:Math.max(160,...nodes.map(node=>node.y+node.height+24))};
+ return {nodes,edges,truncated,collapsedCount:nodes.reduce((count,node)=>count+node.hiddenCount,0),relations:graph.relations.filter(edge=>visibleIds.has(edge.sourceId)&&visibleIds.has(edge.targetId)),width:Math.max(252,...nodes.map(node=>node.x+node.width+24)),height:Math.max(148,...nodes.map(node=>node.y+node.height+24))};
 }
 export function fitKnowledgeTransform(layout,viewport){
- const scale=Math.max(.25,Math.min(1,(viewport.width-28)/layout.width,(viewport.height-28)/layout.height));
+ const scale=Math.max(.0001,Math.min(1,Math.max(1,viewport.width-48)/layout.width,Math.max(1,viewport.height-48)/layout.height));
  return {scale,x:(viewport.width-layout.width*scale)/2,y:(viewport.height-layout.height*scale)/2};
 }
 export function zoomKnowledgeTransform(current,requested,origin){
- const scale=Math.max(.25,Math.min(2,requested));
+ const scale=Math.max(.0001,Math.min(2,requested));
  return {scale,x:origin.x-(origin.x-current.x)*scale/current.scale,y:origin.y-(origin.y-current.y)*scale/current.scale};
+}
+export function recenterKnowledgeTransform(current,before,after){
+ return {...current,x:current.x+(after.width-before.width)/2,y:current.y+(after.height-before.height)/2};
 }

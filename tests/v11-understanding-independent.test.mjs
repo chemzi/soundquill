@@ -7,10 +7,13 @@ import {readFileSync} from 'node:fs';
 import path from 'node:path';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {buildUnderstandingModel} from '../src/understanding-model.js';
-import {buildKnowledgeModel,layoutKnowledgeGraph,fitKnowledgeTransform,zoomKnowledgeTransform} from '../src/knowledge-model.js';
+import {buildKnowledgeModel,initialKnowledgeTopic,layoutKnowledgeGraph,fitKnowledgeTransform,zoomKnowledgeTransform} from '../src/knowledge-model.js';
 import UnderstandingView from '../src/UnderstandingView.js';
 import SummaryLengthControl from '../src/SummaryLengthControl.js';
 import SynthesisOverview from '../src/SynthesisOverview.js';
+import AnalysisContent from '../src/AnalysisContent.js';
+import {SourceReferencesProvider} from '../src/SourceReferenceText.js';
+import {buildSourceReferenceIndex,sourceLocatorLabel,sourceReferenceText} from '../src/source-reference-labels.js';
 
 const render=(Component,props)=>renderToStaticMarkup(React.createElement(Component,props));
 const point=(claim,attribution,index)=>({claim,attribution,citations:[{segment_id:`seg${String(index+1).padStart(6,'0')}`,quote:`公开合成原文${index}：${claim}`,start:2*index,end:2*index+1}]});
@@ -136,22 +139,19 @@ test('v11 independent: exact graph size boundaries retain all content and reject
  edges.knowledge_graph.relations.push({...edges.knowledge_graph.relations[0]});assert.equal(project(edges).knowledge.graph,null);
 });
 
-test('v11 independent: wide long tree initially limits visible nodes and keeps an expansion route',()=>{
+test('reader independent: long graphs retain all saved nodes without pagination and disclose any collapsed branches',()=>{
  const html=render(UnderstandingView,{result:longReport(200,true)});
  const visible=(html.match(/class="knowledge-node(?: selected)?"/g)||[]).length;
- assert.ok(visible>0&&visible<200,`initial wide tree exposed ${visible}/200 nodes`);
- assert.match(html,/展开/);
- assert.match(html,/再显示一组分支/);
+ assert.ok(visible>0&&visible<=200,`initial wide tree exposed ${visible}/200 nodes`);
+ assert.ok(/展开|收起分支/.test(html),'all-expanded graphs still expose their branch-collapse control');
+ assert.ok(!html.includes('再显示一组分支'),'saved nodes must not be hidden behind the old 12-node pagination');
+ if(visible<200)assert.match(html,/折叠\s*\d+|隐藏\s*\d+/);
  for(const wide of [false,true]){
-  const graph=project(longReport(200,wide)).knowledge.graph,seen=new Set();let previous=[];
-  for(let maximum=12;maximum<=204;maximum+=12){
-   const layout=layoutKnowledgeGraph(graph,{maxNodes:Math.min(200,maximum)});
-   const ids=layout.nodes.map(node=>node.id);
-   assert.deepEqual(ids.slice(0,previous.length),previous);
-   ids.forEach(id=>seen.add(id));previous=ids;
-   assert.equal(layout.truncated,ids.length<200);
-  }
-  assert.deepEqual([...seen].sort(),graph.nodes.map(node=>node.id).sort());
+  const graph=project(longReport(200,wide)).knowledge.graph,layout=layoutKnowledgeGraph(graph);
+  assert.equal(layout.nodes.length,200);
+  assert.deepEqual(layout.nodes.map(node=>node.id).sort(),graph.nodes.map(node=>node.id).sort());
+  const folded=layoutKnowledgeGraph(graph,{collapsed:['n0']});assert.equal(folded.nodes.length,1);
+  assert.equal(graph.nodes.length,200,'collapsing changes the projection, never the saved graph');
  }
 });
 
@@ -161,14 +161,14 @@ test('v11 independent: repeated zoom preserves the chosen world origin at bounde
   const world={x:(origin.x-current.x)/current.scale,y:(origin.y-current.y)/current.scale};
   for(const requested of [2e3,.00001,.8,1.7,.25,2,.7]){
    current=zoomKnowledgeTransform(current,requested,origin);
-   assert.ok(current.scale>=.25&&current.scale<=2);
+   assert.ok(current.scale>0&&current.scale<=2);
    assert.ok(Math.abs((origin.x-current.x)/current.scale-world.x)<1e-7);
    assert.ok(Math.abs((origin.y-current.y)/current.scale-world.y)<1e-7);
   }
  }
  const layout=layoutKnowledgeGraph(project(longReport()).knowledge.graph,{maxNodes:200});
  const fit=fitKnowledgeTransform(layout,{width:390,height:330});
- assert.ok(Object.values(fit).every(Number.isFinite));assert.ok(fit.scale>=.25&&fit.scale<=1);
+ assert.ok(Object.values(fit).every(Number.isFinite));assert.ok(fit.scale>0&&fit.scale<=1);
 });
 
 test('v11 independent: all three slider states render their current value and next-generation promise with no fetch',()=>{
@@ -205,7 +205,8 @@ function assertV112Reading(result){
 test('v112 independent: a dedicated sourced paragraph comes before actual nodes and every small-graph root is initially accessible',()=>{
  const result=v112Report(),before=structuredClone(result),html=assertV112Reading(result);
  assert.equal((html.match(/class="knowledge-node(?: selected)?"/g)||[]).length,result.knowledge_graph.nodes.length);
- assert.equal((html.match(/class="knowledge-relation"/g)||[]).length,result.knowledge_graph.relations.length);
+ assert.equal(project(result).knowledge.graph.relations.length,result.knowledge_graph.relations.length);
+ assert.ok(!html.includes('class="knowledge-relation"'),'saved semantic relations remain data without the retired dotted network');
  for(const node of result.knowledge_graph.nodes)assert.ok(html.includes(node.title));
  assert.deepEqual(result,before);
 });
@@ -256,3 +257,53 @@ test('v112 independent: production GET records from saved SSE retain the same ov
    assert.ok(failed.partial_result?.draft?.text,'actual saved rejected/truncated draft remains available to failure UI');
   }
  });
+
+test('reader independent: default fit contains the complete expanded geometry with padding, including 200-node deep and wide graphs',()=>{
+ for(const wide of [false,true]){
+  const graph=project(longReport(200,wide)).knowledge.graph,layout=layoutKnowledgeGraph(graph);
+  assert.equal(layout.nodes.length,200);
+  for(const viewport of [{width:340,height:220},{width:380,height:420},{width:620,height:600}]){
+   const fit=fitKnowledgeTransform(layout,viewport);
+   assert.ok(fit.scale>0&&Number.isFinite(fit.scale));
+   assert.ok(fit.x>=19.9&&fit.y>=19.9,'fit must leave at least 20px around the graph');
+   assert.ok(fit.x+layout.width*fit.scale<=viewport.width-19.9);
+   assert.ok(fit.y+layout.height*fit.scale<=viewport.height-19.9);
+   for(const node of layout.nodes){
+    assert.ok(node.x*fit.scale+fit.x>=0&&node.y*fit.scale+fit.y>=0);
+    assert.ok((node.x+node.width)*fit.scale+fit.x<=viewport.width);
+    assert.ok((node.y+node.height)*fit.scale+fit.y<=viewport.height);
+   }
+  }
+ }
+ const forest=longReport(200,true);forest.knowledge_graph.nodes.forEach(node=>{node.parent_id=null;node.title='公开的长主题标题'.repeat(12);});
+ const graph=project(forest).knowledge.graph;
+ assert.equal(initialKnowledgeTopic(graph),'','default complete structure must not silently omit other root topics');
+ assert.equal(layoutKnowledgeGraph(graph).nodes.length,200);
+});
+
+test('reader independent: source labels are understandable while explicit locators and original seek identity stay authoritative',()=>{
+ const original=report();original.points=[point('公开合成来源定位。','source_fact',0)];
+ const citation=original.points[0].citations[0];citation.segment_id='seg999999';citation.start=999;
+ citation.source_locator={segment_id:'seg000022',start:null};
+ const model=buildUnderstandingModel(original),source=model.points[0].citations[0];
+ assert.equal(source.original,citation);assert.equal(source.segmentId,'seg000022');assert.equal(source.target,'seg000022');
+ assert.equal(source.timeLabel,null,'an untimed explicit locator cannot borrow the model timestamp');
+ const segments=[{segment_id:'seg000900',start:null},{segment_id:'seg000001',start:null},{segment_id:'seg000022',start:42}];
+ const beforeSegments=structuredClone(segments),index=buildSourceReferenceIndex(segments);
+ const renderSources=props=>renderToStaticMarkup(React.createElement(SourceReferencesProvider,{segments},React.createElement(UnderstandingView,props)));
+ assert.equal(sourceLocatorLabel(citation,index),'原文第3段','actual source order, not the digits in its internal ID, defines the ordinal');
+ assert.equal(sourceLocatorLabel(citation),'原文片段22（来源待核）');
+ assert.equal(sourceReferenceText('seg000022',index),'0:42 原文');
+ let html=renderSources({result:original,seek(){}});
+ assert.match(html,/原文第\s*3\s*段/);assert.ok(!html.includes('16:39'));assert.ok(!html.includes('0:42'));assert.ok(!html.includes('seg000022'));
+ citation.source_locator={segment_id:'seg000022',start:7.25};
+ html=renderSources({result:original,seek(){}});assert.match(html,/0:07/);assert.ok(!html.includes('seg000022'));
+ const after=buildUnderstandingModel(original).points[0].citations[0];assert.equal(after.target,7.25);assert.equal(after.original,citation);
+ citation.source_locator={segment_id:'<script>not-an-ordinal</script>',start:null};
+ html=renderSources({result:original,seek(){}});assert.ok(!html.includes('<script>'));assert.ok(!/原文第\s*\d+\s*段/.test(html));
+ assert.equal(buildUnderstandingModel(original).points[0].citations[0].target,'<script>not-an-ordinal</script>');
+ assert.deepEqual(segments,beforeSegments);
+ const raw='# seg000022\n\n来自seg000022的说明。\n\n```json\n{"segment_id":"seg000022"}\n```',unchanged=raw;
+ const content=renderToStaticMarkup(React.createElement(SourceReferencesProvider,{segments},React.createElement(AnalysisContent,{text:raw})));
+ assert.match(content,/0:42 原文/);assert.match(content,/<pre><code>.*seg000022.*<\/code><\/pre>/s);assert.equal(raw,unchanged);
+});

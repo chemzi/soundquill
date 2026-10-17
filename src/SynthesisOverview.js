@@ -1,13 +1,14 @@
 import React from 'react';
 import AnalysisContent from './AnalysisContent.js';
 import {attributionLabel} from './knowledge-model.js';
+import SourceReferenceText from './SourceReferenceText.js';
 const h=React.createElement;
 export default function SynthesisOverview({point,sections,onPoint,seek,scope='full'}){
  const label=scope==='opening'?'开头部分概括':scope==='partial'?'本部分概括':scope==='unknown'?'现有资料概括':'整体概括';
  const narrativeLabel=scope==='full'?'全文总述':scope==='opening'?'开篇总述':scope==='partial'?'本部分总述':'现有资料总述';
  if(point)return h('section',{className:'synthesis-overview synthesis-narrative','aria-label':narrativeLabel},
   h('div',{className:'synthesis-narrative-heading'},h('strong',null,narrativeLabel),h('small',{className:`statement-attribution ${point.attribution}`},attributionLabel(point.attribution))),
-  h('p',{className:'synthesis-paragraph'},point.claim),
+  h('p',{className:'synthesis-paragraph'},h(SourceReferenceText,{text:point.claim})),
   h('button',{type:'button',className:'text-action synthesis-source',onClick:()=>{onPoint?.(point.id);const target=point.citations.find(source=>source.target!==null)?.target;if(target!==undefined)seek?.(target);}},'核对总述依据'));
  if(!sections?.length)return null;
  const order=['central_idea','overall_conclusion','author_intent'];

@@ -9,6 +9,7 @@ import UnderstandingView from '../src/UnderstandingView.js';
 import SynthesisOverview from '../src/SynthesisOverview.js';
 import KnowledgeMap from '../src/KnowledgeMap.js';
 import WorkflowContent,{CitationDiagnostics} from '../src/WorkflowContent.js';
+import {SourceReferencesProvider} from '../src/SourceReferenceText.js';
 
 const render=(Component,props)=>renderToStaticMarkup(React.createElement(Component,props));
 const narrative='这份资料围绕怎样把记录转化为可靠理解展开，作者希望读者回到原始依据，而不是直接接受整理后的判断。论证先要求保留来源，再区分事实与推断，最后强调不确定性应当明确保留；因此，结论是让每项判断都可核对，而非把摘要当作事实认证。';
@@ -25,7 +26,7 @@ test('v12 saved overview is a single original paragraph before the actual graph 
  assert.ok(paragraph>=0&&paragraph<graph&&graph<navigation);assert.match(html,/<p class="synthesis-paragraph">[^<]+<\/p>/);
  assert.ok(!html.includes('class="understanding-header"'));assert.match(html,/aria-label="全文总述"/);
  assert.equal((html.match(/class="synthesis-paragraph"/g)||[]).length,1);assert.ok(!html.includes('class="synthesis-section '));
- assert.equal((html.match(/class="knowledge-node(?: selected)?"/g)||[]).length,2);assert.equal((html.match(/class="knowledge-relation"/g)||[]).length,1);
+ assert.equal((html.match(/class="knowledge-node(?: selected)?"/g)||[]).length,2);assert.equal((html.match(/class="knowledge-relation"/g)||[]).length,0);assert.equal(knowledge.graph.relations.length,1);
  assert.equal((html.match(/class="understanding-index-item"/g)||[]).length,model.points.length);assert.ok(!html.includes('重新生成'));
  assert.deepEqual(value,before);
 });
@@ -76,9 +77,9 @@ test('diagnostic reading explicitly withholds unverified overview and graph with
 test('small multiple-root graphs initially show both nodes and their relation with visible counts',()=>{
  const graph=project(result()).graph,topic=initialKnowledgeTopic(graph),layout=layoutKnowledgeGraph(graph,{rootId:topic});
  assert.equal(topic,'');assert.equal(layout.nodes.length,2);assert.equal(layout.relations.length,1);
- const html=render(KnowledgeMap,{graph});assert.match(html,/可见 2\/2 节点 · 1\/1 条知识联系/);assert.match(html,/<option value="" selected="">全部主题/);
- const wide={...graph,nodes:Array.from({length:13},(_,index)=>({...graph.nodes[0],id:`root${index}`}))};assert.equal(initialKnowledgeTopic(wide),'root0');
- const noLinks=render(KnowledgeMap,{graph:{...graph,relations:[]}});assert.match(noLinks,/未保存有依据的节点联系/);
+ const html=render(KnowledgeMap,{graph});assert.match(html,/已显示 2 \/ 总计 2 · 折叠 0/);assert.match(html,/<option value="" selected="">全部主题/);assert.match(html,/阅读大小（100%）/);
+ const wide={...graph,nodes:Array.from({length:13},(_,index)=>({...graph.nodes[0],id:`root${index}`}))};assert.equal(initialKnowledgeTopic(wide),'');
+ const noLinks=render(KnowledgeMap,{graph:{...graph,relations:[]}});assert.equal((noLinks.match(/class="knowledge-relation"/g)||[]).length,0);
 });
 
 test('single-paragraph source action selects the original point and its verified locator',()=>{
@@ -94,4 +95,17 @@ test('pause-safe opening text reflects pending, skipped and expired states witho
  let html=render(WorkflowContent,{job,workflow});assert.match(html,/等待约 1000 字可靠、闭合的开篇来源/);assert.ok(!html.includes('不提供开篇'));
  workflow.phases.opening.state='skipped';html=render(WorkflowContent,{job,workflow});assert.match(html,/本次开篇初判已跳过/);assert.ok(!html.includes('已使用最终全文'));
  workflow.phases.opening={state:'superseded',source_expired:true};html=render(WorkflowContent,{job,workflow});assert.match(html,/原初判已过期/);
+});
+
+test('UnderstandingView preserves fenced code bytes while ordinary text and untimed visible source actions use ordinal labels',()=>{
+ const value=result(),segments=Array.from({length:22},(_,index)=>({segment_id:`seg${String(index+1).padStart(6,'0')}`,start:index===21?null:index}));
+ value.points[0].claim='正文引用 seg000022。\n\n```json\n{"segment_id":"seg000022"}\n```';
+ value.points[0].citations=[{segment_id:'seg000022',start:999,quote:'原文 seg000022。',source_locator:{segment_id:'seg000022'}}];
+ value.uncertainty='待核对 seg000022。\n\n```json\n{"source":"seg000022"}\n```';
+ const before=structuredClone(value),html=renderToStaticMarkup(React.createElement(SourceReferencesProvider,{segments},React.createElement(UnderstandingView,{result:value,seek(){}})));
+ const codes=[...html.matchAll(/<pre><code>([\s\S]*?)<\/code><\/pre>/g)].map(match=>match[1]);
+ assert.deepEqual(codes,['{&quot;segment_id&quot;:&quot;seg000022&quot;}','{&quot;source&quot;:&quot;seg000022&quot;}']);
+ assert.match(html,/<p>正文引用 原文第22段。<\/p>/);assert.match(html,/<p>待核对 原文第22段。<\/p>/);
+ assert.match(html,/<button[^>]*class="citation understanding-citation"[^>]*>原文第22段 · 定位/);
+ assert.ok(!html.includes('16:39 定位原文'));assert.deepEqual(value,before);
 });

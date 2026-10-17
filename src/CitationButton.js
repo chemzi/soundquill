@@ -1,5 +1,8 @@
 import React from 'react';
+import {useSourceLocatorLabel,useSourceReferenceLabel} from './SourceReferenceText.js';
 export default function CitationButton({citation,seek}){
- const timed=Number.isFinite(citation.start),label=timed?`${Math.floor(citation.start/60)}:${String(Math.floor(citation.start%60)).padStart(2,'0')} 原文`:'原文片段';
- return React.createElement('button',{className:'citation',title:citation.quote,onClick:()=>seek(timed?citation.start:citation.segment_id)},label);
+ const explicit=Object.hasOwn(citation,'source_locator'),locator=explicit?citation.source_locator:citation;
+ const label=useSourceLocatorLabel(),text=useSourceReferenceLabel(),timed=(!explicit||!!locator?.segment_id)&&Number.isFinite(locator?.start)&&locator.start>=0;
+ const target=timed?locator.start:locator?.segment_id;
+ return React.createElement('button',{className:'citation',title:text(citation.quote),disabled:target==null,onClick:()=>seek(target)},label(citation));
 }

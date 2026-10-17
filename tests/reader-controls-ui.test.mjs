@@ -12,6 +12,9 @@ import {phaseFailure,workflowStates} from '../src/workflow-failure.js';
 import {CitationDiagnostics} from '../src/WorkflowContent.js';
 import UnderstandingView from '../src/UnderstandingView.js';
 import SummaryLengthControl from '../src/SummaryLengthControl.js';
+import {phaseResult} from '../src/workflow-client.js';
+import {workflowKnowledgeKey} from '../src/KnowledgePane.js';
+import {sourceLocatorLabel,sourceReferenceText} from '../src/source-reference-labels.js';
 
 async function compile(file){
  const source=await readFile(new URL('../src/'+file,import.meta.url),'utf8');
@@ -26,7 +29,7 @@ function harness(code,name,dependencies,props){
  const useRef=initial=>{const index=cursor++;if(!(index in slots))slots[index]={current:initial};return slots[index];};
  const useEffect=(effect,deps)=>{const index=cursor++,before=slots[index];if(!before||!deps||deps.some((value,i)=>!Object.is(value,before.deps?.[i]))){slots[index]={deps};effects.push(effect);}};
  const mockReact={createElement:(type,attributes,...children)=>({type,props:{...attributes,children}}),Fragment:Symbol('fragment'),useLayoutEffect:useEffect};
- const deps={React:mockReact,useState,useRef,useEffect,useMemo:factory=>factory(),useLayoutEffect:useEffect,window:fakeWindow,...dependencies};
+ const deps={React:mockReact,useState,useRef,useEffect,useMemo:factory=>factory(),useLayoutEffect:useEffect,window:fakeWindow,KnowledgePane:empty,workflowKnowledgeKey,phaseResult,SourceReferenceText:({text})=>sourceReferenceText(text),useSourceLocatorLabel:()=>sourceLocatorLabel,useKnowledgePane:()=>null,...dependencies};
  const Component=Function(...Object.keys(deps),code+`;return ${name};`)(...Object.values(deps));
  const render=()=>{cursor=0;return Component(props);};
  function all(value){if(Array.isArray(value))return value.flatMap(all);if(!value||typeof value!=='object')return [];return [value,...all(value.props?.children)];}

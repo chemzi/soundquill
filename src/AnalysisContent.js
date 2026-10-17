@@ -1,7 +1,8 @@
 import React from 'react';
 import {markdownBlocks,inlineNodes} from './analysis-markdown.js';
+import SourceReferenceText from './SourceReferenceText.js';
 const h=React.createElement;
-function inline(text){return inlineNodes(text).map((node,index)=>node.type==='text'?node.text:node.type==='link'?h('a',{key:index,href:node.href,target:'_blank',rel:'noopener noreferrer'},node.text):h(node.type==='strong'?'strong':node.type==='em'?'em':'code',{key:index},node.text));}
+function inline(text){return inlineNodes(text).map((node,index)=>node.type==='text'?h(SourceReferenceText,{key:index,text:node.text}):node.type==='link'?h('a',{key:index,href:node.href,target:'_blank',rel:'noopener noreferrer'},h(SourceReferenceText,{text:node.text})):h(node.type==='strong'?'strong':node.type==='em'?'em':'code',{key:index},h(SourceReferenceText,{text:node.text})));}
 function AnalysisContent({text}){
  return h('div',{className:'analysis-content'},markdownBlocks(text).map((block,index)=>{
   if(block.type==='heading')return h('h'+block.level,{key:index},inline(block.text));

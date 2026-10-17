@@ -79,7 +79,7 @@ test('large results and citation sets are bounded on first render with every ori
 
 test('the source relationship shows the exact selected point citations and all source text remains available',()=>{
  const quote='公开合成长引文，展开后保持完整文字。'.repeat(30),html=render({result:{points:[point('第一条观点。',[citation({quote})]),point('第二条观点。',[citation({quote:'第二条的来源。'})])]},seek:()=>{}});
- assert.match(html,/understanding-source-link/);assert.match(html,/观点 01/);assert.ok(html.includes(quote));
+ assert.ok(!html.includes('understanding-source-link'));assert.match(html,/论证与来源/);assert.ok(html.includes(quote));
  assert.ok(!html.includes('第二条的来源。'));assert.match(html,/0:07 定位原文/);
  assert.match(html,/aria-current="true"/);assert.match(html,/aria-controls=/);
 });
