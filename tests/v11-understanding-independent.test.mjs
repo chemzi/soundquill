@@ -3,6 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
+import {readFileSync} from 'node:fs';
+import path from 'node:path';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {buildUnderstandingModel} from '../src/understanding-model.js';
 import {buildKnowledgeModel,layoutKnowledgeGraph,fitKnowledgeTransform,zoomKnowledgeTransform} from '../src/knowledge-model.js';
@@ -180,3 +182,77 @@ test('v11 independent: all three slider states render their current value and ne
  }finally{globalThis.fetch=originalFetch;}
  // Actual slider input and exactly-once submit are browser/client integration gates.
 });
+
+const V112_PARAGRAPH='本资料讨论让记录服务于理解：作者主张保留依据并区分事实与推测，以便回到原文核对结论；其进一步意图未明示，因此整体只能视为一套带限制的核对思路，不能据此断言效果。';
+function v112Report(){
+ const result=report();result.schema='understanding-v2';delete result.synthesis;
+ result.points[1].claim=V112_PARAGRAPH;result.overview={point_index:1};
+ result.knowledge_graph.nodes.push({id:'limits',parent_id:null,title:'资料限制',point_indices:[2]});
+ result.knowledge_graph.relations.push({source_id:'reading',target_id:'limits',relation:'contrasts',point_indices:[2]});
+ return result;
+}
+function assertV112Reading(result){
+ const html=render(UnderstandingView,{result}),paragraph=result.points[result.overview.point_index].claim;
+ const first=html.indexOf(paragraph),graph=html.indexOf('class="knowledge-map"'),body=html.indexOf('class="understanding-body"');
+ assert.ok(first>=0&&graph>first&&body>graph,'one coherent overview paragraph must precede the real graph and point details');
+ const paragraphPattern=new RegExp('<p(?:\\s[^>]*)?>'+paragraph.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'</p>');
+ assert.match(html.slice(0,graph),paragraphPattern,'the overview must be natural paragraph prose, not headings or concatenated point excerpts');
+ assert.ok(!html.slice(0,graph).includes('synthesis-section'),'three v1 cards must not stand in for the overview');
+ assert.ok(html.includes(result.points[0].citations[0].quote));
+ return html;
+}
+
+test('v112 independent: a dedicated sourced paragraph comes before actual nodes and every small-graph root is initially accessible',()=>{
+ const result=v112Report(),before=structuredClone(result),html=assertV112Reading(result);
+ assert.equal((html.match(/class="knowledge-node(?: selected)?"/g)||[]).length,result.knowledge_graph.nodes.length);
+ assert.equal((html.match(/class="knowledge-relation"/g)||[]).length,result.knowledge_graph.relations.length);
+ for(const node of result.knowledge_graph.nodes)assert.ok(html.includes(node.title));
+ assert.deepEqual(result,before);
+});
+
+test('v112 independent: missing new structures and old records disclose their limits above the points without inventing overview',()=>{
+ for(const schema of ['understanding-v2','understanding-v1',undefined]){
+  const result=v112Report();result.schema=schema;delete result.overview;delete result.knowledge_graph;
+  result.understanding_issues=[{section:'overview',code:'missing_structure'},{section:'knowledge_graph',code:'missing_structure'}];
+  const before=structuredClone(result),html=render(UnderstandingView,{result}),top=html.slice(0,html.indexOf('class="understanding-body"'));
+  assert.match(top,/总述|概括/);assert.match(top,/知识图|知识结构/);
+  assert.match(top,/部分|未提供|缺少|未保存|不可用|未通过|仅.*要点/);
+  assert.equal(project(result).knowledge.overview,null);
+  assert.ok(!html.includes('synthesis-paragraph'),'missing overview must not be reconstructed from a point');
+  assert.ok(!top.includes('重新生成'),'missing structure must not uniformly instruct an automatic or inevitable resubmission');
+  assert.ok(html.includes(result.points[0].citations[0].quote));assert.deepEqual(result,before);
+ }
+});
+
+test('v112 independent: malformed overview index and self-link only disable their auxiliary section',()=>{
+ for(const index of [true,-1,100,'1',[1]]){
+  const result=v112Report();result.overview.point_index=index;
+  const html=render(UnderstandingView,{result});
+  assert.ok(html.includes('class="knowledge-map"'));assert.ok(html.includes(result.points[0].citations[0].quote));
+  assert.ok(!html.slice(0,html.indexOf('class="knowledge-map"')).includes(V112_PARAGRAPH));
+ }
+ const result=v112Report();result.knowledge_graph.relations[0].target_id=result.knowledge_graph.relations[0].source_id;
+ const html=render(UnderstandingView,{result});assert.ok(!html.includes('class="knowledge-map"'));assert.match(html,/<p class="synthesis-paragraph">/);assert.ok(html.includes(V112_PARAGRAPH));
+});
+
+test('v112 independent: matched failure points do not acquire full overview or graph even if auxiliary fields survive locally',()=>{
+ const html=render(UnderstandingView,{result:v112Report(),scope:'unknown',diagnostic:true});
+ assert.match(html,/本次仅能展示已匹配的要点；总述\/知识结构未通过完整核对/);
+ assert.ok(!html.includes('synthesis-paragraph'));assert.ok(!html.includes('class="knowledge-map"'));
+ assert.ok(!html.includes('重新生成'));assert.ok(!html.includes('模型未返回'));
+});
+
+test('v112 independent: production GET records from saved SSE retain the same overview, graph and missing-state behavior',
+ {skip:!process.env.SOUNDQUILL_CONTROLLED_REPLAY_DIR},()=>{
+  const directory=path.resolve(process.env.SOUNDQUILL_CONTROLLED_REPLAY_DIR);
+  const load=scenario=>JSON.parse(readFileSync(path.join(directory,scenario,'get-document.json'),'utf8'));
+  const normal=load('normal');assert.equal(normal.state,'completed');assert.equal(normal.pipeline_version,6);
+  assertV112Reading(normal.result);
+  const missing=load('missing_fields');assert.equal(missing.state,'completed');assert.equal(missing.pipeline_version,6);
+  const html=render(UnderstandingView,{result:missing.result}),top=html.slice(0,html.indexOf('class="understanding-body"'));
+  assert.match(top,/总述|概括/);assert.match(top,/知识图|知识结构/);assert.ok(!top.includes('重新生成'));
+  for(const scenario of ['truncated','bad_reference']){
+   const failed=load(scenario);assert.equal(failed.state,'failed');assert.equal(failed.result,null);
+   assert.ok(failed.partial_result?.draft?.text,'actual saved rejected/truncated draft remains available to failure UI');
+  }
+ });

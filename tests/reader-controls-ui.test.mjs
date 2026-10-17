@@ -24,14 +24,14 @@ function harness(code,name,dependencies,props){
  const slots=[],effects=[];let cursor=0;
  const useState=initial=>{const index=cursor++;if(!(index in slots))slots[index]=typeof initial==='function'?initial():initial;return [slots[index],value=>{slots[index]=typeof value==='function'?value(slots[index]):value;}];};
  const useRef=initial=>{const index=cursor++;if(!(index in slots))slots[index]={current:initial};return slots[index];};
- const useEffect=effect=>{const index=cursor++;if(!(index in slots)){slots[index]=true;effects.push(effect);}};
+ const useEffect=(effect,deps)=>{const index=cursor++,before=slots[index];if(!before||!deps||deps.some((value,i)=>!Object.is(value,before.deps?.[i]))){slots[index]={deps};effects.push(effect);}};
  const mockReact={createElement:(type,attributes,...children)=>({type,props:{...attributes,children}}),Fragment:Symbol('fragment'),useLayoutEffect:useEffect};
  const deps={React:mockReact,useState,useRef,useEffect,useMemo:factory=>factory(),useLayoutEffect:useEffect,window:fakeWindow,...dependencies};
  const Component=Function(...Object.keys(deps),code+`;return ${name};`)(...Object.values(deps));
  const render=()=>{cursor=0;return Component(props);};
  function all(value){if(Array.isArray(value))return value.flatMap(all);if(!value||typeof value!=='object')return [];return [value,...all(value.props?.children)];}
  function text(value){if(Array.isArray(value))return value.map(text).join('');if(value&&typeof value==='object')return text(value.props?.children);return typeof value==='string'||typeof value==='number'?String(value):'';}
- return {render,all,text,async mount(){render();for(const effect of effects.splice(0))effect();await new Promise(resolve=>setImmediate(resolve));return render();}};
+ return {render,all,text,async mount(){render();for(const effect of effects.splice(0))effect();await new Promise(resolve=>setImmediate(resolve));return render();},async settle(){for(let i=0;i<6;i++){render();if(!effects.length)break;for(const effect of effects.splice(0))effect();await new Promise(resolve=>setImmediate(resolve));}return render();}};
 }
 const apiDependencies={Icon:empty,saveAnalysisSettings,settingsMessages,resourceFields,loadedLimits,settingsLimits,recommendedLimits};
 function apiHarness(configuration){
@@ -134,4 +134,24 @@ test('diagnostic reading uses only verified locators and keeps nonformal results
  const tree=h.render(),reading=h.all(tree).find(node=>node.type===view),citations=reading.props.result.points[0].citations;
  assert.equal(reading.props.scope,'partial');assert.equal(citations[0].start,12);assert.equal(citations[0].segment_id,'verified-id');assert.equal(citations[1].start,undefined);assert.equal(citations[1].segment_id,undefined);assert.equal(citations[1].quote,'无定位引文');
  const disclosure=h.all(tree).find(node=>node.type==='details'&&node.props.className==='source-details');assert.equal(disclosure.props.open,undefined);
+});
+
+test('explicit completion is one current summary request and never starts on ordinary history read',async()=>{
+ const calls=[];const props={projectId:'j',request:async(path,options)=>{calls.push({path,options});if(path==='/api/templates')return [{id:'summary',name:'总结',version:3,body:'连贯总述及知识图'}];if(path==='/api/settings/analysis')return destination;if(path.endsWith('/chat/sessions'))return [{id:'s'}];if(path.endsWith('/preview'))return {destination,transcript_digest:'source',analysis_plan_digest:'p6'};if(path.endsWith('/turns')&&options?.method==='POST')return {project_id:'j',session_id:'s',generation_id:'g',turn_id:'g',state:'queued'};if(path.endsWith('/turns'))return [];throw Error('unexpected path');},authorizedFetch:()=>new Promise(()=>{}),seek(){}};
+ const h=harness(analysisCode,'AnalysisPanel',analysisDependencies,props);await h.mount();let tree=await h.settle();assert.equal(calls.filter(c=>c.options?.method==='POST').length,0);
+ const button=h.all(tree).find(n=>n.type==='button'&&h.text(n)==='生成总述与知识图');const first=button.props.onClick();await button.props.onClick();await first;
+ assert.equal(calls.filter(c=>c.path.endsWith('/preview')).length,1);const submitted=calls.filter(c=>c.path.endsWith('/turns')&&c.options?.method==='POST');assert.equal(submitted.length,1);const body=JSON.parse(submitted[0].options.body);assert.equal(body.template_id,'summary');assert.equal(body.template_version,3);assert.equal(body.analysis_plan_digest,'p6');
+});
+
+test('a user completion intent waits for loaded session and is consumed once for the same project',async()=>{
+ const calls=[],consumed=[];const props={projectId:'j',completionIntent:{projectId:'j',id:'explicit-intent'},onCompletionConsumed:id=>consumed.push(id),request:async(path,options)=>{calls.push({path,options});if(path==='/api/templates')return [{id:'summary',name:'总结',version:3}];if(path==='/api/settings/analysis')return destination;if(path.endsWith('/chat/sessions'))return [{id:'s'}];if(path.endsWith('/preview'))return {destination,transcript_digest:'source',analysis_plan_digest:'p6'};if(path.endsWith('/turns')&&options?.method==='POST')return {project_id:'j',session_id:'s',generation_id:'g',turn_id:'g',state:'queued'};if(path.endsWith('/turns'))return [];throw Error('unexpected path');},authorizedFetch:()=>new Promise(()=>{}),seek(){}};
+ const h=harness(analysisCode,'AnalysisPanel',analysisDependencies,props);await h.mount();await h.settle();await h.settle();assert.deepEqual(consumed,['explicit-intent']);assert.equal(calls.filter(c=>c.path.endsWith('/turns')&&c.options?.method==='POST').length,1);
+ const other=harness(analysisCode,'AnalysisPanel',analysisDependencies,{...props,projectId:'other'});const before=calls.length;await other.mount();await other.settle();assert.equal(calls.slice(before).filter(c=>c.options?.method==='POST').length,0);
+});
+
+test('switching projects clears an unconsumed completion intent before an old record is opened again',async()=>{
+ const source=await readFile(new URL('../src/main.jsx',import.meta.url),'utf8'),body=/function invalidateView\(\)\{([^}]+)\}/.exec(source)?.[1];assert.ok(body);
+ let intent={projectId:'A',id:'clicked-before-loading'},epoch={current:0};const invalidate=Function('viewEpoch','setViewGeneration','setCompletionIntent',body).bind(null,epoch,()=>{},value=>{intent=value;});invalidate();assert.equal(intent,null);assert.equal(epoch.current,1);
+ const calls=[],props={projectId:'A',completionIntent:intent,request:async(path,options)=>{calls.push({path,options});if(path==='/api/templates')return [{id:'summary',version:3}];if(path==='/api/settings/analysis')return destination;if(path.endsWith('/chat/sessions'))return [{id:'s'}];if(path.endsWith('/turns'))return [];throw Error('no generation expected');},authorizedFetch(){throw Error('no stream expected');},seek(){}};
+ const h=harness(analysisCode,'AnalysisPanel',analysisDependencies,props);await h.mount();await h.settle();assert.equal(calls.filter(c=>c.options?.method==='POST').length,0);
 });

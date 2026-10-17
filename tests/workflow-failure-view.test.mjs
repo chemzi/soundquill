@@ -76,8 +76,8 @@ test('pause segmentation explains its actual opening availability without experi
  const renderJob=job=>renderToStaticMarkup(React.createElement(WorkflowContent,{job,workflow:pending,seek(){}}));
  assert.match(renderJob({...job,state:'running'}),/等待足够的开篇原文/);
  const html=renderJob({...job,state:'running',input_boundary_policy:'pause-safe-v1'});
- assert.match(html,/不提供开篇增量或初判/);assert.match(html,/等待转写完成/);assert.ok(!html.includes('达到1000字'));
- const completed=renderJob({...job,state:'completed',input_boundary_policy:'pause-safe-v1'});assert.match(completed,/本次未运行开篇初判/);assert.doesNotMatch(html+completed,/实验|测试/);
+ assert.match(html,/1000 字可靠、闭合的开篇来源/);assert.doesNotMatch(html,/不提供开篇增量或初判|等待转写完成/);
+ const completed=renderJob({...job,state:'completed',input_boundary_policy:'pause-safe-v1'});assert.match(completed,/转写已完成.*开篇初判尚无可展示结果/);assert.doesNotMatch(html+completed,/实验|测试/);
 });
 test('matched reading remains outside default-closed diagnostics while failure stays explicit',()=>{
  const html=renderToStaticMarkup(React.createElement(CitationDiagnostics,{report:diagnostic,seek(){},rawDraft:'合成原始回答'}));

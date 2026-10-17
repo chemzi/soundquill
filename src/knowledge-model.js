@@ -4,11 +4,11 @@ export const attributionLabel=value=>({author_claim:'作者主张',source_fact:'
 export const relationshipLabel=value=>({supports:'支持',contrasts:'对照',causes:'因果主张',sequence:'先后关系',related:'相关'}[value]||'联系');
 export const pointAttribution=value=>kinds.has(value)?value:'unspecified';
 const object=value=>value&&typeof value==='object'&&!Array.isArray(value);
-const issueLabels={unsupported_schema:'结构版本不受支持',missing_structure:'未提供结构',invalid_structure:'结构格式不完整',invalid_point_indices:'要点索引无效',missing_core_points:'缺少核心要点',graph_limit:'知识结构超出容量',invalid_node:'节点无效',invalid_hierarchy:'主题层级无效',invalid_relation:'知识联系无效',auxiliary_budget_exceeded:'结构超出保存预算'};
+const issueLabels={unsupported_schema:'结构版本不受支持',missing_schema:'缺少结构版本',missing_structure:'未提供结构',invalid_structure:'结构格式不完整',invalid_overview:'总述不是完整单段文字',invalid_point_indices:'要点索引无效',missing_core_points:'缺少核心要点',empty_graph:'知识结构没有节点',graph_limit:'知识结构超出容量',invalid_node:'节点无效',invalid_hierarchy:'主题层级无效',invalid_relation:'知识联系无效',auxiliary_budget_exceeded:'结构超出保存预算'};
 function savedIssues(result){
  if(!Array.isArray(result?.understanding_issues))return [];
  return [...new Set(result.understanding_issues.slice(0,16).flatMap(issue=>{
-  const section=issue?.section==='synthesis'?'整体概括':issue?.section==='knowledge_graph'?'知识结构':null,reason=Object.hasOwn(issueLabels,issue?.code)?issueLabels[issue.code]:null;
+  const section=issue?.section==='overview'?'连贯总述':issue?.section==='synthesis'?'整体概括':issue?.section==='knowledge_graph'?'知识结构':null,reason=Object.hasOwn(issueLabels,issue?.code)?issueLabels[issue.code]:null;
   return section&&reason?[`${section}：${reason}（${issue.code}）`]:[];
  }))];
 }
@@ -20,13 +20,24 @@ function references(value,points){
  return result;
 }
 
+export function isOverviewParagraph(value){
+ if(typeof value!=='string')return false;
+ const text=value.trim();
+ return !!text&&!/[\r\n\u2028\u2029]/.test(text)&&!/^(?:#{1,6}(?:\s|$)|[-+*](?:\s|$)|\d+[.)](?:\s|$)|>|`{3}|~{3}|\|)/.test(text);
+}
+
 // Only project statements and relations that were actually returned with sources.
 export function buildKnowledgeModel(result,points){
- const declared=result?.schema==='understanding-v1'||Array.isArray(result?.understanding_issues),issues=savedIssues(result);
+ const schema=result?.schema,declared=['understanding-v1','understanding-v2'].includes(schema)||Array.isArray(result?.understanding_issues),issues=savedIssues(result);
  points=new Map(points.map(point=>[point.index,point]));
- let synthesis=null,graph=null;
- if(result?.schema!=='understanding-v1')return {declared,synthesis:null,graph:null,issues};
- if(object(result.synthesis)){
+ let overview=null,synthesis=null,graph=null;
+ if(!['understanding-v1','understanding-v2'].includes(schema))return {declared,schema,overview,synthesis,graph,issues};
+ if(schema==='understanding-v2'&&object(result.overview)){
+  const selected=references([result.overview.point_index],points);
+  if(selected&&isOverviewParagraph(selected[0].claim))overview=selected[0];
+  else issues.push('连贯总述未通过单段文字与来源索引核对');
+ }
+ if(schema==='understanding-v1'&&object(result.synthesis)){
   const sections=[];
   for(const [key,title] of [['central_idea','中心思想'],['author_intent','作者意图'],['overall_conclusion','整体判断']]){
    const indices=result.synthesis[key]?.point_indices;
@@ -49,9 +60,15 @@ export function buildKnowledgeModel(result,points){
   if(valid)for(const edge of candidate.relations){const selected=references(edge?.point_indices,points);if(!object(edge)||!ids.has(edge.source_id)||!ids.has(edge.target_id)||edge.source_id===edge.target_id||!relations.has(edge.relation)||!selected){valid=false;break;}links.push({sourceId:edge.source_id,targetId:edge.target_id,relation:edge.relation,points:selected});}
   if(valid)graph={nodes,relations:links};
  }
- if(!synthesis&&!issues.length)issues.push('本次未提供可用的整体概括');
+ if(schema==='understanding-v2'&&!overview&&!issues.length)issues.push('本次未保存可用的连贯总述');
+ if(schema==='understanding-v1'&&!synthesis&&!issues.length)issues.push('本次未提供可用的整体概括');
  if(!graph)issues.push('本次未提供可用的知识结构');
- return {declared,synthesis,graph,issues};
+ return {declared,schema,overview,synthesis,graph,issues:[...new Set(issues)]};
+}
+
+export function initialKnowledgeTopic(graph){
+ const roots=graph.nodes.filter(node=>node.parentId===null);
+ return graph.nodes.length<=12&&roots.length>1?'':roots[0]?.id||'';
 }
 
 export function layoutKnowledgeGraph(graph,{collapsed=[],rootId=null,maxNodes=12}={}){

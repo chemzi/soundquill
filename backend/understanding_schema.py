@@ -3,8 +3,10 @@
 These fields organize evidence; they never create another source of claims.
 An invalid projection is omitted independently of the strict point validator.
 """
+import re
 
 SCHEMA = 'understanding-v1'
+NARRATIVE_SCHEMA = 'understanding-v2'
 DETAIL_LEVELS = ('short', 'medium', 'long')
 ATTRIBUTIONS = frozenset(('author_claim', 'source_fact', 'analysis', 'unspecified'))
 RELATIONS = frozenset(('supports', 'contrasts', 'causes', 'sequence', 'related'))
@@ -13,10 +15,11 @@ MAX_RELATIONS = 400
 MAX_POINT_INDICES = 4096
 MAX_TITLE_CHARS = 160
 MAX_ID_CHARS = 80
-SECTIONS = ('synthesis', 'knowledge_graph')
+SECTIONS = ('overview', 'synthesis', 'knowledge_graph')
 ISSUE_CODES = frozenset(('unsupported_schema', 'missing_structure', 'invalid_structure',
     'invalid_point_indices', 'missing_core_points', 'graph_limit', 'invalid_node',
-    'invalid_hierarchy', 'invalid_relation', 'auxiliary_budget_exceeded'))
+    'invalid_hierarchy', 'invalid_relation', 'auxiliary_budget_exceeded',
+    'missing_schema', 'invalid_overview', 'empty_graph'))
 
 
 def normalize_detail_level(value='medium'):
@@ -71,6 +74,30 @@ def _synthesis(value, points):
     return result
 
 
+def is_overview_paragraph(value):
+    """Check paragraph form, not semantic quality or the truth of a synthesis."""
+    if not isinstance(value, str) or not value.strip():
+        return False
+    text = value.strip()
+    if any(character in text for character in ('\r', '\n', '\u2028', '\u2029')):
+        return False
+    # Match the frontend's bounded paragraph rule: no heading, bullet, ordered
+    # list, blockquote, code fence or pipe-table prefix. Inline emphasis is text.
+    return not re.match(r'^(?:#{1,6}(?:\s|$)|[-+*](?:\s|$)|\d+[.)](?:\s|$)|>|`{3}|~{3}|\|)', text)
+
+
+def _overview(value, points):
+    if not isinstance(value, dict):
+        _invalid('invalid_overview')
+    index = value.get('point_index')
+    if (type(index) is not int or not 0 <= index < len(points) or
+        not isinstance(points[index], dict) or not points[index].get('citations')):
+        _invalid('invalid_point_indices')
+    if not is_overview_paragraph(points[index].get('claim')):
+        _invalid('invalid_overview')
+    return {'point_index': index}
+
+
 def _identifier(value):
     return isinstance(value, str) and bool(value.strip()) and len(value) <= MAX_ID_CHARS
 
@@ -114,7 +141,7 @@ def _graph(value, points):
             _invalid('invalid_relation')
         source, target, relation = edge.get('source_id'), edge.get('target_id'), edge.get('relation')
         if (not _identifier(source) or not _identifier(target) or source not in parents or
-            target not in parents or not isinstance(relation, str) or relation not in RELATIONS):
+            target not in parents or source == target or not isinstance(relation, str) or relation not in RELATIONS):
             _invalid('invalid_relation')
         result['relations'].append({'source_id': source, 'target_id': target, 'relation': relation,
             'point_indices': _indices(edge.get('point_indices'), points)})
@@ -134,26 +161,40 @@ def _retained_issues(value):
     return result
 
 
-def understanding_fields(output, points):
+def understanding_fields(output, points, expected_schema=None):
     """Return safe optional fields, never model-provided auxiliary prose."""
     issues = _retained_issues(output.get('understanding_issues'))
     declared = output.get('schema')
-    if declared != SCHEMA:
+    if expected_schema == NARRATIVE_SCHEMA and declared != NARRATIVE_SCHEMA:
+        code = 'missing_schema' if 'schema' not in output else 'unsupported_schema'
+        # The final source check sees our normalized output, whose unsupported
+        # schema has already been omitted. Keep that bounded original reason.
+        return {'understanding_issues': [{'section': section, 'code':
+            issues.get(section, code) if 'schema' not in output and issues.get(section) in (
+                'missing_schema', 'unsupported_schema') else code}
+            for section in ('overview', 'knowledge_graph')]}
+    if declared not in (SCHEMA, NARRATIVE_SCHEMA):
         for section in SECTIONS:
             if section in output:
                 issues[section] = 'unsupported_schema'
         if 'schema' in output and not issues:
-            issues = {section: 'unsupported_schema' for section in SECTIONS}
+            issues = {section: 'unsupported_schema' for section in ('synthesis', 'knowledge_graph')}
         return {'understanding_issues': [{'section': section, 'code': issues[section]}
             for section in SECTIONS if section in issues]} if issues else {}
-    result = {'schema': SCHEMA}
-    for section, check in (('synthesis', _synthesis), ('knowledge_graph', _graph)):
+    sections = (('overview', _overview), ('knowledge_graph', _graph)) if declared == NARRATIVE_SCHEMA else (
+        ('synthesis', _synthesis), ('knowledge_graph', _graph))
+    issues = {section: code for section, code in issues.items() if section in dict(sections)}
+    result = {'schema': declared}
+    for section, check in sections:
         if section not in output:
-            if section == 'synthesis' and points:
+            if declared == NARRATIVE_SCHEMA or section == 'synthesis' and points:
                 issues.setdefault(section, 'missing_structure')
             continue
         try:
             result[section] = check(output[section], points)
+            if declared == NARRATIVE_SCHEMA and section == 'knowledge_graph' and not result[section]['nodes']:
+                result.pop(section)
+                _invalid('empty_graph')
             issues.pop(section, None)
         except _InvalidProjection as error:
             issues[section] = str(error)

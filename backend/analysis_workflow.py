@@ -157,7 +157,7 @@ class AnalysisWorkflow:
                 # An ASR resume may rebind the uncalled phases, but never calls opening again.
                 if previous['state'] in ('superseded','interrupted') and payload.get('resume_uncalled_phases') is True and not previous['phases']['full']['reserved']:
                     previous['attempt_id']=intent['attempt_id'];previous['request']=intent;previous['state']='armed';previous['destination_fingerprint']=fingerprint
-                    previous.update(source_revision=None,stable_char_count=0)
+                    previous.update(source_revision=None,stable_char_count=0,pipeline_version=6)
                     previous['phases']['opening'].update(state='superseded' if previous['phases']['opening']['reserved'] else 'pending',result=None,draft=None,partial_result=None)
                     previous['phases']['full']['state']='pending'
                     previous['full_template_snapshot']=copy.deepcopy(self.analysis.template(template))
@@ -166,7 +166,7 @@ class AnalysisWorkflow:
             if payload.get('attempt_id')!=job.get('asr_attempt_id'):raise HTTPException(409,'转写attempt已变化，请刷新。')
             template_snapshot=copy.deepcopy(self.analysis.template(template))
             doc={'job_id':identifier,'workflow_id':uuid.uuid4().hex,'attempt_id':intent['attempt_id'],'request':intent,
-                'full_template_snapshot':template_snapshot,
+                'full_template_snapshot':template_snapshot,'pipeline_version':6,
                 'destination_fingerprint':fingerprint,'state':'armed','armed':True,'stable_char_count':0,'full_has_priority':True,
                 'phases':{phase:{'state':'pending','reserved':False,'result':None,'draft':None} for phase in ('opening','full','correction')}}
             self.save(doc,'workflow_armed');self._watch(identifier);self.tick(identifier);return self.public(self.load(identifier))
@@ -316,7 +316,7 @@ class AnalysisWorkflow:
                     template['body']='仅基于提供的开篇原始来源给视频初步定调；明确标注开篇初判、资料尚不完整，不外推全文。'
                     question='开篇初判：主题、表达方向和待全文验证的问题。'
                 plan=AnalysisPlan(transcript,question,template,[],limits['input_budget_bytes'],limits['max_output_tokens'],limits['max_output_bytes'],limits,
-                                  pipeline_version=5,detail_level=doc['request'].get('detail_level','medium'))
+                                  pipeline_version=doc.get('pipeline_version',5),detail_level=doc['request'].get('detail_level','medium'))
                 def stage(name,completed,total,**fields):
                     with self.lock:
                         current=self._current(identifier,phase,run);pipeline_phase=fields.pop('phase',None)

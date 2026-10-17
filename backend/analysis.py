@@ -27,7 +27,7 @@ from .understanding_schema import normalize_detail_level
 from . import citation_diagnostics as diagnostics
 
 BUILTINS=(('analyst','分析','提炼观点、论据与联系，区分资料事实和推断。'),
-          ('summary','摘要','总结视频主题、核心观点及其原文依据，按内容自然组织；仅在原文明示任务或下一步时列行动项，不适用则省略，不写“无待办”占位。'),
+          ('summary','摘要','先以一整段连贯总述串起中心思想、作者意图、主要论证和结论，意图不明直说。同次给有来源的主题/子主题及知识联系，不造关系。再列分论点和引文；仅列原文明示的行动项，不适用省略。'),
           ('review','审核','审核内容中的事实陈述、证据与结论是否一致；标出来源不足、矛盾、遗漏及需要人工核实的风险，不虚构证据或作合规认证。'),
           ('challenge','质疑','审视论据缺口、隐含前提及不确定性，不虚构反证。'))
 ACTIVE=('queued','running','cancelling')
@@ -96,7 +96,7 @@ class AnalysisService:
                 yield con
         finally:con.close()
     def templates(self):
-        builtins=[dict(id=k,name=n,body=b,kind=k,version=2 if k in ('review','summary') else 1,editable=False) for k,n,b in BUILTINS]
+        builtins=[dict(id=k,name=n,body=b,kind=k,version=3 if k=='summary' else 2 if k=='review' else 1,editable=False) for k,n,b in BUILTINS]
         with self.db() as con:custom=[json.loads(row[0]) for row in con.execute('SELECT document FROM prompt_templates ORDER BY rowid')]
         return builtins+custom
     def template(self,identifier):

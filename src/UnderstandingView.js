@@ -13,10 +13,9 @@ function SourceQuote({quote}){
  return h('details',{className:'understanding-quote'},h('summary',null,shortExcerpt(quote,160),h('span',null,'展开完整引文')),h('blockquote',null,quote));
 }
 
-export default function UnderstandingView({result,seek,scope='full',label}){
+export default function UnderstandingView({result,seek,scope='full',label,diagnostic=false}){
  const model=useMemo(()=>buildUnderstandingModel(result,{scope,label}),[result,scope,label]);
  const understanding=useMemo(()=>buildKnowledgeModel(result,model.points),[result,model]);
- const [presentation,setPresentation]=useState('knowledge');
  const [selected,setSelected]=useState(null),[pointLimit,setPointLimit]=useState(POINT_PAGE),[sourceLimit,setSourceLimit]=useState(SOURCE_PAGE);
  const detail=useRef(null),viewId=useId(),point=model.points.find(item=>item.id===selected)||model.points[0];
  useEffect(()=>{setSelected(null);setPointLimit(POINT_PAGE);setSourceLimit(SOURCE_PAGE);},[result]);
@@ -26,13 +25,20 @@ export default function UnderstandingView({result,seek,scope='full',label}){
   if(reveal&&typeof requestAnimationFrame==='function')requestAnimationFrame(()=>{detail.current?.focus({preventScroll:true});detail.current?.scrollIntoView({block:'nearest'});});
  }
  const sourceCount=point?.citations.length||0;
- return h('section',{className:'understanding-view','data-scope':model.scope,'aria-label':model.label},
-  h('header',{className:'understanding-header'},h('div',null,h('h3',null,model.label),h('p',null,`${model.points.length} 个要点`,model.citationCount?` · ${model.citationCount} 条来源引用`:'')),h('span',{className:'understanding-scope'},model.scopeLabel)),
+ const missing=[];
+ if(diagnostic)missing.push('本次仅能展示已匹配的要点；总述/知识结构未通过完整核对。');
+ else{
+  const sections=[!understanding.overview&&'连贯总述',!understanding.graph&&'知识结构图'].filter(Boolean);
+  if(sections.length)missing.push(understanding.schema==='understanding-v2'||understanding.declared&&understanding.schema!=='understanding-v1'?`本次缺少可用的${sections.join('和')}；已核对要点仍保留。`:`这条旧记录仅保留分论点，未保存${sections.join('和')}。`);
+ }
+ return h('section',{className:`understanding-view${!diagnostic&&understanding.overview?' has-narrative':''}`,'data-scope':model.scope,'aria-label':model.label},
+  (diagnostic||!understanding.overview)&&h('header',{className:'understanding-header'},h('div',null,h('h3',null,model.label),h('p',null,`${model.points.length} 个要点`,model.citationCount?` · ${model.citationCount} 条来源引用`:'')),h('span',{className:'understanding-scope'},model.scopeLabel)),
+  missing.length>0&&h('div',{className:`understanding-availability${diagnostic?' diagnostic':''}`,role:'status'},...missing.map(text=>h('p',{key:text},text))),
   !point?h('p',{className:'understanding-empty'},'暂无可展示的已保存要点。'):h(React.Fragment,null,
-   understanding.synthesis?h(SynthesisOverview,{sections:understanding.synthesis,onPoint:choose,seek,scope:model.scope}):h('p',{className:'synthesis-legacy'},'这条回答仅保留分论点；重新生成可获得整体概括。'),
-   understanding.graph&&h('div',{className:'understanding-presentation',role:'group','aria-label':'理解结构视图'},h('button',{type:'button','aria-pressed':presentation==='knowledge',onClick:()=>setPresentation('knowledge')},'知识图'),h('button',{type:'button','aria-pressed':presentation==='points',onClick:()=>setPresentation('points')},'要点索引')),
-   understanding.graph&&presentation==='knowledge'&&h(KnowledgeMap,{graph:understanding.graph,onSelect:(id,_points,options)=>choose(id,options?.reveal!==false),selectedPointId:point.id}),
-   (!understanding.graph||presentation==='points')&&model.points.length>1&&h('nav',{className:'understanding-index','aria-label':model.structureLabel},
+   !diagnostic&&understanding.overview&&h(SynthesisOverview,{point:understanding.overview,onPoint:choose,seek,scope:model.scope}),
+   !diagnostic&&understanding.graph&&h(KnowledgeMap,{graph:understanding.graph,onSelect:(id,_points,options)=>choose(id,options?.reveal!==false),selectedPointId:point.id}),
+   !diagnostic&&understanding.synthesis&&h('details',{className:'legacy-synthesis'},h('summary',null,'既有三栏目组织'),h(SynthesisOverview,{sections:understanding.synthesis,onPoint:choose,seek,scope:model.scope})),
+   model.points.length>1&&h('nav',{className:'understanding-index','aria-label':model.structureLabel},
     h('div',{className:'understanding-section-heading'},h('h4',null,model.structureLabel),h('small',null,model.explicitStructure?'沿用原结果标题':'按原要点顺序 · 点击查看完整观点和来源')),
     h('ol',null,...model.points.slice(0,pointLimit).map(item=>h('li',{key:item.id},h('button',{type:'button',className:'understanding-index-item','aria-current':point.id===item.id?'true':undefined,'aria-controls':`${viewId}-detail`,onClick:()=>choose(item.id)},
      h('span',{className:'understanding-index-number','aria-hidden':true},String(item.number).padStart(2,'0')),

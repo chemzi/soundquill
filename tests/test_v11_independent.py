@@ -3,9 +3,14 @@
 No ASR engine, external provider, desktop process, or credential access is used.
 """
 import copy
+import hashlib
 import json
+import sqlite3
 import threading
+import time
+import uuid
 
+import httpx
 import pytest
 
 from backend import asr_pause_boundary
@@ -15,6 +20,7 @@ from backend.incremental_transcript import snapshot, opening_snapshot, character
 from backend.analysis_workflow import opening_compatible
 from backend.long_analysis import AnalysisPlan, checked_report, original_sources, size
 from backend.understanding_schema import normalize_detail_level
+from test_analysis import analysis
 
 
 TEMPLATE = {'id': 'summary', 'version': 1, 'body': '按本次公开合成资料概括，保留来源。'}
@@ -242,3 +248,178 @@ def test_opening_compatibility_accepts_tail_metadata_and_rejects_used_prefix_edi
         else: changed['segments'][0][kind] = .1 if kind == 'start' else 1.9
         assert not opening_compatible(source, {'stable': True, 'transcript': changed})
     assert not opening_compatible(source, {'stable': False, 'transcript': current})
+
+
+# v1.1.2: these immutable values were independently obtained from 00ace09's
+# AnalysisPlan, not copied from the new implementation under test.
+LEGACY_GOLDEN = {
+    3: ('967fb8a425358bfbd55f4abb570bc49b2cac81722865a91eec00f98c09375835',
+        '80ef60bd462e8797f2916ae4af5be2fe1d344bff145bf3b76cb309ef067a0e46',
+        '549239a336849833e4b2703e10629f265b6cdc945eb43c8a8122b4094589fe89'),
+    4: ('61386218b8f770023cf29e4871937d978c143fb215ec0f8ba86dbd218b9e8f1b',
+        'e4a5ed94e6a165bb098cd729ffedc790c79a366736e411dabcd039ca3da86530',
+        'e162c2789b306c7227d6986425b5ccdaff2687a88436cb968ade2f0097ccfa2b'),
+    5: ('371b0eaba958c77fbbd802e9a66392c41add2fad437876756278f37b8f3d23bf',
+        'f005f81572decceedf9548a8db1e61da2772758e18981898f25b937e5f1e565a',
+        'f8a3ca3232a1234922a50cc278e556a166a0403d78a9c2a44b09961abed92523'),
+}
+
+
+@pytest.mark.parametrize('version', [3, 4, 5])
+def test_v112_legacy_messages_coverage_and_digests_match_00ace09_golden(version):
+    from backend.long_analysis import encode
+    plan = AnalysisPlan(transcript(['公开合成原文。']), '概括', TEMPLATE, [], input_budget=8192,
+        max_output_tokens=1234, max_output_bytes=100000, pipeline_version=version, detail_level='long')
+    sha = lambda value: hashlib.sha256(encode(value).encode()).hexdigest()
+    assert (plan.digest, sha(plan.message('map', sources=plan.chunks[0], output_bytes=plan.final_report_budget)), sha(plan.coverage)) == LEGACY_GOLDEN[version]
+
+
+def v2_output():
+    value = output()
+    value.update(schema='understanding-v2', overview={'point_index': 0})
+    value.pop('synthesis')
+    value['points'][0]['claim'] = ('本资料讨论减少无效往返，并以原文作为核对依据；作者的进一步意图未明示，'
+        '因此只能将其理解为一项带限制的核对思路，仍须人工判断。')
+    return value
+
+
+@pytest.mark.parametrize('invalid', [True, False, -1, 1, 0.5, '0', None, [0]])
+def test_v112_overview_index_must_be_one_real_integer_and_damage_is_local(invalid):
+    value = v2_output(); value['overview']['point_index'] = invalid
+    result = checked(value)
+    assert 'overview' not in result and result['points'][0]['claim'] == value['points'][0]['claim']
+    assert 'knowledge_graph' in result and any(issue['section'] == 'overview' for issue in result['understanding_issues'])
+
+
+@pytest.mark.parametrize('claim', ['# 标题', '- 项目一\n- 项目二', '第一段。\n\n第二段。', '1. 项目列表', '  '])
+def test_v112_overview_requires_one_prose_paragraph_without_consuming_other_points(claim):
+    value = v2_output()
+    # The main valid point remains available even when another overview point is bad.
+    value['points'].append({**copy.deepcopy(value['points'][0]), 'claim': claim or ' '})
+    value['overview']['point_index'] = 1
+    if not claim.strip():
+        # Empty main claims remain subject to the original strict main gate.
+        with pytest.raises(ValueError): checked(value)
+        return
+    result = checked(value)
+    assert 'overview' not in result and len(result['points']) == 2
+    assert result['points'][0]['claim'] == value['points'][0]['claim'] and 'knowledge_graph' in result
+
+
+def test_v112_valid_overview_resolves_exactly_one_verified_paragraph_and_graph_rejects_self_links():
+    value = v2_output(); result = checked(value)
+    assert result['overview'] == {'point_index': 0}
+    assert result['points'][result['overview']['point_index']]['claim'] == value['points'][0]['claim']
+    value['knowledge_graph']['relations'] = [{'source_id': 'root', 'target_id': 'root', 'relation': 'supports', 'point_indices': [0]}]
+    result = checked(value)
+    assert 'knowledge_graph' not in result and result['overview'] == {'point_index': 0}
+
+
+def sse_bytes(value, truncated=False):
+    raw = json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+    if truncated: raw = raw[:len(raw)//2]
+    def frame(content, reason=None):
+        return ('data: ' + json.dumps({'choices': [{'index': 0, 'delta': {'content': content}, 'finish_reason': reason}]}, ensure_ascii=False) + '\n\n').encode()
+    mid = len(raw)//2
+    return frame(raw[:mid]) + frame(raw[mid:]) + frame('', 'length' if truncated else 'stop') + b'data: [DONE]\n\n'
+
+
+@pytest.mark.parametrize('scenario', ['normal', 'missing_fields', 'truncated', 'bad_reference', 'bad_auxiliary'])
+def test_v112_saved_sse_production_adapter_to_sqlite_and_get_preserves_exact_outcome(analysis, monkeypatch, scenario):
+    from backend.providers import OpenAICompatibleProvider
+    module, service, client, ids, _, _, _, directory = analysis
+    base_url = 'https://independent-replay.invalid/v1'; model = 'controlled-independent'
+    key = 'INDEPENDENT-SAVED-SSE-ONLY-abcdefghijklmnop'
+    configured = client.post('/api/settings/analysis', json={'base_url': base_url, 'model': model, 'api_key': key, 'allow_text_upload': True})
+    assert configured.status_code == 200
+    project = ids[0]; job = module.lookup(project)
+    job['transcript'] = transcript(['公开合成原文：减少无效往返。'])
+    module.save(job)
+    value = v2_output()
+    if scenario == 'missing_fields':
+        for field in ('schema', 'overview', 'knowledge_graph'): value.pop(field)
+    if scenario == 'bad_reference': value['points'][0]['citations'][0]['quote'] = '来源中没有此句。'
+    if scenario == 'bad_auxiliary': value['overview']['point_index'] = True
+    saved_path = directory/f'{scenario}.sse'; saved_path.write_bytes(sse_bytes(value, scenario == 'truncated'))
+    calls = []; providers = []
+    def handle(request):
+        calls.append(json.loads(request.content))
+        return httpx.Response(200, content=saved_path.read_bytes(), headers={'Content-Type': 'text/event-stream'})
+    def factory():
+        provider = OpenAICompatibleProvider(base_url, model, key, transport=httpx.MockTransport(handle))
+        providers.append(provider); return provider
+    monkeypatch.setattr(service, 'provider_factory', factory)
+    session = client.post(f'/api/jobs/{project}/chat/sessions').json()['id']
+    template = next(item for item in client.get('/api/templates').json() if item['id'] == 'summary')
+    assert template['version'] == 3
+    payload = {'question': '用一段连贯总述概括，并保留知识图与来源。', 'template_id': 'summary', 'template_version': 3, 'detail_level': 'medium'}
+    preview = client.post(f'/api/jobs/{project}/chat/sessions/{session}/preview', json=payload).json()
+    payload.update(request_id=uuid.uuid4().hex, allow_text_upload=True, destination_fingerprint=preview['destination']['destination_fingerprint'],
+        analysis_plan_digest=preview['analysis_plan_digest'], transcript_digest=preview['transcript_digest'])
+    response = client.post(f'/api/jobs/{project}/chat/sessions/{session}/turns', json=payload)
+    assert response.status_code == 200, response.text
+    generation = response.json()['generation_id']; deadline = time.monotonic()+5
+    while time.monotonic()<deadline:
+        document = client.get(f'/api/jobs/{project}/chat/generations/{generation}').json()
+        if document['state'] not in ('queued', 'running', 'cancelling'): break
+        time.sleep(.01)
+    assert document['state'] not in ('queued', 'running', 'cancelling')
+    assert len(calls) == 1 and document['pipeline_version'] == 6
+    assert 'understanding-v2' in calls[0]['messages'][0]['content']
+    with sqlite3.connect(directory/'soundquill.sqlite3') as connection:
+        saved = json.loads(connection.execute('SELECT document FROM chat_turns WHERE id=?', (generation,)).fetchone()[0])
+    reread = next(item for item in client.get(f'/api/jobs/{project}/chat/sessions/{session}/turns').json() if item['generation_id'] == generation)
+    assert saved['result'] == document['result'] == reread['result']
+    assert saved['state'] == document['state'] == reread['state']
+    assert key not in json.dumps(saved)
+    diagnostics = providers[-1].last_response_diagnostics
+    if scenario in ('truncated', 'bad_reference'):
+        assert document['state'] == 'failed' and document['result'] is None
+        assert document['error_code'] == ('output_length' if scenario == 'truncated' else 'citation_mismatch')
+        assert (saved.get('partial_result') or {}).get('draft', {}).get('text')
+        assert diagnostics['model_finish_reason'] == ('length' if scenario == 'truncated' else 'stop')
+    else:
+        assert document['state'] == 'completed'
+        assert document['result']['points'][0]['claim'] == value['points'][0]['claim']
+        assert diagnostics['model_finish_reason'] == 'stop'
+        if scenario == 'normal':
+            assert document['result']['overview'] == {'point_index': 0}
+            assert document['result']['knowledge_graph']['nodes']
+        elif scenario == 'missing_fields':
+            assert 'overview' not in document['result'] and 'knowledge_graph' not in document['result']
+            assert {'overview', 'knowledge_graph'} <= {issue['section'] for issue in document['result']['understanding_issues']}
+        else:
+            assert 'overview' not in document['result'] and document['result']['knowledge_graph']['nodes']
+    before = saved.copy(); service.recover()
+    after = client.get(f'/api/jobs/{project}/chat/generations/{generation}').json()
+    assert after['state'] == before['state'] and after['result'] == before['result'] and len(calls) == 1
+
+
+@pytest.mark.parametrize('schema', ['understanding-v1', None])
+def test_v112_production_get_of_historical_records_preserves_original_json_and_template_snapshot(analysis, monkeypatch, schema):
+    module, service, client, ids, _, _, _, directory = analysis
+    project = ids[0]; job = module.lookup(project); job['transcript'] = transcript(['公开合成原文：减少无效往返。']); module.save(job)
+    session = client.post(f'/api/jobs/{project}/chat/sessions').json()['id']
+    generation = uuid.uuid4().hex; result = checked(output())
+    if schema is None:
+        for field in ('schema', 'synthesis', 'knowledge_graph'): result.pop(field, None)
+    # Authored historical fixture, not alleged user data or a newly generated v6 answer.
+    document = {'project_id': project, 'session_id': session, 'turn_id': generation, 'generation_id': generation,
+        'request_id': 'historical-synthetic', 'question': '旧格式公开合成记录。', 'state': 'completed', 'stage': 'completed',
+        'pipeline_version': 5, 'detail_level': 'medium', 'template_snapshot': {'id': 'summary', 'version': 2, 'body': '旧模板保留原样。', 'name': '摘要'},
+        'coverage': {'mode': 'full', 'source_chunks': 1, 'included_segments': 1, 'total_segments': 1}, 'result': result, 'error': None}
+    raw = json.dumps(document, ensure_ascii=False)
+    with service.db() as connection:
+        connection.execute('INSERT INTO chat_turns(id,project,session,request_id,payload,document) VALUES (?,?,?,?,?,?)',
+            (generation, project, session, document['request_id'], '{}', raw))
+    def forbidden_generation(): pytest.fail('a historical GET must not invoke a provider or regenerate structure')
+    monkeypatch.setattr(service, 'provider_factory', forbidden_generation)
+    first = client.get(f'/api/jobs/{project}/chat/generations/{generation}').json()
+    history = client.get(f'/api/jobs/{project}/chat/sessions/{session}/turns').json()
+    service.recover()
+    second = client.get(f'/api/jobs/{project}/chat/generations/{generation}').json()
+    assert first['result'] == second['result'] == history[0]['result'] == result
+    assert first['template_snapshot'] == second['template_snapshot'] == document['template_snapshot']
+    assert 'overview' not in first['result'] and first['pipeline_version'] == 5
+    with sqlite3.connect(directory/'soundquill.sqlite3') as connection:
+        assert connection.execute('SELECT document FROM chat_turns WHERE id=?', (generation,)).fetchone()[0] == raw

@@ -43,7 +43,7 @@ export function CitationDiagnostics({report,seek,showMatched=true,loadPoint,rawD
  return h('section',{className:'partial-results citation-diagnostics','aria-label':'指定来源引用诊断'},
   showMatched&&h(React.Fragment,null,
    (completion!=='complete'||scope!=='full')&&h('p',{className:'notice',role:'status'},completion==='incomplete'?'回答尚未完成':completion==='complete'?'仅保留部分来源内容':'回答完整性待核',scope==='source-chunk'?' · 仅为一个分块':''),
-   matched.length>0&&h(UnderstandingView,{result:matchedResult,seek,scope:['full','source-chunk'].includes(scope)?'partial':'unknown',label:'保留的要点'})),
+   matched.length>0&&h(UnderstandingView,{result:matchedResult,seek,scope:['full','source-chunk'].includes(scope)?'partial':'unknown',label:'保留的要点',diagnostic:true})),
   h('details',{className:'source-details'},h('summary',null,'来源与生成详情'),
   h('h4',null,report.status==='unavailable'?'引用诊断暂不可用':matched.length?'指定来源引用匹配的部分内容':'指定来源引用诊断'),
   h('p',{className:'notice'},'引用匹配只说明引文与指定来源一致，不证明观点正确，也不改变原分析状态。'),
@@ -82,7 +82,7 @@ export default function WorkflowContent({job,workflow,seek,loadDiagnosticPoint})
  const full=phaseResult(job,workflow,'full');
  return h(React.Fragment,null,...(full?['full','opening']:['opening','full']).map(phase=>{
   const entry=workflow.phases[phase],result=phaseResult(job,workflow,phase),partial=phasePartial(job,workflow,phase),counts=countProgress(entry.stage?.completed_units,entry.stage?.total_units);
-  if(job.input_boundary_policy==='pause-safe-v1'&&phase==='opening'&&!result&&['pending','skipped','superseded'].includes(entry.state))return h('article',{key:phase,'aria-label':phaseNames[phase]},h('h3',null,phaseNames[phase]),h('p',{className:'notice',role:'status'},job.state==='completed'?'本次未运行开篇初判，已使用最终全文。':'按停顿分段时不提供开篇增量或初判，等待转写完成后分析全文。'));
+   if(job.input_boundary_policy==='pause-safe-v1'&&phase==='opening'&&!result&&['pending','skipped','superseded'].includes(entry.state))return h('article',{key:phase,'aria-label':phaseNames[phase]},h('h3',null,phaseNames[phase]),h('p',{className:'notice',role:'status'},entry.state==='superseded'?(entry.source_expired?'已使用的开篇来源发生变化，原初判已过期。':'开篇结果已让位于全文分析。'):entry.state==='skipped'?'本次开篇初判已跳过。':job.state==='completed'?'转写已完成；开篇初判尚无可展示结果，请查看全文分析状态。':'等待约 1000 字可靠、闭合的开篇来源，按已确认的稳定原文触发初判。'));
   const failure=phaseFailure(entry),draft=phaseDraft(job,workflow,phase),protectedOutput=entry.error_code==='credential_reflection';
   const article=h('article',{key:phase,'aria-label':phaseNames[phase]},h('h3',null,phaseNames[phase]),
    h('p',{role:'status'},result&&phase==='opening'?'已保存 · 仅含开篇资料':entry.state==='completed'&&!result?'记录已结束，完整结果尚未核对':phaseStates[entry.state]||'状态待核'),

@@ -181,7 +181,7 @@ def test_invalid_detail_level_has_no_silent_coercion(invalid):
 
 def test_detail_level_changes_only_new_plan_content_and_keeps_unset_token_limit():
     data = {'duration': 2, 'segments': list(SOURCES.values())}
-    plans = [AnalysisPlan(data, '整体分析', TEMPLATE, [], 4096, detail_level=level)
+    plans = [AnalysisPlan(data, '整体分析', TEMPLATE, [], 4096, pipeline_version=5, detail_level=level)
         for level in ('short', 'medium', 'long')]
     assert len({plan.digest for plan in plans}) == 3
     for level, plan in zip(('short', 'medium', 'long'), plans):
@@ -190,7 +190,7 @@ def test_detail_level_changes_only_new_plan_content_and_keeps_unset_token_limit(
         assert plan.coverage['max_output_tokens_per_call'] is None
         assert plan.coverage['max_total_output_tokens'] is None
         assert json.loads(plan.message('map', sources=plan.chunks[0])[1]['content'])['detail_level'] == level
-    assert AnalysisPlan(data, '整体分析', TEMPLATE, [], 4096).digest == plans[1].digest
+    assert AnalysisPlan(data, '整体分析', TEMPLATE, [], 4096, pipeline_version=5).digest == plans[1].digest
 
 
 class StructuredProvider:
@@ -209,20 +209,24 @@ class StructuredProvider:
             assert all(report['schema'] == 'understanding-v1' for report in payload['reports'])
             # Deliberately reorder child evidence and build indices for this answer.
             points = [payload['reports'][1]['points'][-1], payload['reports'][0]['points'][0]]
-        return {'schema': 'understanding-v1', 'points': points, 'uncertainty': '合成结果。',
+        result = {'schema': 'understanding-v1', 'points': points, 'uncertainty': '合成结果。',
             'synthesis': {'central_idea': {'point_indices': [1]}, 'author_intent': {'point_indices': []},
                 'overall_conclusion': {'point_indices': [0]}},
             'knowledge_graph': {'nodes': [
                 {'id': 'topic', 'parent_id': None, 'title': '主题', 'point_indices': [1]},
                 {'id': 'detail', 'parent_id': 'topic', 'title': '联系', 'point_indices': [0]}],
                 'relations': [{'source_id': 'detail', 'target_id': 'topic', 'relation': 'supports', 'point_indices': [0]}]}}
+        if 'understanding-v2' in messages[0]['content']:
+            result.pop('synthesis')
+            result.update(schema='understanding-v2', overview={'point_index': 0})
+        return result
 
 
 @pytest.mark.parametrize('opening', [False, True])
 def test_hierarchical_merge_rebuilds_indices_without_extra_requests_or_false_full_scope(opening):
     data = {'duration': 4, 'segments': [{'text': '合成主题依据。' * 1800, 'start': 0, 'end': 2},
         {'text': '末尾联系与限制。' * 1200, 'start': 2, 'end': 4}]}
-    plan = AnalysisPlan(data, '归纳全部提供资料', TEMPLATE, [], 8192, detail_level='long')
+    plan = AnalysisPlan(data, '归纳全部提供资料', TEMPLATE, [], 8192, pipeline_version=5, detail_level='long')
     provider = StructuredProvider()
     checkpoints = []
     result = plan.execute(provider, threading.Event(), lambda *a, **kw: None, lambda *a: None,
@@ -272,7 +276,7 @@ def test_manual_preview_submit_snapshot_and_idempotency_bind_detail_level(analys
     assert default['analysis_plan_digest'] == medium['analysis_plan_digest'] != long['analysis_plan_digest']
     assert long['coverage']['detail_level'] == 'long' and long['coverage']['max_output_tokens_per_call'] is None
     assert calls == []
-    bound = {'question': '整体分析', 'template_id': 'summary', 'template_version': 2, 'detail_level': 'long',
+    bound = {'question': '整体分析', 'template_id': 'summary', 'template_version': service.template('summary')['version'], 'detail_level': 'long',
         'allow_text_upload': True, 'consent_mode': 'configured', 'destination_fingerprint': config['destination_fingerprint'],
         'transcript_digest': long['transcript_digest'], 'analysis_plan_digest': long['analysis_plan_digest']}
     assert submit(client, ids[0], sid, **{**bound, 'detail_level': 'short'}).status_code == 409
@@ -282,8 +286,8 @@ def test_manual_preview_submit_snapshot_and_idempotency_bind_detail_level(analys
     gid = value.json()['generation_id']
     wait(service, gid)
     saved = service.generation(ids[0], gid)
-    assert saved['state'] == 'completed' and saved['detail_level'] == 'long' and saved['pipeline_version'] == 5
-    assert saved['result']['synthesis'] and saved['result']['knowledge_graph']
+    assert saved['state'] == 'completed' and saved['detail_level'] == 'long' and saved['pipeline_version'] == 6
+    assert saved['result']['overview'] and saved['result']['knowledge_graph']
     assert saved['coverage']['detail_level'] == 'long'
     assert len(calls) == 1 and json.loads(calls[0][1]['content'])['detail_level'] == 'long'
     with service.db() as con:
@@ -331,7 +335,7 @@ def test_bad_auxiliary_structure_is_saved_as_completed_main_answer_without_regen
     wait(service, gid)
     for saved in (service.generation(ids[0], gid), service.turns(ids[0], sid)[0]):
         assert saved['state'] == 'completed' and saved['error'] is None
-        assert saved['result']['points'] and saved['result']['synthesis']
+        assert saved['result']['points'] and saved['result']['overview']
         assert 'knowledge_graph' not in saved['result']
         assert saved['result']['understanding_issues'] == [
             {'section': 'knowledge_graph', 'code': 'invalid_hierarchy'}]
