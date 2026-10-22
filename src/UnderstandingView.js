@@ -7,6 +7,7 @@ import KnowledgeMap from './KnowledgeMap.js';
 import {KnowledgePortal,useKnowledgePane} from './KnowledgePane.js';
 import SourceReferenceText,{useSourceLocatorLabel} from './SourceReferenceText.js';
 import {readingNavigation} from './reading-navigation.js';
+import {captureReadingAnchor,restoreReadingAnchor} from './reading-anchor.js';
 const h=React.createElement;
 const POINT_PAGE=8,SOURCE_PAGE=6;
 
@@ -22,18 +23,23 @@ export default function UnderstandingView({result,seek,scope='full',label,diagno
  const understanding=useMemo(()=>buildKnowledgeModel(result,model.points),[result,model]);
  const navigation=useMemo(()=>readingNavigation(model,understanding),[model,understanding]);
  const [depth,setDepth]=useState('overview');
- const root=useRef(null),scrollPositions=useRef({}),pendingScroll=useRef(null);
+ const root=useRef(null),anchors=useRef({}),pendingAnchor=useRef(null);
  const [selected,setSelected]=useState(null),[pointLimit,setPointLimit]=useState(POINT_PAGE),[sourceLimit,setSourceLimit]=useState(SOURCE_PAGE);
  const detail=useRef(null),viewId=useId(),point=model.points.find(item=>item.id===selected)||navigation[0]||model.points[0];
- useEffect(()=>{setSelected(null);setPointLimit(POINT_PAGE);setSourceLimit(SOURCE_PAGE);setDepth('overview');},[knowledgeKey]);
+ useEffect(()=>{setSelected(null);setPointLimit(POINT_PAGE);setSourceLimit(SOURCE_PAGE);setDepth('overview');anchors.current={};pendingAnchor.current=null;},[knowledgeKey]);
  const readingDepth=depth==='overview'&&(diagnostic||!understanding.overview)?'points':depth;
- function changeDepth(next){const scroller=root.current?.closest('.chat-history,.workflow-content');if(scroller){scrollPositions.current[readingDepth]=scroller.scrollTop;pendingScroll.current={scroller,top:scrollPositions.current[next]??scroller.scrollTop};}setDepth(next);}
- useLayoutEffect(()=>{const saved=pendingScroll.current;if(saved){saved.scroller.scrollTop=saved.top;pendingScroll.current=null;}},[depth]);
+ function changeDepth(next,id=point?.id,fresh=false){
+  const from=readingDepth==='overview'?'overview':point?.id,to=next==='overview'?'overview':id;
+  anchors.current[`${readingDepth}:${from}`]=captureReadingAnchor(root.current,from,from);
+  pendingAnchor.current={fallback:to,anchor:!fresh&&anchors.current[`${next}:${to}`]||{key:to,fraction:0}};
+  setSelected(id);setDepth(next);
+ }
+ useLayoutEffect(()=>{const saved=pendingAnchor.current;if(saved){restoreReadingAnchor(root.current,saved.anchor,saved.fallback);pendingAnchor.current=null;}},[depth,selected]);
  function choose(id,reveal=true){
-  setSelected(id);setSourceLimit(SOURCE_PAGE);setDepth('points');
+  changeDepth('points',id,true);setSourceLimit(SOURCE_PAGE);
   if(reveal)pane?.revealReading?.();
   // A deliberate navigation action moves both the complete claim and its sources.
-  if(reveal&&typeof requestAnimationFrame==='function')requestAnimationFrame(()=>{detail.current?.focus({preventScroll:true});detail.current?.scrollIntoView({block:'nearest'});});
+  if(reveal&&typeof requestAnimationFrame==='function')requestAnimationFrame(()=>{restoreReadingAnchor(root.current,{key:id,fraction:0},id);detail.current?.focus({preventScroll:true});});
  }
  const sourceCount=point?.citations.length||0;
  const missing=[];
@@ -43,11 +49,11 @@ export default function UnderstandingView({result,seek,scope='full',label,diagno
   if(sections.length)missing.push(understanding.schema==='understanding-v2'||understanding.declared&&understanding.schema!=='understanding-v1'?`本次缺少可用的${sections.join('和')}；已核对要点仍保留。`:`这条旧记录仅保留分论点，未保存${sections.join('和')}。`);
  }
  return h('section',{ref:root,className:`understanding-view${!diagnostic&&understanding.overview?' has-narrative':''}`,'data-scope':model.scope,'data-depth':readingDepth,'aria-label':model.label},
-  h('div',{className:'reading-depth',role:'group','aria-label':'即时阅读深度'},...[['overview','总览'],['points','要点'],['sources','原句']].map(([key,text])=>h('button',{key,type:'button','aria-pressed':readingDepth===key,disabled:key==='overview'&&(diagnostic||!understanding.overview),onClick:()=>changeDepth(key)},text)),h('small',null,'仅切换已保存内容')),
+  h('div',{className:'reading-depth',role:'group','aria-label':'即时阅读深度'},...[['overview','总览'],['points','要点'],['sources','引用原句']].map(([key,text])=>h('button',{key,type:'button','aria-pressed':readingDepth===key,disabled:key==='overview'&&(diagnostic||!understanding.overview),onClick:()=>changeDepth(key)},text)),h('small',null,readingDepth==='sources'?'当前观点的已保存引文，非完整原文':'仅切换已保存内容')),
   (diagnostic||!understanding.overview)&&h('header',{className:'understanding-header'},h('div',null,h('h3',null,model.label),h('p',null,`${model.points.length} 个要点`,model.citationCount?` · ${model.citationCount} 条来源引用`:'')),h('span',{className:'understanding-scope'},model.scopeLabel)),
   missing.length>0&&h('div',{className:`understanding-availability${diagnostic?' diagnostic':''}`,role:'status'},...missing.map(text=>h('p',{key:text},text))),
   !point?h('p',{className:'understanding-empty'},'暂无可展示的已保存要点。'):h(React.Fragment,null,
-   !diagnostic&&understanding.overview&&readingDepth==='overview'&&h(SynthesisOverview,{point:understanding.overview,onPoint:id=>{setSelected(id);setDepth('sources');},scope:model.scope}),
+   !diagnostic&&understanding.overview&&readingDepth==='overview'&&h('div',{'data-reading-anchor':'overview','data-reading-point':'overview'},h(SynthesisOverview,{point:understanding.overview,onPoint:id=>changeDepth('sources',id),scope:model.scope})),
    !diagnostic&&understanding.graph&&h(KnowledgePortal,{ownerKey:knowledgeKey,scopeLabel:model.scopeLabel},h(KnowledgeMap,{graph:understanding.graph,onSelect:(id,_points,options)=>choose(id,options?.reveal!==false),selectedPointId:point.id,identity:knowledgeKey,scopeLabel:model.scopeLabel})),
    !diagnostic&&understanding.graph&&pane&&knowledgeKey&&pane.activeKey!==knowledgeKey&&scope==='partial'&&h('button',{type:'button',className:'text-action knowledge-partial-action',onClick:()=>pane.activate?.(knowledgeKey)},'查看本部分知识图'),
    !diagnostic&&understanding.synthesis&&h('details',{className:'legacy-synthesis'},h('summary',null,'既有三栏目组织'),h(SynthesisOverview,{sections:understanding.synthesis,onPoint:choose,seek,scope:model.scope})),
@@ -59,15 +65,15 @@ export default function UnderstandingView({result,seek,scope='full',label,diagno
      h('span',{className:'understanding-index-arrow','aria-hidden':true},'→'))))),
     navigation.length>pointLimit&&h('button',{type:'button',className:'understanding-more',onClick:()=>setPointLimit(value=>value+POINT_PAGE)},`再显示 ${Math.min(POINT_PAGE,navigation.length-pointLimit)} 个要点`,h('span',null,`还有 ${navigation.length-pointLimit} 个`))),
    readingDepth!=='overview'&&h('div',{className:'understanding-body'},
-    h('article',{ref:detail,id:`${viewId}-detail`,className:'understanding-point',tabIndex:-1,'aria-label':`关键观点 ${point.number}`},
+    h('article',{ref:detail,id:`${viewId}-detail`,className:'understanding-point','data-reading-anchor':point.id,'data-reading-point':point.id,tabIndex:-1,'aria-label':`关键观点 ${point.number}`},
      h('div',{className:'understanding-section-heading'},h('h4',null,'关键观点'),model.points.length>1&&h('small',null,`${String(point.number).padStart(2,'0')} / ${model.points.length}`)),
      point.attribution!=='unspecified'&&h('small',{className:`statement-attribution ${point.attribution}`},attributionLabel(point.attribution)),
      readingDepth==='points'?h(AnalysisContent,{text:point.claim}):h('p',null,`要点 ${point.number} 的已保存引用 · 引用匹配不代表事实已证实`),
-     readingDepth==='points'&&h('button',{type:'button',className:'text-action',onClick:()=>setDepth('sources')},'只读依据原句')),
+     readingDepth==='points'&&h('button',{type:'button',className:'text-action',onClick:()=>changeDepth('sources')},'查看引用原句')),
     h('aside',{className:'understanding-evidence','aria-label':`要点 ${point.number} 的论证与来源`},
      h('div',{className:'understanding-section-heading'},h('h4',null,'论证与来源'),sourceCount>0&&h('small',null,`${sourceCount} 条引用`)),
      sourceCount>0?h(React.Fragment,null,
-      h('ol',{className:'understanding-sources'},...point.citations.slice(0,sourceLimit).map(source=>h('li',{key:source.index},
+      h('ol',{className:'understanding-sources'},...point.citations.slice(0,sourceLimit).map(source=>h('li',{key:source.index,'data-reading-anchor':`${point.id}:citation:${source.segmentId??source.index}:${source.index}`,'data-reading-point':point.id},
        h('figure',null,h(SourceQuote,{quote:source.quote}),h('figcaption',null,
         source.target!==null&&typeof seek==='function'?h('button',{type:'button',className:'citation understanding-citation',title:locatorLabel(source.original),onClick:()=>seek(source.segmentId??source.target)},source.timeLabel?`${source.timeLabel} 定位原文`:`${locatorLabel(source.original)} · 定位`,h('span',{'aria-hidden':true},' ↗')):h('span',{className:'understanding-source-missing'},'暂无可定位位置'),
         h('small',null,`引用 ${source.index+1}`)))))),

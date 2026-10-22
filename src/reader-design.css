@@ -46,7 +46,8 @@
 @media(forced-colors:active){.knowledge-node[data-level=root]{border:2px solid CanvasText}.knowledge-node.selected{outline-color:Highlight}.knowledge-pane-separator>span{background:CanvasText}}
 
 /* A saved result has three reading views; these controls never submit analysis. */
-.reading-depth{display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding:6px 0 18px}
+.understanding-view{overflow-anchor:none}
+.reading-depth{position:sticky;top:0;z-index:2;background:#fff;display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding:6px 0 10px;border-bottom:1px solid #edf0eb;margin-bottom:8px}
 .reading-depth button{font:inherit;font-size:14px;min-height:36px;padding:5px 18px;border:1px solid #d5dfd7;border-radius:5px;background:#fffefb;color:#294d3c;cursor:pointer}
 .reading-depth button[aria-pressed=true]{background:#315b47;color:#fff;border-color:#315b47}
 .reading-depth button:disabled{opacity:.5;cursor:default}.reading-depth small{margin-left:auto;color:#66746c;font-size:12px}

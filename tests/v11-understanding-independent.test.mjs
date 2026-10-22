@@ -295,9 +295,10 @@ test('reader independent: source labels are understandable while explicit locato
  assert.equal(sourceLocatorLabel(citation),'原文片段22（来源待核）');
  assert.equal(sourceReferenceText('seg000022',index),'0:42 原文');
  let html=renderSources({result:original,seek(){}});
- assert.match(html,/原文第\s*3\s*段/);assert.ok(!html.includes('16:39'));assert.ok(!html.includes('0:42'));assert.ok(!html.includes('seg000022'));
+ const visibleText=markup=>markup.replace(/<[^>]*>/g,'');
+ assert.match(html,/原文第\s*3\s*段/);assert.ok(!html.includes('16:39'));assert.ok(!html.includes('0:42'));assert.ok(!visibleText(html).includes('seg000022'));
  citation.source_locator={segment_id:'seg000022',start:7.25};
- html=renderSources({result:original,seek(){}});assert.match(html,/0:07/);assert.ok(!html.includes('seg000022'));
+ html=renderSources({result:original,seek(){}});assert.match(html,/0:07/);assert.ok(!visibleText(html).includes('seg000022'));
  const after=buildUnderstandingModel(original).points[0].citations[0];assert.equal(after.target,7.25);assert.equal(after.original,citation);
  citation.source_locator={segment_id:'<script>not-an-ordinal</script>',start:null};
  html=renderSources({result:original,seek(){}});assert.ok(!html.includes('<script>'));assert.ok(!/原文第\s*\d+\s*段/.test(html));

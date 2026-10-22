@@ -7,6 +7,7 @@ import AnalysisContent from '../src/AnalysisContent.js';
 import {buildUnderstandingModel,shortExcerpt} from '../src/understanding-model.js';
 import {attributionLabel,buildKnowledgeModel} from '../src/knowledge-model.js';
 import {readingNavigation} from '../src/reading-navigation.js';
+import {captureReadingAnchor,restoreReadingAnchor} from '../src/reading-anchor.js';
 import SynthesisOverview from '../src/SynthesisOverview.js';
 import KnowledgeMap from '../src/KnowledgeMap.js';
 import {KnowledgePortal} from '../src/KnowledgePane.js';
@@ -24,7 +25,7 @@ function harness(result){
  const useState=initial=>{const at=cursor++;if(!(at in slots))slots[at]=initial;return [slots[at],value=>{slots[at]=typeof value==='function'?value(slots[at]):value;}];};
  const useRef=initial=>{const at=cursor++;return slots[at]??={current:initial};};
  const useLayoutEffect=effect=>effects.push(effect);
- const dependencies={React,useState,useRef,useId:()=> 'reader-test',useMemo:fn=>fn(),useEffect:()=>{},useLayoutEffect,AnalysisContent,buildUnderstandingModel,shortExcerpt,attributionLabel,buildKnowledgeModel,readingNavigation,SynthesisOverview,KnowledgeMap,KnowledgePortal,useKnowledgePane:()=>null,SourceReferenceText,useSourceLocatorLabel:()=>()=> '原文'};
+ const dependencies={React,useState,useRef,useId:()=> 'reader-test',useMemo:fn=>fn(),useEffect:()=>{},useLayoutEffect,AnalysisContent,buildUnderstandingModel,shortExcerpt,attributionLabel,buildKnowledgeModel,readingNavigation,captureReadingAnchor,restoreReadingAnchor,SynthesisOverview,KnowledgeMap,KnowledgePortal,useKnowledgePane:()=>null,SourceReferenceText,useSourceLocatorLabel:()=>()=> '原文'};
  const source=readFileSync(new URL('../src/UnderstandingView.js',import.meta.url),'utf8').replace(/^import[^\n]*\n/gm,'').replace('export default function UnderstandingView','function UnderstandingView');
  const Component=Function(...Object.keys(dependencies),source+';return UnderstandingView;')(...Object.values(dependencies));
  const seeks=[];
@@ -41,16 +42,35 @@ test('three layers reuse immutable results, keep selected evidence and never req
  assert.ok(!html.includes('understanding-body'));assert.match(html,/<details class="inline-knowledge">/);
  assert.ok(!html.includes('<details class="inline-knowledge" open'));
  tree=reader.click('要点');html=renderToStaticMarkup(tree);assert.match(html,/第二个观点的完整陈述/);assert.ok(!html.includes('合成总述只出现一次'));
- tree=reader.click('原句');html=renderToStaticMarkup(tree);assert.match(html,/核对依据。/);assert.ok(!html.includes('第二个观点的完整陈述。'));
+ tree=reader.click('引用原句');html=renderToStaticMarkup(tree);assert.match(html,/核对依据。/);assert.match(html,/当前观点的已保存引文，非完整原文/);assert.ok(!html.includes('第二个观点的完整陈述。'));
  const citation=reader.all(tree).find(node=>node.props?.className==='citation understanding-citation');citation.props.onClick();assert.deepEqual(reader.seeks,['s2']);
  reader.click('总览');tree=reader.click('要点');assert.match(renderToStaticMarkup(tree),/第二个观点的完整陈述/);
  assert.deepEqual(value,before);
 });
 
-test('switching layers restores each layer scroll position, not an automatic jump to latest output',()=>{
- const reader=harness(value),scroller={scrollTop:80};reader.render().props.ref.current={closest:()=>scroller};
- reader.click('要点');scroller.scrollTop=260;reader.click('总览');assert.equal(scroller.scrollTop,80);
- reader.click('要点');assert.equal(scroller.scrollTop,260);
+test('content anchors follow the same point across layout changes, not old scroll pixels',()=>{
+ const scroller={scrollTop:800,getBoundingClientRect:()=>({top:100,bottom:400})};
+ let y=100,height=400;
+ const point={dataset:{readingPoint:'point-9',readingAnchor:'point-9'},getBoundingClientRect:()=>({top:y,bottom:y+height,height})};
+ const root={closest:()=>scroller,querySelector:()=>({getBoundingClientRect:()=>({bottom:150})}),querySelectorAll:()=>[point]};
+ const anchor=captureReadingAnchor(root,'point-9','point-9');assert.equal(anchor.key,'point-9');assert.equal(anchor.fraction,.125);
+ y=800;height=600;scroller.scrollTop=0;restoreReadingAnchor(root,anchor,'point-9');assert.equal(scroller.scrollTop,725);
+ // Missing citation in a different depth falls back to the selected point start.
+ scroller.scrollTop=0;restoreReadingAnchor(root,{key:'removed-citation',fraction:.9,offset:.8},'point-9');assert.equal(scroller.scrollTop,650);
+ // A visible citation is more specific than its point; it survives a changed claim height.
+ y=-300;height=400;
+ const quote={dataset:{readingPoint:'point-9',readingAnchor:'point-9:citation:s2:0'},getBoundingClientRect:()=>({top:140,bottom:240,height:100})};
+ root.querySelectorAll=()=>[point,quote];
+ const quoted=captureReadingAnchor(root,'point-9','point-9');assert.equal(quoted.key,quote.dataset.readingAnchor);assert.equal(quoted.fraction,.1);
+ quote.getBoundingClientRect=()=>({top:400,bottom:600,height:200});scroller.scrollTop=0;
+ restoreReadingAnchor(root,quoted,'point-9');assert.equal(scroller.scrollTop,270);
+});
+
+test('inline citation entry and overview source entry use the same semantic transition',()=>{
+ const reader=harness(value);reader.click('要点');let tree=reader.click('查看引用原句');
+ assert.equal(tree.props['data-depth'],'sources');assert.match(renderToStaticMarkup(tree),/要点 2 的已保存引用/);
+ reader.click('总览');tree=reader.render();const overview=reader.all(tree).find(node=>node.type===SynthesisOverview);overview.props.onPoint('point-1');
+ assert.match(renderToStaticMarkup(reader.render()),/要点 1 的已保存引用/);
 });
 
 test('navigation excludes overview, preserves all other points and refuses fabricated diagnostic time',()=>{
