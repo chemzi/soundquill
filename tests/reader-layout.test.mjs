@@ -38,7 +38,7 @@ test('pane pointer cancellation/lost capture prevent late resizing and keyboard 
  const Component=Function(...Object.keys(dependencies),source+';return KnowledgePane;')(...Object.values(dependencies));
  const render=()=>{cursor=0;return Component({activeKey:'saved-answer',onActivate(){},children:null});};
  const all=value=>!value||typeof value!=='object'?[]:Array.isArray(value)?value.flatMap(all):[value,...all(value.props?.children)];
- let view=render();const layout=all(view).find(node=>node.props?.className==='knowledge-layout');layout.props.ref.current={clientWidth:1000,clientHeight:500,getBoundingClientRect:()=>({right:1000})};effects.shift()();view=render();
+ let view=render();view.props.value.mount('saved-answer');view=render();const layout=all(view).find(node=>node.props?.className==='knowledge-layout');layout.props.ref.current={clientWidth:1000,clientHeight:500,getBoundingClientRect:()=>({right:1000})};effects.shift()();view=render();
  const separator=()=>all(render()).find(node=>node.props?.className==='knowledge-pane-separator');let captured=false;
  let handleFocused=false;const target={focus(options){handleFocused=options.preventScroll;},setPointerCapture(){captured=true;},hasPointerCapture:()=>captured,releasePointerCapture(){captured=false;}};
  const event={button:0,pointerId:1,currentTarget:target,clientX:500,preventDefault(){}};

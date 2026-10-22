@@ -1,13 +1,13 @@
 /* Reading and the knowledge map share an owner, never a scroll container. */
-.reader-designed .knowledge-layout{position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);flex:1 1 auto;min-height:0;min-width:0}
+.reader-designed .knowledge-layout{position:relative;display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(0,1fr);flex:1 1 auto;min-height:0;min-width:0}
 .reader-designed .knowledge-layout[data-docked=true]{grid-template-columns:minmax(420px,1fr) 12px var(--knowledge-width)}
-.knowledge-reading{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}
+.knowledge-reading{display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden;grid-row:2}
 .reader-workspace .knowledge-reading>.chat-history{width:100%;padding:8px 16px 16px 0}
-.knowledge-pane{display:flex;flex-direction:column;position:relative;min-width:0;min-height:0;overflow:hidden;border:1px solid #dde5de;border-radius:7px;background:#fbfcfa}
+.knowledge-pane{display:flex;flex-direction:column;position:relative;min-width:0;min-height:0;overflow:hidden;border:1px solid #dde5de;border-radius:7px;background:#fbfcfa;grid-row:2}
 .knowledge-pane[hidden],.knowledge-pane-separator[hidden]{display:none!important}
 .knowledge-pane-host{flex:1;min-height:0;display:flex;flex-direction:column}
 .knowledge-pane-host:empty{display:none}.knowledge-empty{padding:24px 18px;color:#66746c;font-size:13px;line-height:1.75}.knowledge-empty strong{font-weight:600}.knowledge-empty p{margin-top:8px}
-.knowledge-pane-separator{cursor:col-resize;touch-action:none;display:flex;align-items:center;justify-content:center;outline-offset:-2px}
+.knowledge-pane-separator{cursor:col-resize;touch-action:none;display:flex;align-items:center;justify-content:center;outline-offset:-2px;grid-row:2}
 .knowledge-pane-separator>span{height:42px;width:2px;background:#c4d0c6;border-radius:2px}.knowledge-pane-separator:hover>span,.knowledge-pane-separator:focus-visible>span{background:#56816b}
 .knowledge-panel-entry{display:flex;justify-content:flex-end;padding:0 0 8px;grid-column:1/-1;grid-row:1}
 .knowledge-layout[data-docked=false]{grid-template-rows:auto minmax(0,1fr)}.knowledge-panel-entry .select{font-size:12px;min-height:30px;padding:4px 12px}
@@ -44,3 +44,18 @@
 }
 @media(max-width:600px){.knowledge-layout[data-docked=false]>.knowledge-pane{inset:0;width:100%;border-radius:0}.reader-workspace .knowledge-reading>.chat-history{padding-right:4px}.reader-designed .synthesis-narrative{padding:12px}.knowledge-pane .knowledge-map-toolbar{padding:8px}}
 @media(forced-colors:active){.knowledge-node[data-level=root]{border:2px solid CanvasText}.knowledge-node.selected{outline-color:Highlight}.knowledge-pane-separator>span{background:CanvasText}}
+
+/* A saved result has three reading views; these controls never submit analysis. */
+.reading-depth{display:flex;align-items:center;gap:5px;flex-wrap:wrap;padding:6px 0 18px}
+.reading-depth button{font:inherit;font-size:14px;min-height:36px;padding:5px 18px;border:1px solid #d5dfd7;border-radius:5px;background:#fffefb;color:#294d3c;cursor:pointer}
+.reading-depth button[aria-pressed=true]{background:#315b47;color:#fff;border-color:#315b47}
+.reading-depth button:disabled{opacity:.5;cursor:default}.reading-depth small{margin-left:auto;color:#66746c;font-size:12px}
+.reading-depth button:focus-visible,.subtitle-choice input:focus-visible{outline:2px solid #315b47;outline-offset:3px}
+.reader-designed .understanding-view{max-width:78ch;margin-inline:auto}
+.reader-designed .understanding-index-text small{display:block;font-size:12px;color:#66746c;font-weight:400;margin-top:3px}
+.inline-knowledge{margin:12px 0}.inline-knowledge>summary{cursor:pointer;color:#315b47;font-size:14px}
+.subtitle-choice{margin:20px 0;padding:20px;border:1px solid #d5dfd7;border-radius:7px;max-width:900px;background:#fffefb}
+.subtitle-choice h3{font-size:17px;margin:0 0 12px}.subtitle-choice label{display:block;font-size:14px;line-height:1.7;margin:10px 0}.subtitle-choice input{margin-right:9px;accent-color:#315b47}
+.subtitle-candidate small{display:block;margin-left:25px;color:#66746c}.subtitle-choice blockquote{font-size:14px;line-height:1.8;margin:16px 0;padding:12px 16px;border-left:2px solid #b5c8ba;background:#f5f8f3}.subtitle-choice .muted{font-size:12px}
+.cue.located{outline:2px solid #315b47;outline-offset:-2px}.replay-source{margin:0 0 10px}
+@media(prefers-reduced-motion:reduce){.understanding-view *{scroll-behavior:auto!important;transition:none!important}}

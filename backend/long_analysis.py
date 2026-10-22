@@ -90,7 +90,7 @@ def checked_report(output,scoped,final_report_budget,report_limit=None,allowed=N
 def original_sources(transcript):
     segments=transcript.get('segments');duration=transcript.get('duration')
     untimed=transcript.get('source_type')=='plain-import' and transcript.get('timestamp_source')=='none-imported-text'
-    overlapping_subtitles=transcript.get('source_type')=='srt-import'
+    overlapping_subtitles=transcript.get('source_type') in ('srt-import','media-srt-subtitle','media-vtt-subtitle')
     if not isinstance(segments,list) or not segments or not isinstance(duration,(float,int)) or not math.isfinite(duration):raise ValueError('转写缺少可靠来源。')
     sources={};previous=0.;total=0
     for i,segment in enumerate(segments):

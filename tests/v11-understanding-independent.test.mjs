@@ -193,12 +193,12 @@ function v112Report(){
 }
 function assertV112Reading(result){
  const html=render(UnderstandingView,{result}),paragraph=result.points[result.overview.point_index].claim;
- const first=html.indexOf(paragraph),graph=html.indexOf('class="knowledge-map"'),body=html.indexOf('class="understanding-body"');
- assert.ok(first>=0&&graph>first&&body>graph,'one coherent overview paragraph must precede the real graph and point details');
+ const first=html.indexOf(paragraph),graph=html.indexOf('class="knowledge-map"'),body=html.indexOf('class="understanding-index"');
+ assert.ok(first>=0&&graph>first&&body>graph,'one coherent overview precedes the optional graph and compact navigation');
  const paragraphPattern=new RegExp('<p(?:\\s[^>]*)?>'+paragraph.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'</p>');
  assert.match(html.slice(0,graph),paragraphPattern,'the overview must be natural paragraph prose, not headings or concatenated point excerpts');
  assert.ok(!html.slice(0,graph).includes('synthesis-section'),'three v1 cards must not stand in for the overview');
- assert.ok(html.includes(result.points[0].citations[0].quote));
+ assert.match(html, /核对总述依据/); // citations open in the source layer, not duplicated in the overview
  return html;
 }
 

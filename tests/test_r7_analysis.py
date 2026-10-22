@@ -125,7 +125,7 @@ def test_budget_persistence_request_payload_and_destination_scoped_setup_consent
     sid=session(client,ids[0]);question='完整分析当前项目。'
     preview=client.post(f'/api/jobs/{ids[0]}/chat/sessions/{sid}/preview',json={'question':question,'template_id':'summary'}).json()
     assert all(preview['coverage'][k]==v for k,v in limits.items() if k!='max_output_tokens')
-    payload={'question':question,'template_id':'summary','allow_text_upload':True,'consent_mode':'configured',
+    payload={'question':question,'template_id':'summary','template_version':service.template('summary')['version'],'allow_text_upload':True,'consent_mode':'configured',
              'destination_fingerprint':config['destination_fingerprint'],'transcript_digest':preview['transcript_digest'],
              'analysis_plan_digest':preview['analysis_plan_digest']}
     response=submit(client,ids[0],sid,**payload);assert response.status_code==200,response.text

@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix='SoundQuill-') as temp:
         process.stdin.write('start\n'); process.stdin.flush()
         event=json.loads(process.stdout.readline()); assert event['event']=='ready',event
         with urllib.request.urlopen(event['url']+'/api/health',timeout=5) as response: health=json.load(response)
-        assert health['version']=='0.1.3',health
+        assert health['version']==json.loads((root/'package.json').read_text(encoding='utf-8'))['version'],health
         assert (home/'data/soundquill.sqlite3').exists()
         assert not (local/'_internal/data').exists()
         assert (local/'_internal/workers/asr_worker.py').exists()

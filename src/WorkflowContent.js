@@ -69,7 +69,7 @@ export function CitationDiagnostics({report,seek,showMatched=true,loadPoint,rawD
   !showMatched&&typeof report.uncertainty==='string'&&report.uncertainty&&h('p',{className:'notice'},report.uncertainty),
   typeof rawDraft==='string'&&rawDraft&&h('details',{className:'draft'},h('summary',null,'原始回答 · 尚未核对来源、可能仅覆盖一个分块'),h('pre',null,rawDraft)),error&&h('p',{role:'status'},error)));
 }
-function VerifiedPartial({value,seek,knowledgeOwner}){
+export function VerifiedPartial({value,seek,knowledgeOwner}){
  return h('section',{className:'partial-results','aria-label':'尚未完成的分析结果'},
   h('p',{className:'notice',role:'status'},`全文分析尚未完成 · 已保留 ${value.completed_source_chunks}/${value.total_source_chunks} 块`),
    ...value.verified_reports.map((report,index)=>h(UnderstandingView,{key:index,result:report,seek,scope:'partial',label:'已保留的要点',knowledgeKey:`${knowledgeOwner}:partial:${index}`})));

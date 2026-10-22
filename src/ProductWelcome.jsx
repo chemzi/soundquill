@@ -1,5 +1,5 @@
 import React,{useEffect,useRef} from 'react';
-import {markProductIntroRead,PRODUCT_INTRO_VERSION} from './product-welcome-state.js';
+import {markProductIntroRead} from './product-welcome-state.js';
 export {hasReadProductIntro,markProductIntroRead} from './product-welcome-state.js';
 
 function ProductInformation({detailed=false}){
@@ -24,7 +24,7 @@ function InformationDialog({title,id,onClose,children,actions}){
  const dialog=useRef(null);
  useEffect(()=>{const node=dialog.current;if(node&&!node.open)node.showModal();return()=>{if(node?.open)node.close();};},[]);
  return <dialog ref={dialog} className="consent-dialog product-welcome" aria-labelledby={id} onCancel={event=>{event.preventDefault();onClose?.();}}>
-  <div className="dialog-eyebrow">听见 · {PRODUCT_INTRO_VERSION.split(':')[0]}</div>
+  <div className="dialog-eyebrow">听见 · 使用说明</div>
   <h2 id={id}>{title}</h2>{children}
   <div className="dialog-actions">{actions}</div>
  </dialog>;

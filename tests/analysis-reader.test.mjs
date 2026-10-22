@@ -28,7 +28,7 @@ test('escaped pipes and code cells keep their table data, incomplete tables stay
 test('a delta or a terminal notification without its saved result is never a completed conclusion',()=>{
  const first=analysisReadingStatus({state:'running',stage:'generating'},null,true);assert.match(first.detail,/尚未核对/);assert.ok(!first.label.includes('完成'));
  const waiting=analysisReadingStatus({state:'completed',result:null},null);assert.match(waiting.label,/正在读取/);
- assert.equal(analysisReadingStatus({state:'completed',result:{points:[]}},null).label,'分析已完成');
+ assert.equal(analysisReadingStatus({state:'completed',result:{points:[]},coverage:{mode:'full'}},null).label,'分析已完成');
  assert.match(analysisReadingStatus({state:'interrupted'},null).detail,/不会重新提交/);
 });
 test('automatic following stops for a reader who scrolled up and resumes only near the latest content',()=>{

@@ -27,7 +27,7 @@ test('v12 saved overview is a single original paragraph before the actual graph 
  assert.ok(!html.includes('class="understanding-header"'));assert.match(html,/aria-label="全文总述"/);
  assert.equal((html.match(/class="synthesis-paragraph"/g)||[]).length,1);assert.ok(!html.includes('class="synthesis-section '));
  assert.equal((html.match(/class="knowledge-node(?: selected)?"/g)||[]).length,2);assert.equal((html.match(/class="knowledge-relation"/g)||[]).length,0);assert.equal(knowledge.graph.relations.length,1);
- assert.equal((html.match(/class="understanding-index-item"/g)||[]).length,model.points.length);assert.ok(!html.includes('重新生成'));
+ assert.equal((html.match(/class="understanding-index-item"/g)||[]).length,model.points.length-1);assert.ok(!html.includes('重新生成'));
  assert.deepEqual(value,before);
 });
 

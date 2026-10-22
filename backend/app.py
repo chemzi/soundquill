@@ -92,7 +92,7 @@ async def lifespan(app):
             await asyncio.to_thread(thread.join, 15)
     app.state.session_capability = None
 
-app = FastAPI(title='SoundQuill', version='1.2.0', lifespan=lifespan)
+app = FastAPI(title='SoundQuill', version='1.2.1', lifespan=lifespan)
 DATA.mkdir(parents=True,exist_ok=True)
 jobs = {}
 jobs_registry_lock = threading.RLock()
@@ -791,11 +791,11 @@ def process_job(job):
 def health():
     try:
         config,engine_state = runtime_config_state()
-        return {'service_ready':True,'ready':True,'version':'1.2.0','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
+        return {'service_ready':True,'ready':True,'version':'1.2.1','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE'),**engine_state}
     except Exception as error:
         message=str(error) if isinstance(error,RuntimeSetupError) else '本地转写配置检测失败，请检查已有引擎配置。'
-        return {'service_ready':True,'ready':False,'providers':[],'version':'1.2.0','error':message,
+        return {'service_ready':True,'ready':False,'providers':[],'version':'1.2.1','error':message,
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
 
 def require_asr(provider):
@@ -882,6 +882,8 @@ def enqueue_media_job(identifier,folder,name,extension,provider,policy,provenanc
 
 @app.post('/api/jobs/import-media')
 def import_native_media(payload:dict):
+    if payload.get('subtitle') is not None:
+        return import_media_subtitle(payload)
     with asr_gate_lock:
         if asr_blocked():raise HTTPException(409,ASR_BLOCK_MESSAGE)
     provider=payload.get('provider','nano')
@@ -905,6 +907,49 @@ def import_native_media(payload:dict):
         if isinstance(error,OverflowError):raise HTTPException(413,str(error)) from None
         raise HTTPException(400,str(error) if isinstance(error,ValueError) else f'原文件未能导入：{error}') from None
     return enqueue_media_job(identifier,folder,path.name,path.suffix.lower(),provider,policy,provenance)
+
+
+@app.post('/api/media/subtitle-preview')
+def preview_media_subtitles(payload:dict):
+    from .subtitle_source import discover,public_preview
+    try:
+        path,_=native_source(payload.get('path'),ALLOWED)
+        return public_preview(discover(path,binary))
+    except (ValueError,OSError,RuntimeError,OverflowError) as error:
+        raise HTTPException(400,str(error)) from None
+
+
+def import_media_subtitle(payload):
+    from .subtitle_source import discover
+    choice=payload.get('subtitle')
+    if not isinstance(choice,dict) or choice.get('confirmed') is not True:
+        raise HTTPException(400,'请先确认字幕语言、内容与本视频相符。')
+    try:
+        path,provenance=native_source(payload.get('path'),ALLOWED)
+        detected=discover(path,binary)
+        candidate=next((item for item in detected['candidates'] if item['id']==choice.get('id')),None)
+        if not candidate or not candidate['usable'] or candidate['sha256']!=choice.get('sha256') or detected['media_identity']!=choice.get('media_identity'):
+            raise ValueError('字幕或媒体已变化，请重新检测并确认。')
+        if candidate['warnings'] and choice.get('accept_warnings') is not True:
+            raise ValueError('字幕范围或时间存在问题，请明确选择仍使用或改用本地识别。')
+    except (ValueError,OSError,RuntimeError,OverflowError) as error:
+        raise HTTPException(400,str(error)) from None
+    identifier=uuid.uuid4().hex;folder=new_storage_root()/identifier;folder.mkdir()
+    transcript=candidate['transcript']
+    try:
+        copy_native_source(path,folder/('input'+path.suffix.lower()),provenance)
+        (folder/'source.original').write_text(candidate['text'],encoding='utf-8')
+        files={'txt':transcript['text'],'json':json.dumps(transcript,ensure_ascii=False),'srt':render_srt(transcript),'vtt':render_vtt(transcript)}
+        for extension,content in files.items():(folder/f'transcript.{extension}').write_text(content,encoding='utf-8')
+        return save(dict(id=identifier,name=path.name,extension=path.suffix.lower(),state='completed',stage='completed',provider='imported-source',
+            exports=list(files),transcript=transcript,duration=detected['duration'],storage_root=str(folder.parent),source_file=provenance,
+            warnings=candidate['warnings'],error=None,input_source={'kind':'media-subtitle','format':candidate['format'],
+            'label':candidate['label'],'language':candidate['language'],'sha256':candidate['sha256'],'span':candidate['span'],
+            'segment_count':len(transcript['segments']),'checks':'structure-and-timeline','content_confirmed_by_user':True}))
+    except (OSError,ValueError,OverflowError) as error:
+        # A unique, newly-created unpublished folder belongs only to this import.
+        shutil.rmtree(folder)
+        raise HTTPException(400,'字幕导入未完成，未创建任务：'+str(error)) from None
 
 @app.post('/api/jobs')
 async def create_job(file: UploadFile=File(...), provider: str='nano',input_boundary_policy: str='fixed20'):

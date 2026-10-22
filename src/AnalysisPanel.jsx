@@ -6,7 +6,7 @@ import {nearLatest,analysisReadingStatus} from './analysis-reader-state';
 import {bindAnalysisConsent,analysisStageLabel} from './analysis-consent';
 import {roleQuestion} from './analysis-actions';
 import {phaseFailure} from './workflow-failure.js';
-import {CitationDiagnostics} from './WorkflowContent.js';
+import {CitationDiagnostics,VerifiedPartial} from './WorkflowContent.js';
 import UnderstandingView from './UnderstandingView.js';
 import SummaryLengthControl from './SummaryLengthControl.js';
 import KnowledgePane from './KnowledgePane.js';
@@ -14,7 +14,7 @@ import './reader-design.css';
 const active=state=>['queued','running','cancelling'].includes(state);
 const names={queued:'等待分析服务',running:'分析中',cancelling:'正在停止',waiting_gpu:'等待分析服务',waiting_api:'等待分析服务',generating:'生成回答',chunk_analysis:'逐块分析原文',merge:'合并已验证归纳',validating:'核对来源',saving:'保存结果',completed:'已完成',cancelled:'已取消',failed:'失败',interrupted:'上次连接中断'};
 
-function PartialResults({value,seek,showDraft=true,knowledgeOwner}){return <section className="partial-results" aria-label="尚未完成的分析结果">{value.verified_reports?.length>0&&<><p className="notice" role="status">全文分析尚未完成 · 已保留 {value.completed_source_chunks}/{value.total_source_chunks} 块</p>{value.verified_reports.map((report,index)=><UnderstandingView key={index} result={report} seek={seek} scope="partial" label="已保留的要点" knowledgeKey={`${knowledgeOwner}:partial:${index}`}/>)}</>}{showDraft&&value.draft?.text&&<details className="draft"><summary>来源与生成详情</summary><p>原始回答 · 未核对来源、可能仅覆盖一个分块</p><pre>{value.draft.text}</pre></details>}</section>;}
+function PartialResults({value,seek,showDraft=true,knowledgeOwner}){return <section className="partial-results" aria-label="尚未完成的分析结果">{value.verified_reports?.length>0&&<VerifiedPartial value={value} seek={seek} knowledgeOwner={knowledgeOwner}/>}{showDraft&&value.draft?.text&&<details className="draft"><summary>来源与生成详情</summary><p>原始回答 · 未核对来源、可能仅覆盖一个分块</p><pre>{value.draft.text}</pre></details>}</section>;}
 function TurnAnswer({turn,seek,canRevalidate,revalidating,onRevalidate,loadPoint}){
  const report=turn.validation_report||turn.local_revalidation?.validation_report||turn.local_partial_revalidation?.validation_report,failure=phaseFailure(turn);
  const legacy=turn.local_revalidation||turn.local_partial_revalidation,protectedOutput=turn.error_code==='credential_reflection';
@@ -24,8 +24,9 @@ function TurnAnswer({turn,seek,canRevalidate,revalidating,onRevalidate,loadPoint
   {!protectedOutput&&turn.partial_result&&<PartialResults value={turn.partial_result} seek={seek} showDraft={!report} knowledgeOwner={turn.generation_id}/>}
   {!protectedOutput&&!turn.result&&(report?<CitationDiagnostics report={report} seek={seek} loadPoint={loadPoint} rawDraft={turn.partial_result?.draft?.text}/>:legacy&&<><p className="notice" role="status">回答完整性待核{legacy.state==='locally_revalidated_partial'?' · 仅保留首块内容':''}</p><UnderstandingView result={legacy.result} seek={seek} scope={legacy.state==='locally_revalidated_partial'?'partial':'unknown'} label="已有回答" knowledgeKey={turn.generation_id}/><details className="source-details"><summary>来源与生成详情</summary><p>回答结束证据未知，不能认定全文已完成。</p><p>已在本机重新核对来源，未重新请求 API；原失败记录和草稿保留。{legacy.state==='locally_revalidated_partial'&&<>仅核对第 1/{legacy.total_source_chunks} 个来源块。</>}</p></details></>)}
   {!turn.local_revalidation&&turn.state==='failed'&&[undefined,null,'analysis_failed','citation_limit','missing_citations','citation_mismatch','invalid_claim','invalid_analysis_structure','invalid_citation'].includes(turn.error_code)&&turn.partial_result?.draft?.text&&turn.coverage?.mode==='full'&&turn.coverage?.source_chunks===1&&<button className="select" disabled={!canRevalidate||!!revalidating} onClick={onRevalidate}>{revalidating===turn.generation_id?'正在本机校验…':'重新校验已有回答（不发送）'}</button>}
-  {!protectedOutput&&turn.result&&<UnderstandingView result={turn.result} seek={seek} scope={turn.coverage?.mode==='source-prefix'?'partial':'full'} knowledgeKey={turn.generation_id}/>}
+  {!protectedOutput&&turn.result&&<UnderstandingView result={turn.result} seek={seek} scope={turn.coverage?.mode==='full'?'full':turn.coverage?.mode==='source-prefix'?'partial':'unknown'} knowledgeKey={turn.generation_id}/>}
   {!protectedOutput&&turn.result&&report&&<CitationDiagnostics report={report} seek={seek} showMatched={false} loadPoint={loadPoint} rawDraft={turn.partial_result?.draft?.text}/>}
+  {Number.isSafeInteger(turn.coverage?.included_segments)&&Number.isSafeInteger(turn.coverage?.total_segments)&&<p className="notice">本轮来源覆盖 {turn.coverage.included_segments} / {turn.coverage.total_segments} 段</p>}
   {turn.coverage?.mode==='source-prefix'&&<p className="notice">本轮只使用前 {turn.coverage.included_segments}/{turn.coverage.total_segments} 段，不能代表全文。</p>}
  </div>;
 }

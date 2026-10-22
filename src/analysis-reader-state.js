@@ -2,7 +2,7 @@ import {analysisStageLabel} from './analysis-consent.js';
 export function nearLatest({scrollTop,scrollHeight,clientHeight},threshold=40){return scrollHeight-clientHeight-scrollTop<=threshold;}
 export function analysisReadingStatus(run,stage,receivedOutput=false){
  if(!run)return null;
- if(run.state==='completed')return {label:run.result?'分析已完成':'分析已结束，正在读取已保存结果',detail:''};
+ if(run.state==='completed')return {label:run.result?(run.coverage?.mode==='source-prefix'?'部分分析已保存 · 不代表全文':run.coverage?.mode==='full'?'分析已完成':'分析已保存 · 覆盖范围待核'):'分析已结束，正在读取已保存结果',detail:''};
  if(run.state==='failed')return {label:'本轮分析失败',detail:''};
  if(run.state==='interrupted')return {label:'本轮连接中断',detail:'恢复同一轮连接不会重新提交。'};
  if(run.state==='cancelled')return {label:'本轮分析已取消',detail:'已保留结果不代表全文分析完成。'};
