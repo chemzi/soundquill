@@ -1,5 +1,9 @@
 # SoundQuill v0.1.0 — 2026-10-11
 
+## 2026-10-22 连续阅读基础，尚未接入产品主页面
+
+基线 55ed332，分支 codex/continuous-reader-foundation-20261022。读取研究报告 libfile_4e28f660fdc48191967bb213aa0b6a18 十项要求后，新增 reading-document、reading-session、content-anchor、ContinuousDocument；不修改旧候选包或数据。组件提供统一 navigate/returnToReading，需在布局选择后接入目录/问答/播放器并替换旧嵌套工作台。完整字幕不再等同引文；来源/分析完成性分开；未关联归纳继续保留。新 9 项回归与相关既有测试共 28 项通过（最终记录在独立交付目录），其中几何模型/服务端渲染不能算 GUI。实际窗口变化、异步插入、一行内精度及键盘全链路尚未验收；未运行 ASR、在线、长视频或构建包。详见 openspec/continuous-reader-foundation-20261022.md；不要误向用户宣称现有安装包已拥有新界面。
+
 ## 2026-10-22 听见 1.2.2 复审修复
 
 基于 3370a18，分支 codex/reader-anchor-fix-20261022。仅处理独立复审报告 libfile_febecf67358881919e4b50ee425dc762 的切层跳顶及“原句”标签问题。语义锚点共用于工具栏、正文引文入口和总述来源入口。独立合成长内容中，旧版 scrollTop 868→0 已复现；修复后十次按钮切层保持 point-9 可读。Chrome 扩展拦截 Enter 并添加 _webfullscreen_，故键盘整段 GUI 不算通过；不修改扩展设置。35 项相关测试通过，1 项历史回放跳过。没有重跑 ASR/在线模型/长视频，也没有将历史结果算作本次验证。完整证据及构建以独立 SoundQuill-ReaderFix-20261022 交付目录为准。
