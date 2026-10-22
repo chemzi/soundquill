@@ -1,11 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {buildReadingDocument, unitReadingLayer} from '../src/reading-document.js';
-import {createReadingSession, effectiveReadingLevel, readingTransition} from '../src/reading-session.js';
+import {createReadingSession, effectiveReadingLevel, readingTransition as transition} from '../src/reading-session.js';
 import {captureContentAnchor, measureContentAnchor} from '../src/content-anchor.js';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import ContinuousDocument from '../src/ContinuousDocument.js';
+// Valid UI actions always carry the current document binding. Unbound/stale
+// counterexamples call the reducer directly in reading-contracts.test.mjs.
+const readingTransition = (state, action) => transition(state, {sourceKey:state.sourceKey, revision:state.revision, ...action});
 
 const segments = Array.from({length:30}, (_, index) => ({segment_id:`s${index + 1}`, start:index * 10,
   end:(index + 1) * 10, text:`第${index + 1}段。完整字幕保留开头、论证、例子和结尾；摘要引用只截取其中一句。\n没有引用到的句子仍然属于这一段。`}));

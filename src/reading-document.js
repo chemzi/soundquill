@@ -9,7 +9,7 @@ const key = (...parts) => JSON.stringify(parts);
 // Only an exact, unique quote in its designated source is mapped. This is a
 // conservative reading association, not a replacement for backend validation.
 function quoteRange(source, quote) {
-  if (!quote) return null;
+  if (typeof source !== 'string' || !quote) return null;
   const start = source.indexOf(quote);
   return start < 0 || source.indexOf(quote, start + 1) >= 0 ? null : {start, end:start + quote.length};
 }
@@ -17,26 +17,27 @@ function quoteRange(source, quote) {
 export function buildReadingDocument({sourceKey, revision = null, sourceState = 'unknown', segments = [], plainText = '', result, coverage = null}) {
   if (!validId(sourceKey)) throw new TypeError('A stable source edition key is required');
   const issues = [], occurrences = new Map(), bySegment = new Map();
-  const sources = Array.isArray(segments) ? segments : [];
+  const sources = Array.isArray(segments) ? [...segments] : [];
+  if (!Array.isArray(segments)) issues.push({code:'invalid_source_segments'});
   const units = sources.flatMap((segment, index) => {
-    if (typeof segment?.text !== 'string') {
-      issues.push({code:'invalid_source_text', index}); return [];
-    }
-    const segmentId = validId(segment.segment_id);
+    const readable = typeof segment?.text === 'string';
+    if (!readable) issues.push({code:'invalid_source_text', index});
+    const segmentId = validId(segment?.segment_id);
     // Missing IDs retain text and a deterministic local identity, but cannot be
     // cited or played. Include full content in fallback identity: no hash collision.
-    const basis = key(segmentId ? 'segment' : 'unidentified', segmentId ?? segment.text);
+    const basis = key(segmentId ? 'segment' : readable ? 'unidentified' : 'unreadable', segmentId ?? (readable ? segment.text : index));
     const occurrence = occurrences.get(basis) ?? 0;
     occurrences.set(basis, occurrence + 1);
     const id = key(sourceKey, basis, occurrence);
-    const unit = {id, segmentId, index, text:segment.text, start:segmentId ? time(segment.start) : null,
-      end:segmentId ? time(segment.end) : null, claimIds:[], referenceClaimIds:[], identity:segmentId ? 'source' : 'content'};
+    const unit = {id, segmentId, index, text:readable ? segment.text : null, start:readable && segmentId ? time(segment.start) : null,
+      end:readable && segmentId ? time(segment.end) : null, claimIds:[], referenceClaimIds:[], identity:!readable ? 'unavailable' : segmentId ? 'source' : 'content'};
     if (segmentId) {
       const rows = bySegment.get(segmentId) ?? []; rows.push(unit); bySegment.set(segmentId, rows);
     } else issues.push({code:'source_id_missing', unitId:id});
     return [unit];
   });
-  if (!units.length && text(plainText)) units.push({id:key(sourceKey, 'plain'), segmentId:null, index:0,
+  const degraded = issues.some(issue => ['invalid_source_text','invalid_source_segments'].includes(issue.code));
+  if (!degraded && !units.length && text(plainText)) units.push({id:key(sourceKey, 'plain'), segmentId:null, index:0,
     text:plainText, start:null, end:null, claimIds:[], referenceClaimIds:[], identity:'plain'});
   for (const [segmentId, rows] of bySegment) if (rows.length > 1) {
     issues.push({code:'source_id_duplicate', segmentId});
@@ -52,7 +53,7 @@ export function buildReadingDocument({sourceKey, revision = null, sourceState = 
       const rows = bySegment.get(segmentId) ?? [];
       const quote = text(citation?.quote);
       const range = rows.length === 1 ? quoteRange(rows[0].text, quote) : null;
-      const status = !segmentId ? 'missing_locator' : !rows.length ? 'missing_source' : rows.length > 1 ? 'ambiguous_source' : !range ? 'quote_unresolved' : 'mapped';
+      const status = !segmentId ? 'missing_locator' : !rows.length ? 'missing_source' : rows.length > 1 ? 'ambiguous_source' : rows[0].text === null ? 'unreadable_source' : !range ? 'quote_unresolved' : 'mapped';
       return {index:citationIndex, segmentId, quote, status, unitId:range ? rows[0].id : null, range};
     });
     const basis = key(point.claim, citations.map(c => [c.segmentId, c.quote]));
@@ -68,7 +69,8 @@ export function buildReadingDocument({sourceKey, revision = null, sourceState = 
     return [{id, index, text:point.claim, attribution:pointAttribution(point.attribution), citations, unitIds:related.map(unit => unit.id), ownerUnitId:owner?.id ?? null,
       mapping:citations.length && citations.every(c => c.status === 'mapped') ? 'complete' : related.length ? 'partial' : 'unmapped'}];
   });
-  return {sourceKey, revision, sourceState:['complete','partial'].includes(sourceState) ? sourceState : 'unknown', units, claims, coverage, issues,
+  return {sourceKey, revision, sourceState:!degraded && units.length && ['complete','partial'].includes(sourceState) ? sourceState : 'unknown', units, claims, coverage, issues,
+    sourceIntegrity:degraded ? 'degraded' : 'readable', recoveryText:degraded ? text(plainText) : '',
     unitById, claimById:new Map(claims.map(claim => [claim.id, claim])),
     savedResult:result ?? null, uncertainty:text(result?.uncertainty),
     unplacedClaimIds:claims.filter(claim => !claim.ownerUnitId).map(claim => claim.id)};
@@ -83,9 +85,10 @@ export function unitReadingLayer(document, unitId, level) {
   const references = unit.referenceClaimIds.map(id => document.claimById.get(id));
   // Existing SoundQuill caches do not contain a per-source outline. Do not
   // truncate a claim and pretend that it is a generated outline.
-  const available = level === 'original' || level === 'summary' && claims.length > 0;
+  const readable = typeof unit.text === 'string';
+  const available = readable && (level === 'original' || level === 'summary' && claims.length > 0);
   const actual = available ? level : 'original';
   return {unitId, requested:level, actual, available, origin:actual === 'original' ? 'source' : 'saved-analysis',
     text:actual === 'original' ? unit.text : null, claims:actual === 'summary' ? claims : [], references,
-    missingReason:available ? null : level === 'outline' ? 'outline_not_saved' : 'unit_summary_not_saved'};
+    missingReason:!readable ? 'source_text_unavailable' : available ? null : level === 'outline' ? 'outline_not_saved' : 'unit_summary_not_saved'};
 }

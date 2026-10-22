@@ -4,9 +4,9 @@ const navigationKinds = new Set(['contents', 'question-source', 'cross-reference
 const snapshot = state => copy({sourceKey:state.sourceKey, level:state.level, localLevels:state.localLevels,
   anchor:state.anchor, positions:state.positions, focus:state.focus, selection:state.selection});
 
-export function createReadingSession(sourceKey) {
+export function createReadingSession(sourceKey, revision = null) {
   if (typeof sourceKey !== 'string' || !sourceKey) throw new TypeError('Source edition required');
-  return {sourceKey, level:'summary', localLevels:{}, positions:{}, anchor:null, focus:null, selection:null, history:[], destination:null};
+  return {sourceKey, revision, level:'summary', localLevels:{}, positions:{}, anchor:null, focus:null, selection:null, history:[], destination:null};
 }
 export function effectiveReadingLevel(state, unitId) {return state.localLevels[unitId] ?? state.level;}
 function savedPosition(state) {
@@ -17,8 +17,13 @@ function savedPosition(state) {
 // One state machine for all explicit navigation. Local expansion/global depth
 // never push a navigation entry and never receive a request/generation callback.
 export function readingTransition(state, action) {
-  if (action.type === 'source') return action.sourceKey === state.sourceKey ? state : createReadingSession(action.sourceKey);
-  if (action.sourceKey && action.sourceKey !== state.sourceKey) return state;
+  // Only the component's committed-document effect may dispatch this lifecycle action.
+  if (action.type === 'source') {
+    const revision = action.revision ?? null;
+    return action.sourceKey !== state.sourceKey ? createReadingSession(action.sourceKey, revision) :
+      Object.is(revision, state.revision) ? state : {...state, revision, destination:null};
+  }
+  if (action.sourceKey !== state.sourceKey || !Object.hasOwn(action, 'revision') || !Object.is(action.revision, state.revision)) return state;
   if (action.type === 'remember') {
     const anchor = copy(action.anchor), unitId = anchor?.unitId;
     const positions = unitId ? {...state.positions, [unitId]:{...state.positions[unitId], [effectiveReadingLevel(state, unitId)]:anchor}} : state.positions;

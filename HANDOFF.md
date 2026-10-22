@@ -1,5 +1,9 @@
 # SoundQuill v0.1.0 — 2026-10-11
 
+## 连续阅读四项契约修复
+
+基于117825e，同分支继续。来源与revision强制绑定，提交scope在pending前和副作用前双重检查，异常来源保留缺口/降级/原样备份入口，归纳part使用稳定claim.id，同来源revision变化显式恢复。5项反例先红后绿，修复后同组仅复核一次；另9项相关回归通过。均为模型/SSR契约验证，非GUI。用户已选连续正文＋段内引用，下一步优先交辅助栏与主题速览审稿，不接主UI、不打包。
+
 ## 2026-10-22 连续阅读基础，尚未接入产品主页面
 
 基线 55ed332，分支 codex/continuous-reader-foundation-20261022。读取研究报告 libfile_4e28f660fdc48191967bb213aa0b6a18 十项要求后，新增 reading-document、reading-session、content-anchor、ContinuousDocument；不修改旧候选包或数据。组件提供统一 navigate/returnToReading，需在布局选择后接入目录/问答/播放器并替换旧嵌套工作台。完整字幕不再等同引文；来源/分析完成性分开；未关联归纳继续保留。新 9 项回归与相关既有测试共 28 项通过（最终记录在独立交付目录），其中几何模型/服务端渲染不能算 GUI。实际窗口变化、异步插入、一行内精度及键盘全链路尚未验收；未运行 ASR、在线、长视频或构建包。详见 openspec/continuous-reader-foundation-20261022.md；不要误向用户宣称现有安装包已拥有新界面。
