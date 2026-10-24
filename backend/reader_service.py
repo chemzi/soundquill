@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import HTTPException
 from .asr_checkpoint import atomic_json, read_json
 from .reader_contract import source_document, validate, prompt, digest, VERSION, PROMPT_VERSION
+from .reader_diagnostics import issue, safe_usage, failure_code
 
 ACTIVE={'queued','running','validating','repairing','slow'}
 class ReaderService:
@@ -32,6 +33,7 @@ class ReaderService:
     def stop(self,run,reason):
         """Stop publication without changing completed/failed history or discarding ready values."""
         run['cancel'].set()
+        for token in run.get('observations',{}).values():self.observe_finish(token,'cancelled')
         doc=run['doc']
         active=[state for state in doc['tasks'].values() if state['status'] in ACTIVE]
         if not active and doc['status']!='running':return
@@ -58,6 +60,7 @@ class ReaderService:
         with self.lock:
             if not self.eligible(run):return False
             doc=run['doc'];doc['seq']+=1
+            if status in {'ready','failed','invalid','timeout'}:fields.setdefault('message','')
             doc['tasks'][key]=dict(doc['tasks'].get(key,{}),status=status,batchId=doc['batchId'],sourceRevision=doc['sourceRevision'],scope=key.split('/')[0],**fields)
             states=[s['status'] for s in doc['tasks'].values()]
             doc['status']='running' if any(s in ACTIVE for s in states) else 'completed' if states and all(s=='ready' for s in states) else 'partial'
@@ -80,7 +83,7 @@ class ReaderService:
             if tasks.get('document/overview',{}).get('status')!='ready':tasks['document/overview']={'status':'queued'}
             doc=dict(projectId=project,sourceRevision=source['revision'],batchId=uuid.uuid4().hex,cacheKey=cache_key,model=config.get('model'),destination=config.get('base_url'),schema=VERSION,promptVersion=PROMPT_VERSION,status='running',seq=0,tasks=tasks)
             for key,state in tasks.items():state.update(batchId=doc['batchId'],sourceRevision=source['revision'],scope=key.split('/')[0])
-            run=dict(doc=doc,source=source,cancel=threading.Event(),factory=self.analysis.provider_factory,fingerprint=config['destination_fingerprint'],authorization_generation=config.get('authorization_generation'),timeout=config.get('request_timeout_seconds',120),remaining=len(source['units']))
+            run=dict(doc=doc,source=source,cancel=threading.Event(),factory=self.analysis.provider_factory,fingerprint=config['destination_fingerprint'],authorization_generation=config.get('authorization_generation'),timeout=config.get('request_timeout_seconds',120),remaining=len(source['units']),began=time.monotonic(),observations={})
             self.runs[project]=run;self.save(run)
             self.owners[project]=self.owners.get(project,0)+len(source['units'])
             for unit in source['units']:self.pool.submit(self.unit,run,unit)
@@ -90,6 +93,12 @@ class ReaderService:
             run=self.runs.get(project)
             if not run:return self.get(project)['analysis']
             self.stop(run,'user_cancelled');return copy.deepcopy(run['doc'])
+    def observe_begin(self,run):
+        begin=getattr(self.analysis,'begin_external_observation',None)
+        return begin(run['fingerprint'],run['authorization_generation']) if begin else None
+    def observe_finish(self,token,state):
+        finish=getattr(self.analysis,'finish_external_observation',None)
+        if finish:finish(token,state)
     def call(self,run,stage,unit=None,skeleton=None,reports=None):
         key=(unit['id'] if unit else 'document')+'/'+stage
         with self.lock:
@@ -106,43 +115,77 @@ class ReaderService:
                     if not self.emit(run,key,'ready',value=value,cached=True):return None
                     return value
                 except (ValueError,TypeError,KeyError):pass
-        if not self.emit(run,key,'running',skeletonRevision=skeleton['revision'] if skeleton else None):return None
+        if not self.emit(run,key,'running',skeletonRevision=skeleton['revision'] if skeleton else None,waitBeforeStageSeconds=round(time.monotonic()-run['began'],3)):return None
         provider=None;stop=threading.Event();expired=threading.Event();began=time.monotonic();finished=threading.Event()
+        attempts=[];token=None
         service=self
         class Cancellation:
             def is_set(self):return stop.is_set() or not service.eligible(run)
+        def publish(status,**fields):
+            with self.lock:
+                if Cancellation().is_set():return False
+                return self.emit(run,key,status,**fields)
         def timeout():
-            if finished.is_set():return
-            expired.set();stop.set();self.emit(run,key,'timeout',message='模型请求超时；可以继续阅读。连接真正结束前仍占并发槽。')
+            with self.lock:
+                if finished.is_set():return
+                expired.set();stop.set()
+                snapshot=copy.deepcopy(attempts)
+                if snapshot:
+                    snapshot[-1]['outcome']='timeout'
+                    snapshot[-1].setdefault('providerSeconds',round(time.monotonic()-request_began,3))
+                self.emit(run,key,'timeout',message='模型请求超时；可以继续阅读。连接真正结束前仍占并发槽。',elapsedSeconds=round(time.monotonic()-began,3),attemptDiagnostics=snapshot)
+                self.observe_finish(token,'timeout')
+        def waiting():
+            with self.lock:
+                if not finished.is_set() and not stop.is_set():self.emit(run,key,'slow',message='仍在等待模型；全文和已完成内容可继续阅读。')
         timer=threading.Timer(run['timeout'],timeout);timer.daemon=True;timer.start()
-        slow=threading.Timer(8,lambda:self.emit(run,key,'slow',message='仍在等待模型；全文和已完成内容可继续阅读。') if not finished.is_set() and not stop.is_set() else None);slow.daemon=True;slow.start()
+        slow=threading.Timer(8,waiting);slow.daemon=True;slow.start()
         try:
             provider=run['factory']();provider.check_ready()
             if getattr(provider,'fingerprint',None)!=run['fingerprint']:raise ValueError('模型目的地已变化，请重新确认。')
             errors=None
             for attempt in range(2):
                 if Cancellation().is_set():return None
-                if attempt and not self.emit(run,key,'repairing',message='仅修复本项格式或来源错误一次。'):return None
+                if attempt and not publish('repairing',message='仅修复本项格式或来源错误一次。'):return None
                 messages=prompt(stage,run['source'],unit,skeleton,reports,errors)
+                if Cancellation().is_set():return None
+                request_began=time.monotonic()
+                token=self.observe_begin(run);run['observations'][key]=token
+                row=dict(attempt=attempt+1,outcome='requesting',requestStartOffsetSeconds=round(time.monotonic()-run['began'],3),requestMessageBytes=len(json.dumps(messages,ensure_ascii=False).encode('utf-8')));attempts.append(row)
                 if Cancellation().is_set():return None
                 try:value=provider.generate(messages,Cancellation())
                 except Exception as e:
                     # Only complete stopped JSON with a safe wrapper is eligible for normalization.
                     if getattr(e,'code',None)=='invalid_output_json' and getattr(e,'last_response_diagnostics',{}).get('model_finish_reason')=='stop':value=getattr(e,'partial',{}).get('text','')
-                    else:raise
+                    else:
+                        row.update(outcome='failed',error={'code':failure_code(e),'path':'$'})
+                        raise
+                finally:
+                    row.update(providerSeconds=round(time.monotonic()-request_began,3),usage=safe_usage(provider))
                 if Cancellation().is_set():return None
-                if not self.emit(run,key,'validating'):return None
-                try:value=validate(value,stage,run['source'],unit,skeleton)
+                if not publish('validating',attemptDiagnostics=copy.deepcopy(attempts)):return None
+                validation_began=time.monotonic();normalizations=[]
+                try:value=validate(value,stage,run['source'],unit,skeleton,normalizations=normalizations)
                 except (ValueError,TypeError,KeyError) as e:
-                    errors=[str(e)]
+                    errors=[issue(e)];row.update(outcome='invalid',error=errors[0],normalizations=normalizations,validationSeconds=round(time.monotonic()-validation_began,6))
+                    self.observe_finish(token,'invalid')
+                    if not publish('validating',attemptDiagnostics=copy.deepcopy(attempts)):return None
                     if not attempt:continue
-                    self.emit(run,key,'invalid',message='格式或来源未通过；原文和其他结果保留。',issues=errors);return None
-                if not self.emit(run,key,'ready',value=value,elapsedSeconds=round(time.monotonic()-began,3),usage=(getattr(provider,'last_response_diagnostics',None) or {}).get('usage')):return None
+                    publish('invalid',message='格式或来源未通过；原文和其他结果保留。',issues=errors,elapsedSeconds=round(time.monotonic()-began,3));return None
+                row.update(outcome='ready',normalizations=normalizations,validationSeconds=round(time.monotonic()-validation_began,6))
+                with self.lock:
+                    if Cancellation().is_set():return None
+                    finished.set()
+                    if not self.emit(run,key,'ready',value=value,elapsedSeconds=round(time.monotonic()-began,3),usage=safe_usage(provider),attemptDiagnostics=copy.deepcopy(attempts)):return None
+                    self.observe_finish(token,'succeeded')
                 return value
         except Exception as e:
-            if not expired.is_set() and not run['cancel'].is_set():self.emit(run,key,'failed',code=getattr(e,'code','reader_failed'),message='分析请求失败；可重试此轮未成功项。')
+            if not expired.is_set() and not run['cancel'].is_set():
+                publish('failed',code=failure_code(e),message='分析请求失败；可重试此轮未成功项。',elapsedSeconds=round(time.monotonic()-began,3),attemptDiagnostics=copy.deepcopy(attempts))
+                self.observe_finish(token,'failed')
             return None
         finally:
+            if stop.is_set() or run['cancel'].is_set():self.observe_finish(token,'timeout' if expired.is_set() else 'cancelled')
             finished.set();timer.cancel();slow.cancel()
             if provider:provider.close()
     def unit(self,run,unit):

@@ -1,6 +1,6 @@
 import React,{useState,useEffect,useRef} from 'react';
 import Icon from './Icon';
-import {saveAnalysisSettings,settingsMessages} from './api-settings-state.js';
+import {saveAnalysisSettings,settingsMessages,externalStatusMessage} from './api-settings-state.js';
 import {resourceFields,loadedLimits,settingsLimits,recommendedLimits} from './analysis-settings-limits.js';
 const DEFAULT_URL='https://api.deepseek.com/v1',DEFAULT_MODEL='deepseek-v4-flash';
 export default function ApiSettings({request}){
@@ -8,6 +8,8 @@ export default function ApiSettings({request}){
  const [url,setUrl]=useState(DEFAULT_URL),[model,setModel]=useState(DEFAULT_MODEL),[key,setKey]=useState(''),[feedback,setFeedback]=useState('loading'),[busy,setBusy]=useState(false),[configured,setConfigured]=useState(false);
  const sequence=useRef(0),saveLock=useRef(false),mounted=useRef(true),editedLimits=useRef(new Set());
  const [endpoint,setEndpoint]=useState(''),[normalized,setNormalized]=useState(false);
+ const [external,setExternal]=useState(null);
+ const [expanded,setExpanded]=useState(false);
  useEffect(()=>{
   mounted.current=true;
   const load=async()=>{
@@ -17,25 +19,32 @@ export default function ApiSettings({request}){
     const value=await request('/api/settings/analysis');
     if(!mounted.current||revision!==sequence.current)return;
     setUrl(value.base_url||DEFAULT_URL);setModel(value.model||DEFAULT_MODEL);setConfigured(value.configured);setApproved(!!value.text_upload_approved);
+    setExternal(value);
     setLimits(loadedLimits(value));editedLimits.current.clear();setRecommended(recommendedLimits(value));setEffective(value.effective_limits||value);setSavedTokens(value.max_output_tokens??null);setFeedback(value.configured?'loaded':'empty');
    }catch{if(mounted.current&&revision===sequence.current)setFeedback('unavailable');}
   };
   load();window.addEventListener('soundquill-session',load);
   return()=>{mounted.current=false;++sequence.current;window.removeEventListener('soundquill-session',load);};
  },[request]);
- function dirty(){++sequence.current;setFeedback('dirty');setEndpoint('');setNormalized(false);}
+ async function refreshExternal(){
+  if(saveLock.current)return;const revision=sequence.current;
+  try{const value=await request('/api/settings/analysis');if(mounted.current&&revision===sequence.current)setExternal(value);}catch{if(mounted.current&&revision===sequence.current)setExternal(null);}
+ }
+ useEffect(()=>{if(!expanded)return;const timer=setInterval(refreshExternal,3000);return()=>clearInterval(timer);},[expanded,request]);
+ function dirty(){++sequence.current;setExternal(null);setFeedback('dirty');setEndpoint('');setNormalized(false);}
  function changeLimit(name,value){dirty();editedLimits.current.add(name);setLimits(current=>({...current,[name]:value}));}
  async function save(event){
   event.preventDefault();if(saveLock.current)return;
   saveLock.current=true;++sequence.current;setBusy(true);
   try{
    const value=await saveAnalysisSettings(request,{base_url:url.trim(),model:model.trim(),api_key:key,...settingsLimits(limits,editedLimits.current),allow_text_upload:approved},state=>{if(mounted.current)setFeedback(state);});
+   if(value&&mounted.current)setExternal(value);
    if(value&&mounted.current){setEndpoint(key&&value.completion_url.includes(key)?'':value.completion_url);setNormalized(value.url_normalized===true);setKey('');setUrl(value.base_url||url.trim());setConfigured(value.configured);setApproved(!!value.text_upload_approved);setLimits(loadedLimits(value));editedLimits.current.clear();setRecommended(recommendedLimits(value));setEffective(value.effective_limits||value);setSavedTokens(value.max_output_tokens??null);window.dispatchEvent(new Event('soundquill-api-configured'));}
   }finally{saveLock.current=false;if(mounted.current)setBusy(false);}
  }
  const failed=['failed','unavailable'].includes(feedback);
  return <section className="analysis-service-settings">
-  <details className="sidebar-detail"><summary><Icon name="settings"/><span>分析服务<small>{busy?'保存中':feedback==='dirty'?'未保存':failed?'保存或连接失败':configured?'本次服务已配置':'待保存设置'}</small></span><Icon name="chevron_right"/></summary>
+  <details className="sidebar-detail" onToggle={event=>{setExpanded(event.currentTarget.open);if(event.currentTarget.open)refreshExternal();}}><summary><Icon name="settings"/><span>分析服务<small>{busy?'保存中':feedback==='dirty'?'未保存':failed?'保存或连接失败':configured?'本次服务已配置':'待保存设置'}</small></span><Icon name="chevron_right"/></summary>
    <form onSubmit={save} aria-busy={busy}><fieldset disabled={busy} className="analysis-settings-fields">
     <p>选择用于文字分析的服务，填写后保存。</p>
     <label>HTTPS Base URL<input type="url" required value={url} onChange={e=>{dirty();setUrl(e.target.value);setApproved(false);}} placeholder="服务商提供的 /v1 地址" autoComplete="off"/></label>
@@ -65,5 +74,6 @@ export default function ApiSettings({request}){
    </fieldset></form>
   </details>
   <p className={failed?'settings-error':'settings-status'} role={failed?'alert':'status'} aria-live={failed?'assertive':'polite'} aria-atomic="true">{settingsMessages[feedback]}{feedback==='saved'&&endpoint&&<><br/>{normalized&&'完整接口地址已规范化。'}最终请求地址：{endpoint}</>}</p>
+  {!busy&&!failed&&feedback!=='dirty'&&external&&<p className="settings-status" role="status">{externalStatusMessage(external)}</p>}
  </section>;
 }

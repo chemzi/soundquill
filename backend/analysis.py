@@ -45,6 +45,7 @@ class AnalysisService:
         self.api_config={}
         self.preferences={};self.preferences_root=None;self.approved_destination=None
         self.authorization_generation=0
+        self.external_observation=None;self.external_sequence=0
     def load_preferences(self):
         root=str(self.data().resolve())
         if self.preferences_root==root:return
@@ -52,6 +53,7 @@ class AnalysisService:
         self.preferences=json.loads(row[0]) if row else {}
         self.api_config={};self.approved_destination=None;self.preferences_root=root
         self.authorization_generation+=1
+        self.external_observation=None
     def default_provider(self):
         self.load_preferences()
         if not self.api_config.get('api_key'):raise SummaryUnavailable('请先配置用户选择的云API地址、模型和本次会话密钥。')
@@ -66,6 +68,7 @@ class AnalysisService:
             if value.get('base_url') and value.get('model'):value['destination_fingerprint']=hashlib.sha256((value['base_url'].rstrip('/')+'\n'+value['model']).encode()).hexdigest()
             value['text_upload_approved']=bool(value.get('configured') and self.approved_destination==value.get('destination_fingerprint'))
             value['authorization_generation']=self.authorization_generation
+            value['external_observation']=self.external_observation.copy() if self.external_observation else None
             if value.get('base_url'):value['completion_url']=value['base_url'].rstrip('/')+'/chat/completions'
             return value
     def configure(self,payload:dict):
@@ -87,7 +90,24 @@ class AnalysisService:
             elif payload.get('allow_text_upload') is False or not same_destination:self.approved_destination=None
             # A later approval cannot revive requests admitted before revocation/configuration changes.
             self.authorization_generation+=1
+            self.external_observation=None
         value=self.configuration();value['url_normalized']=was_completion_url;return value
+    def begin_external_observation(self,fingerprint,generation):
+        """Session-only status for a real reader request, bound to current saved config."""
+        with self.lock:
+            config=self.configuration()
+            if not config['text_upload_approved'] or fingerprint!=config.get('destination_fingerprint') or generation!=self.authorization_generation:return None
+            self.external_sequence+=1
+            token=(generation,fingerprint,self.external_sequence)
+            self.external_observation=dict(state='pending',authorization_generation=generation,destination_fingerprint=fingerprint,request_sequence=self.external_sequence)
+            return token
+    def finish_external_observation(self,token,state):
+        with self.lock:
+            config=self.configuration();current=self.external_observation
+            if not token or not current or not config['text_upload_approved']:return
+            if token!=(self.authorization_generation,config.get('destination_fingerprint'),current['request_sequence']):return
+            if current['state']!='pending' or state not in {'succeeded','invalid','failed','timeout','cancelled'}:return
+            current.update(state=state,completed_at=datetime.now(timezone.utc).isoformat())
     @contextmanager
     def db(self):
         con=sqlite3.connect(self.data()/'soundquill.sqlite3',timeout=10)

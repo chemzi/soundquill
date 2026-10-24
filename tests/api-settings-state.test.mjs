@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {saveAnalysisSettings,settingsMessages} from '../src/api-settings-state.js';
+import {saveAnalysisSettings,settingsMessages,externalStatusMessage} from '../src/api-settings-state.js';
 
 test('only local acknowledgement ends saving; one POST and no model request',async()=>{
  let release;const pending=new Promise(resolve=>release=resolve),states=[],calls=[];
@@ -10,7 +10,20 @@ test('only local acknowledgement ends saving; one POST and no model request',asy
  assert.equal(calls[0].path,'/api/settings/analysis');assert.equal(calls[0].options.method,'POST');
  release({configured:true,completion_url:'https://example.invalid/v1/chat/completions'});
  assert.equal((await result).configured,true);assert.deepEqual(states,['saving','saved']);
- assert.match(settingsMessages.saved,/尚未请求或验证外部 API/);
+ assert.match(settingsMessages.saved,/不会因此请求外部 API/);
+});
+
+test('external status is explicit and bound to saved destination and generation',()=>{
+ const config={configured:true,text_upload_approved:true,destination_fingerprint:'target',authorization_generation:7};
+ assert.match(externalStatusMessage(config),/尚无/);
+ config.external_observation={state:'succeeded',destination_fingerprint:'target',authorization_generation:7};
+ assert.match(externalStatusMessage(config),/已返回，且通过结构/);
+ config.external_observation.state='failed';assert.match(externalStatusMessage(config),/失败/);
+ config.external_observation.state='invalid';assert.match(externalStatusMessage(config),/未通过结构/);
+ config.external_observation.state='timeout';assert.match(externalStatusMessage(config),/超时/);
+ config.external_observation.state='succeeded';config.authorization_generation=8;assert.match(externalStatusMessage(config),/尚无/);
+ config.authorization_generation=7;config.destination_fingerprint='other';assert.match(externalStatusMessage(config),/尚无/);
+ config.text_upload_approved=false;assert.match(externalStatusMessage(config),/未启用/);
 });
 
 test('rejected, malformed and unconfigured acknowledgement never report saved or echo errors',async()=>{
