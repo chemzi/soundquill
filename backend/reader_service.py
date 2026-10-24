@@ -111,7 +111,7 @@ class ReaderService:
                         raw=dict(schema=VERSION,sourceRevision=run['source']['revision'],sourceId=unit['id'],**{k:cached[k] for k in ('title','claims','conditionIds')})
                         value=validate(raw,stage,run['source'],unit)
                         if value!=cached:raise ValueError('缓存骨架身份不匹配')
-                    else:value=validate(cached,stage,run['source'],unit,skeleton)
+                    else:value=validate(cached,stage,run['source'],unit,skeleton,reports=reports)
                     if not self.emit(run,key,'ready',value=value,cached=True):return None
                     return value
                 except (ValueError,TypeError,KeyError):pass
@@ -165,7 +165,7 @@ class ReaderService:
                 if Cancellation().is_set():return None
                 if not publish('validating',attemptDiagnostics=copy.deepcopy(attempts)):return None
                 validation_began=time.monotonic();normalizations=[]
-                try:value=validate(value,stage,run['source'],unit,skeleton,normalizations=normalizations)
+                try:value=validate(value,stage,run['source'],unit,skeleton,normalizations=normalizations,reports=reports)
                 except (ValueError,TypeError,KeyError) as e:
                     errors=[issue(e)];row.update(outcome='invalid',error=errors[0],normalizations=normalizations,validationSeconds=round(time.monotonic()-validation_began,6))
                     self.observe_finish(token,'invalid')
@@ -214,6 +214,8 @@ class ReaderService:
             if bundle['status']!='ready':
                 self.emit(run,'document/overview','blocked',message='全篇定调等待所有来源单元通过；不将局部标为全文。');return
             used={sid for c in bundle['value']['claims'] for sid in c['sentenceIds']}
+            if not used:
+                self.emit(run,'document/overview','blocked',code='missing_overview_evidence',message='总括未生成：至少一个来源单元没有要点引用证据；全文与已完成阅读层保留。未发出总括请求。');return
             rows.append(dict(sourceId=unit['id'],title=bundle['value']['title'],takeaway=bundle['value']['takeaway'],sentences=[s for s in unit['sentences'] if s['id'] in used]))
         self.call(run,'overview',reports=rows)
     def shutdown(self):

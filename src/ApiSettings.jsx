@@ -7,6 +7,7 @@ export default function ApiSettings({request}){
  const [limits,setLimits]=useState(()=>loadedLimits({})),[approved,setApproved]=useState(false),[savedTokens,setSavedTokens]=useState(null),[recommended,setRecommended]=useState(()=>recommendedLimits()),[effective,setEffective]=useState({});
  const [url,setUrl]=useState(DEFAULT_URL),[model,setModel]=useState(DEFAULT_MODEL),[key,setKey]=useState(''),[feedback,setFeedback]=useState('loading'),[busy,setBusy]=useState(false),[configured,setConfigured]=useState(false);
  const sequence=useRef(0),saveLock=useRef(false),mounted=useRef(true),editedLimits=useRef(new Set());
+ const externalRequest=useRef(0);
  const [endpoint,setEndpoint]=useState(''),[normalized,setNormalized]=useState(false);
  const [external,setExternal]=useState(null);
  const [expanded,setExpanded]=useState(false);
@@ -14,12 +15,12 @@ export default function ApiSettings({request}){
   mounted.current=true;
   const load=async()=>{
    if(saveLock.current)return;
-   const revision=++sequence.current;
+   const revision=++sequence.current,requestId=++externalRequest.current;
    try{
     const value=await request('/api/settings/analysis');
     if(!mounted.current||revision!==sequence.current)return;
     setUrl(value.base_url||DEFAULT_URL);setModel(value.model||DEFAULT_MODEL);setConfigured(value.configured);setApproved(!!value.text_upload_approved);
-    setExternal(value);
+    if(requestId===externalRequest.current)setExternal(value);
     setLimits(loadedLimits(value));editedLimits.current.clear();setRecommended(recommendedLimits(value));setEffective(value.effective_limits||value);setSavedTokens(value.max_output_tokens??null);setFeedback(value.configured?'loaded':'empty');
    }catch{if(mounted.current&&revision===sequence.current)setFeedback('unavailable');}
   };
@@ -27,15 +28,15 @@ export default function ApiSettings({request}){
   return()=>{mounted.current=false;++sequence.current;window.removeEventListener('soundquill-session',load);};
  },[request]);
  async function refreshExternal(){
-  if(saveLock.current)return;const revision=sequence.current;
-  try{const value=await request('/api/settings/analysis');if(mounted.current&&revision===sequence.current)setExternal(value);}catch{if(mounted.current&&revision===sequence.current)setExternal(null);}
+  if(saveLock.current)return;const revision=sequence.current,requestId=++externalRequest.current;
+  try{const value=await request('/api/settings/analysis');if(mounted.current&&revision===sequence.current&&requestId===externalRequest.current)setExternal(value);}catch{if(mounted.current&&revision===sequence.current&&requestId===externalRequest.current)setExternal(null);}
  }
  useEffect(()=>{if(!expanded)return;const timer=setInterval(refreshExternal,3000);return()=>clearInterval(timer);},[expanded,request]);
  function dirty(){++sequence.current;setExternal(null);setFeedback('dirty');setEndpoint('');setNormalized(false);}
  function changeLimit(name,value){dirty();editedLimits.current.add(name);setLimits(current=>({...current,[name]:value}));}
  async function save(event){
   event.preventDefault();if(saveLock.current)return;
-  saveLock.current=true;++sequence.current;setBusy(true);
+  saveLock.current=true;++sequence.current;++externalRequest.current;setBusy(true);
   try{
    const value=await saveAnalysisSettings(request,{base_url:url.trim(),model:model.trim(),api_key:key,...settingsLimits(limits,editedLimits.current),allow_text_upload:approved},state=>{if(mounted.current)setFeedback(state);});
    if(value&&mounted.current)setExternal(value);

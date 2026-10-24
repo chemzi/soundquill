@@ -68,13 +68,35 @@ def ids(value,allowed,empty=False,path='$'):
     require(empty or bool(value),'missing_id',path)
     require(set(value)<=set(allowed),'unknown_id',path)
     return value
-def validate(value,stage,source,unit=None,skeleton=None,normalizations=None):
+def overview_evidence_ids(source,reports):
+    """Whitelist exactly the local evidence supplied to this overview request."""
+    require(isinstance(reports,list),'missing_overview_evidence','$.reports')
+    units={u['id']:u for u in source['units']};seen=set();allowed=set()
+    for i,report in enumerate(reports):
+        path=f'$.reports[{i}]'
+        require(isinstance(report,dict),'expected_object',path)
+        uid=report.get('sourceId')
+        require(isinstance(uid,str) and uid in units and uid not in seen,'source_mismatch',path+'.sourceId')
+        seen.add(uid);rows=report.get('sentences')
+        require(isinstance(rows,list) and bool(rows),'missing_overview_evidence',path+'.sentences')
+        local={s['id']:s['text'] for s in units[uid]['sentences']}
+        for j,row in enumerate(rows):
+            item=f'{path}.sentences[{j}]'
+            require(isinstance(row,dict),'expected_object',item)
+            sid=row.get('id')
+            require(isinstance(sid,str) and sid in local,'unknown_id',item+'.id')
+            require(row.get('text')==local[sid],'source_text_mismatch',item+'.text')
+            require(sid not in allowed,'duplicate_id',item+'.id');allowed.add(sid)
+    require(seen==set(units) and bool(allowed),'missing_overview_evidence','$.reports')
+    return allowed
+
+def validate(value,stage,source,unit=None,skeleton=None,normalizations=None,reports=None):
     value=normalize(value,normalizations)
     require(isinstance(value,dict),'expected_object','$')
     require(value.get('schema')==VERSION,'schema_mismatch','$.schema')
     require(value.get('sourceRevision')==source['revision'],'revision_mismatch','$.sourceRevision')
     if stage=='overview':
-        allowed={s['id'] for u in source['units'] for s in u['sentences']}
+        allowed=overview_evidence_ids(source,reports)
         for name in ('domain','question','about','view','worth'):
             row=value.get(name);path='$.'+name
             require(isinstance(row,dict),'expected_object',path)
