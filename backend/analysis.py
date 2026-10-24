@@ -44,12 +44,14 @@ class AnalysisService:
         self.lock=threading.RLock();self.runs={};self.provider_factory=self.default_provider
         self.api_config={}
         self.preferences={};self.preferences_root=None;self.approved_destination=None
+        self.authorization_generation=0
     def load_preferences(self):
         root=str(self.data().resolve())
         if self.preferences_root==root:return
         with self.db() as con:row=con.execute('SELECT document FROM analysis_settings WHERE id=1').fetchone()
         self.preferences=json.loads(row[0]) if row else {}
         self.api_config={};self.approved_destination=None;self.preferences_root=root
+        self.authorization_generation+=1
     def default_provider(self):
         self.load_preferences()
         if not self.api_config.get('api_key'):raise SummaryUnavailable('请先配置用户选择的云API地址、模型和本次会话密钥。')
@@ -63,6 +65,7 @@ class AnalysisService:
             value.update(provider='openai-compatible',configured=bool(self.api_config.get('api_key')),auth_source='session-memory',persistent=False,preferences_persistent=True)
             if value.get('base_url') and value.get('model'):value['destination_fingerprint']=hashlib.sha256((value['base_url'].rstrip('/')+'\n'+value['model']).encode()).hexdigest()
             value['text_upload_approved']=bool(value.get('configured') and self.approved_destination==value.get('destination_fingerprint'))
+            value['authorization_generation']=self.authorization_generation
             if value.get('base_url'):value['completion_url']=value['base_url'].rstrip('/')+'/chat/completions'
             return value
     def configure(self,payload:dict):
@@ -82,6 +85,8 @@ class AnalysisService:
             with self.db() as con:con.execute('INSERT OR REPLACE INTO analysis_settings VALUES (1,?)',(encode(self.preferences),))
             if payload.get('allow_text_upload') is True:self.approved_destination=provider.fingerprint
             elif payload.get('allow_text_upload') is False or not same_destination:self.approved_destination=None
+            # A later approval cannot revive requests admitted before revocation/configuration changes.
+            self.authorization_generation+=1
         value=self.configuration();value['url_normalized']=was_completion_url;return value
     @contextmanager
     def db(self):

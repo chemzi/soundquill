@@ -19,7 +19,9 @@ class ReaderService:
     def get(self,project):
         source=self.source(project)
         with self.lock:
-            run=self.runs.get(project);doc=copy.deepcopy(run['doc'] if run else (read_json(self.path(project)) or {}))
+            run=self.runs.get(project)
+            if run and run['doc']['status']=='running':self.eligible(run)
+            doc=copy.deepcopy(run['doc'] if run else (read_json(self.path(project)) or {}))
             if doc and doc.get('sourceRevision')!=source['revision']:doc={}
             if not run:
                 for state in doc.get('tasks',{}).values():
@@ -27,13 +29,34 @@ class ReaderService:
             return dict(source=source,analysis=doc or None)
     def current(self,run):
         return self.runs.get(run['doc']['projectId']) is run and not run['cancel'].is_set()
-    def emit(self,run,key,status,**fields):
+    def stop(self,run,reason):
+        """Stop publication without changing completed/failed history or discarding ready values."""
+        run['cancel'].set()
+        doc=run['doc']
+        active=[state for state in doc['tasks'].values() if state['status'] in ACTIVE]
+        if not active and doc['status']!='running':return
+        doc['status']='cancelled';doc['seq']+=1;doc['stopReason']=reason
+        for state in active:
+            state.update(status='cancelled',message='已停止发布；已完成结果保留。')
+        self.save(run)
+    def eligible(self,run):
+        """Revalidate live consent, source and run identity before requests, cache use and writes."""
         with self.lock:
             if not self.current(run):return False
-            # Re-check the authoritative source on every publication, not just request start.
-            try:valid=self.source(run['doc']['projectId'])['revision']==run['doc']['sourceRevision']
-            except HTTPException:valid=False
-            if not valid:run['cancel'].set();return False
+            try:
+                config=self.analysis.configuration()
+                authorized=(config.get('configured') and config.get('text_upload_approved')
+                    and config.get('destination_fingerprint')==run['fingerprint']
+                    and config.get('authorization_generation')==run['authorization_generation'])
+                valid_source=self.source(run['doc']['projectId'])['revision']==run['doc']['sourceRevision']
+            except Exception:
+                self.stop(run,'validation_unavailable');return False
+            if not authorized or not valid_source:
+                self.stop(run,'authorization_changed' if not authorized else 'source_changed');return False
+            return True
+    def emit(self,run,key,status,**fields):
+        with self.lock:
+            if not self.eligible(run):return False
             doc=run['doc'];doc['seq']+=1
             doc['tasks'][key]=dict(doc['tasks'].get(key,{}),status=status,batchId=doc['batchId'],sourceRevision=doc['sourceRevision'],scope=key.split('/')[0],**fields)
             states=[s['status'] for s in doc['tasks'].values()]
@@ -57,7 +80,7 @@ class ReaderService:
             if tasks.get('document/overview',{}).get('status')!='ready':tasks['document/overview']={'status':'queued'}
             doc=dict(projectId=project,sourceRevision=source['revision'],batchId=uuid.uuid4().hex,cacheKey=cache_key,model=config.get('model'),destination=config.get('base_url'),schema=VERSION,promptVersion=PROMPT_VERSION,status='running',seq=0,tasks=tasks)
             for key,state in tasks.items():state.update(batchId=doc['batchId'],sourceRevision=source['revision'],scope=key.split('/')[0])
-            run=dict(doc=doc,source=source,cancel=threading.Event(),factory=self.analysis.provider_factory,fingerprint=config['destination_fingerprint'],timeout=config.get('request_timeout_seconds',120),remaining=len(source['units']))
+            run=dict(doc=doc,source=source,cancel=threading.Event(),factory=self.analysis.provider_factory,fingerprint=config['destination_fingerprint'],authorization_generation=config.get('authorization_generation'),timeout=config.get('request_timeout_seconds',120),remaining=len(source['units']))
             self.runs[project]=run;self.save(run)
             self.owners[project]=self.owners.get(project,0)+len(source['units'])
             for unit in source['units']:self.pool.submit(self.unit,run,unit)
@@ -66,14 +89,11 @@ class ReaderService:
         with self.lock:
             run=self.runs.get(project)
             if not run:return self.get(project)['analysis']
-            run['cancel'].set();run['doc']['status']='cancelled';run['doc']['seq']+=1
-            for state in run['doc']['tasks'].values():
-                if state['status'] in ACTIVE:state.update(status='cancelled',message='已停止发布；已完成结果保留。')
-            self.save(run);return copy.deepcopy(run['doc'])
+            self.stop(run,'user_cancelled');return copy.deepcopy(run['doc'])
     def call(self,run,stage,unit=None,skeleton=None,reports=None):
         key=(unit['id'] if unit else 'document')+'/'+stage
         with self.lock:
-            if not self.current(run):return None
+            if not self.eligible(run):return None
             old=run['doc']['tasks'][key]
             if old['status']=='ready':
                 try:
@@ -83,13 +103,14 @@ class ReaderService:
                         value=validate(raw,stage,run['source'],unit)
                         if value!=cached:raise ValueError('缓存骨架身份不匹配')
                     else:value=validate(cached,stage,run['source'],unit,skeleton)
-                    self.emit(run,key,'ready',value=value,cached=True)
+                    if not self.emit(run,key,'ready',value=value,cached=True):return None
                     return value
                 except (ValueError,TypeError,KeyError):pass
         if not self.emit(run,key,'running',skeletonRevision=skeleton['revision'] if skeleton else None):return None
         provider=None;stop=threading.Event();expired=threading.Event();began=time.monotonic();finished=threading.Event()
+        service=self
         class Cancellation:
-            def is_set(self):return stop.is_set() or run['cancel'].is_set()
+            def is_set(self):return stop.is_set() or not service.eligible(run)
         def timeout():
             if finished.is_set():return
             expired.set();stop.set();self.emit(run,key,'timeout',message='模型请求超时；可以继续阅读。连接真正结束前仍占并发槽。')
@@ -101,14 +122,16 @@ class ReaderService:
             errors=None
             for attempt in range(2):
                 if Cancellation().is_set():return None
-                if attempt:self.emit(run,key,'repairing',message='仅修复本项格式或来源错误一次。')
-                try:value=provider.generate(prompt(stage,run['source'],unit,skeleton,reports,errors),Cancellation())
+                if attempt and not self.emit(run,key,'repairing',message='仅修复本项格式或来源错误一次。'):return None
+                messages=prompt(stage,run['source'],unit,skeleton,reports,errors)
+                if Cancellation().is_set():return None
+                try:value=provider.generate(messages,Cancellation())
                 except Exception as e:
                     # Only complete stopped JSON with a safe wrapper is eligible for normalization.
                     if getattr(e,'code',None)=='invalid_output_json' and getattr(e,'last_response_diagnostics',{}).get('model_finish_reason')=='stop':value=getattr(e,'partial',{}).get('text','')
                     else:raise
                 if Cancellation().is_set():return None
-                self.emit(run,key,'validating')
+                if not self.emit(run,key,'validating'):return None
                 try:value=validate(value,stage,run['source'],unit,skeleton)
                 except (ValueError,TypeError,KeyError) as e:
                     errors=[str(e)]
@@ -129,13 +152,13 @@ class ReaderService:
                 # Unit workers share the global two-slot pool; no nested waiting/fan-out deadlock.
                 self.call(run,'bundle',unit,skeleton)
                 self.call(run,'concise',unit,skeleton)
-            elif self.current(run):
+            elif self.eligible(run):
                 for stage in ('bundle','concise'):self.emit(run,unit['id']+'/'+stage,'blocked',message='本单元骨架尚未通过；原文可读。')
         finally:
             with self.lock:
                 run['remaining']-=1
                 project=run['doc']['projectId'];self.owners[project]-=1
-                if run['remaining']==0 and self.current(run):
+                if run['remaining']==0 and self.eligible(run):
                     self.owners[project]+=1;self.pool.submit(self.overview,run)
     def overview(self,run):
         try:self.overview_task(run)

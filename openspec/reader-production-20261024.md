@@ -27,3 +27,13 @@ outline 固定本范围要点 ID 与父子白名单；bundle 可合法更换本�
 真实应用通过隔离本地HTTP服务运行（测试端口1420），provider为固定合成夹具；503测试使用现有OpenAICompatibleProvider和本地MockTransport，无外网请求。默认生产包仍用8765；未更改允许来源、安全或账户设置。查看截图与证据需以交付目录为准；原型旧测试不计入本轮。新旧组合17项后端相关测试和24项Node相关测试的具体组合见交接报告，未全跑无关长测。
 
 回退：停止本次服务器并运行旧包，保留原data/runtime文件；reader-v1.json可被旧版忽略。新副本不会自动寻找或复制其他进程凭据。原生安装器未打包，启动脚本依赖已有兼容Python环境；构建目录含前端静态产物，无node_modules、模型、视频或密钥。
+
+## 发布阻断的定向修复
+
+84cb7ae 独立复现：bundle请求中撤回许可，随后concise/overview仍调用；shutdown将completed覆盖为cancelled。该基线不是可用正式版。
+
+统一eligible门禁读取既有AnalysisService.configuration，校验configured、text_upload_approved、destination_fingerprint、authorization_generation，并校验当前run与sourceRevision。配置提交/来源配置重载递增内存代际，撤回后重新同意也不能复活旧批次。缓存返回与emit返回值必须通过门禁；provider取消对象动态读取门禁；每个generate及格式修复前重新检查。门禁失效只取消活动项，保留已合法保存的ready值。未退出的请求仍持有原并发槽，晚返回不发布或写缓存。
+
+stop对已终结且无活动项的doc不写盘、不改seq/status；退出及重复取消不会把completed/partial改成cancelled。没有默认批准或新增权限，也不把已在撤回前发出的请求说成未发送。
+
+新增测试覆盖bundle/concise/overview/修复中撤回、格式修复发送前撤回、缓存校验中撤回、来源/目的地/代际变化、撤回后重试拒绝、已完成/部分完成退出重开、真实配置函数撤回再同意且不持久化密钥。均为本地夹具；真实LLM与GUI不由此证明通过。
