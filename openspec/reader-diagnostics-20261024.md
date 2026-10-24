@@ -33,3 +33,11 @@ AnalysisService增加本次内存中的external_observation，绑定destination_
 骨架0要点仍合法，不补造要点。如果任一来源单元没有要点引用证据，未发出总括请求，document/overview 显示 blocked / missing_overview_evidence；全文、bundle、精简层保留，整体 partial 而非全文完成。显式重试仍无证据时不会多调用模型。这里表示当前总括输入缺少要点引用证据，不声称原视频没有任何证据。
 
 独立原反例在5d60fa5上重新复现并保留 before 结果；修改后的实际组件函数与校验/服务使用同样反例复核。测试脚本只补新增刷新ref参数、显式reports参数及通过断言，原独立目录未改动。35项相关Python、8项Node通过；无在线调用、无部署、无新GUI验收。
+
+## 历史直接读取路径
+
+ReaderService.get在返回的深拷贝上复核ready总括：从当前本地来源重新校验保存的骨架（稳定ID/版本）与bundle（归属/引用/条件），再用这些已验证要点重建实际总括句表，与生成阶段共用overview_reports。总括必须通过该实际句表白名单，不能仅因某句在完整来源中存在而通过。
+
+失效时只从返回副本移除总括value，标记invalid / overview_history_invalid及静态错误码路径、readValidation=local-evidence-v1；原completed视图变为partial，其他层和其他终态保留。GET不调用provider，不重写历史文件，不修改内存run，不迁移数据；原始历史字节仍作为证据保留。用户主动重试仍走原缓存校验和有限生成路径，不是直接阅读的前提。
+
+合法旧prompt版本、合法本单元换引用及无总括旧历史不误降级。相关42项本地Python通过；原复现GET调用数4→4、历史字节不变。首次组合回归暴露测试等待器未加锁观察工作器所有权交接，夹具改为同锁读取，生产调度未改；失败日志在工程外保留。本轮无前端变更，不重复已通过的轮询/构建验收；没有线上调用或运行部署。

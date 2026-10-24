@@ -3,7 +3,7 @@ import copy, json, threading, time, uuid
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import HTTPException
 from .asr_checkpoint import atomic_json, read_json
-from .reader_contract import source_document, validate, prompt, digest, VERSION, PROMPT_VERSION
+from .reader_contract import source_document, validate, prompt, digest, require, VERSION, PROMPT_VERSION
 from .reader_diagnostics import issue, safe_usage, failure_code
 
 ACTIVE={'queued','running','validating','repairing','slow'}
@@ -27,7 +27,34 @@ class ReaderService:
             if not run:
                 for state in doc.get('tasks',{}).values():
                     if state['status'] in ACTIVE:state.update(status='interrupted',message='上次分析中断；可重试未完成项。')
+            overview=doc.get('tasks',{}).get('document/overview')
+            if overview and overview.get('status')=='ready':
+                try:
+                    reports=self.overview_reports(source,doc['tasks'])
+                    validate(overview['value'],'overview',source,reports=reports)
+                except (ValueError,TypeError,KeyError) as error:
+                    # Read projection only: never rewrite the historical file or live run.
+                    overview.pop('value',None)
+                    overview.update(status='invalid',code='overview_history_invalid',issues=[issue(error)],readValidation='local-evidence-v1',message='已保存总括未通过当前引用范围校验；原始历史保留，其他已完成层仍可读。可显式重试总括。')
+                    if doc.get('status')=='completed':doc['status']='partial'
             return dict(source=source,analysis=doc or None)
+    def overview_reports(self,source,tasks):
+        """Rebuild the exact stage input from locally revalidated skeletons/bundles."""
+        rows=[]
+        for index,unit in enumerate(source['units']):
+            path=f'$.units[{index}]'
+            outline=tasks.get(unit['id']+'/outline',{})
+            bundle=tasks.get(unit['id']+'/bundle',{})
+            require(outline.get('status')=='ready' and bundle.get('status')=='ready','overview_dependency_unready',path)
+            saved=outline['value']
+            raw=dict(schema=VERSION,sourceRevision=source['revision'],sourceId=unit['id'],**{k:saved[k] for k in ('title','claims','conditionIds')})
+            skeleton=validate(raw,'outline',source,unit)
+            require(skeleton==saved,'skeleton_mismatch',path+'.outline')
+            value=validate(bundle['value'],'bundle',source,unit,skeleton)
+            used={sid for claim in value['claims'] for sid in claim['sentenceIds']}
+            require(bool(used),'missing_overview_evidence',path+'.bundle.claims')
+            rows.append(dict(sourceId=unit['id'],title=value['title'],takeaway=value['takeaway'],sentences=[s for s in unit['sentences'] if s['id'] in used]))
+        return rows
     def current(self,run):
         return self.runs.get(run['doc']['projectId']) is run and not run['cancel'].is_set()
     def stop(self,run,reason):
@@ -208,15 +235,10 @@ class ReaderService:
         finally:
             with self.lock:self.owners[run['doc']['projectId']]-=1
     def overview_task(self,run):
-        rows=[]
-        for unit in run['source']['units']:
-            bundle=run['doc']['tasks'][unit['id']+'/bundle']
-            if bundle['status']!='ready':
-                self.emit(run,'document/overview','blocked',message='全篇定调等待所有来源单元通过；不将局部标为全文。');return
-            used={sid for c in bundle['value']['claims'] for sid in c['sentenceIds']}
-            if not used:
-                self.emit(run,'document/overview','blocked',code='missing_overview_evidence',message='总括未生成：至少一个来源单元没有要点引用证据；全文与已完成阅读层保留。未发出总括请求。');return
-            rows.append(dict(sourceId=unit['id'],title=bundle['value']['title'],takeaway=bundle['value']['takeaway'],sentences=[s for s in unit['sentences'] if s['id'] in used]))
+        try:rows=self.overview_reports(run['source'],run['doc']['tasks'])
+        except (ValueError,TypeError,KeyError) as error:
+            detail=issue(error)
+            self.emit(run,'document/overview','blocked',code=detail['code'],issues=[detail],message='总括未生成：要点引用证据尚未就绪或未通过本地校验；全文与其他已完成层保留。未发出总括请求。');return
         self.call(run,'overview',reports=rows)
     def shutdown(self):
         with self.lock:

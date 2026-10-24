@@ -37,8 +37,12 @@ def make_service(tmp_path):
 def start(service):return service.start('p',dict(sourceRevision=service.source('p')['revision'],allow_text_upload=True,destination_fingerprint='synthetic-destination'))
 def wait(service):
     end=time.monotonic()+5
-    while time.monotonic()<end and service.owners.get('p',0):time.sleep(.01)
-    assert not service.owners.get('p',0)
+    # Match the worker's locked unit -> overview ownership handoff; an unlocked
+    # observation can see its transient decrement before the next increment.
+    def pending():
+        with service.lock:return service.owners.get('p',0)
+    while time.monotonic()<end and pending():time.sleep(.01)
+    assert not pending()
     return service.get('p')['analysis']
 def test_persist_reopen_cache_without_provider_and_failed_local_retry(tmp_path):
     FixtureProvider.calls=[];FixtureProvider.gate=None;FixtureProvider.mode='bad'
