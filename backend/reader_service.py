@@ -1,0 +1,166 @@
+"""Persistent reader jobs on the existing configured provider and consent boundary."""
+import copy, json, threading, time, uuid
+from concurrent.futures import ThreadPoolExecutor
+from fastapi import HTTPException
+from .asr_checkpoint import atomic_json, read_json
+from .reader_contract import source_document, validate, prompt, digest, VERSION, PROMPT_VERSION
+
+ACTIVE={'queued','running','validating','repairing','slow'}
+class ReaderService:
+    def __init__(self,analysis):
+        self.analysis=analysis;self.lock=threading.RLock();self.runs={};self.owners={}
+        self.pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='reader')
+    def source(self,project):
+        job=self.analysis.project(project)
+        try:return source_document(job['transcript'],[project,job.get('asr_attempt_id')])
+        except (KeyError,ValueError,TypeError) as e:raise HTTPException(409,'完整来源暂不可用于分层分析；原始记录保留。') from e
+    def path(self,project):return self.analysis.folder(self.analysis.lookup(project))/'reader-v1.json'
+    def save(self,run):atomic_json(self.path(run['doc']['projectId']),run['doc'])
+    def get(self,project):
+        source=self.source(project)
+        with self.lock:
+            run=self.runs.get(project);doc=copy.deepcopy(run['doc'] if run else (read_json(self.path(project)) or {}))
+            if doc and doc.get('sourceRevision')!=source['revision']:doc={}
+            if not run:
+                for state in doc.get('tasks',{}).values():
+                    if state['status'] in ACTIVE:state.update(status='interrupted',message='上次分析中断；可重试未完成项。')
+            return dict(source=source,analysis=doc or None)
+    def current(self,run):
+        return self.runs.get(run['doc']['projectId']) is run and not run['cancel'].is_set()
+    def emit(self,run,key,status,**fields):
+        with self.lock:
+            if not self.current(run):return False
+            # Re-check the authoritative source on every publication, not just request start.
+            try:valid=self.source(run['doc']['projectId'])['revision']==run['doc']['sourceRevision']
+            except HTTPException:valid=False
+            if not valid:run['cancel'].set();return False
+            doc=run['doc'];doc['seq']+=1
+            doc['tasks'][key]=dict(doc['tasks'].get(key,{}),status=status,batchId=doc['batchId'],sourceRevision=doc['sourceRevision'],scope=key.split('/')[0],**fields)
+            states=[s['status'] for s in doc['tasks'].values()]
+            doc['status']='running' if any(s in ACTIVE for s in states) else 'completed' if states and all(s=='ready' for s in states) else 'partial'
+            self.save(run);return True
+    def start(self,project,payload):
+        source=self.source(project);config=self.analysis.configuration()
+        if not config.get('configured') or not config.get('text_upload_approved') or payload.get('allow_text_upload') is not True or payload.get('destination_fingerprint')!=config.get('destination_fingerprint') or payload.get('sourceRevision')!=source['revision']:
+            raise HTTPException(409,'请确认当前项目来源与已配置模型的文字发送范围；未发送。')
+        with self.lock:
+            old=self.runs.get(project)
+            if old and self.current(old) and old['doc']['status']=='running':raise HTTPException(409,'当前已有分层阅读任务，请先取消或等待。')
+            if old:old['cancel'].set()
+            cache_key=digest([source['revision'],config['destination_fingerprint'],VERSION,PROMPT_VERSION])
+            previous=read_json(self.path(project)) or {}
+            tasks=copy.deepcopy(previous.get('tasks',{})) if previous.get('cacheKey')==cache_key else {}
+            for unit in source['units']:
+                for stage in ('outline','bundle','concise'):
+                    key=unit['id']+'/'+stage
+                    if tasks.get(key,{}).get('status')!='ready':tasks[key]={'status':'queued'}
+            if tasks.get('document/overview',{}).get('status')!='ready':tasks['document/overview']={'status':'queued'}
+            doc=dict(projectId=project,sourceRevision=source['revision'],batchId=uuid.uuid4().hex,cacheKey=cache_key,model=config.get('model'),destination=config.get('base_url'),schema=VERSION,promptVersion=PROMPT_VERSION,status='running',seq=0,tasks=tasks)
+            for key,state in tasks.items():state.update(batchId=doc['batchId'],sourceRevision=source['revision'],scope=key.split('/')[0])
+            run=dict(doc=doc,source=source,cancel=threading.Event(),factory=self.analysis.provider_factory,fingerprint=config['destination_fingerprint'],timeout=config.get('request_timeout_seconds',120),remaining=len(source['units']))
+            self.runs[project]=run;self.save(run)
+            self.owners[project]=self.owners.get(project,0)+len(source['units'])
+            for unit in source['units']:self.pool.submit(self.unit,run,unit)
+            return copy.deepcopy(doc)
+    def cancel(self,project):
+        with self.lock:
+            run=self.runs.get(project)
+            if not run:return self.get(project)['analysis']
+            run['cancel'].set();run['doc']['status']='cancelled';run['doc']['seq']+=1
+            for state in run['doc']['tasks'].values():
+                if state['status'] in ACTIVE:state.update(status='cancelled',message='已停止发布；已完成结果保留。')
+            self.save(run);return copy.deepcopy(run['doc'])
+    def call(self,run,stage,unit=None,skeleton=None,reports=None):
+        key=(unit['id'] if unit else 'document')+'/'+stage
+        with self.lock:
+            if not self.current(run):return None
+            old=run['doc']['tasks'][key]
+            if old['status']=='ready':
+                try:
+                    cached=old['value']
+                    if stage=='outline':
+                        raw=dict(schema=VERSION,sourceRevision=run['source']['revision'],sourceId=unit['id'],**{k:cached[k] for k in ('title','claims','conditionIds')})
+                        value=validate(raw,stage,run['source'],unit)
+                        if value!=cached:raise ValueError('缓存骨架身份不匹配')
+                    else:value=validate(cached,stage,run['source'],unit,skeleton)
+                    self.emit(run,key,'ready',value=value,cached=True)
+                    return value
+                except (ValueError,TypeError,KeyError):pass
+        if not self.emit(run,key,'running',skeletonRevision=skeleton['revision'] if skeleton else None):return None
+        provider=None;stop=threading.Event();expired=threading.Event();began=time.monotonic();finished=threading.Event()
+        class Cancellation:
+            def is_set(self):return stop.is_set() or run['cancel'].is_set()
+        def timeout():
+            if finished.is_set():return
+            expired.set();stop.set();self.emit(run,key,'timeout',message='模型请求超时；可以继续阅读。连接真正结束前仍占并发槽。')
+        timer=threading.Timer(run['timeout'],timeout);timer.daemon=True;timer.start()
+        slow=threading.Timer(8,lambda:self.emit(run,key,'slow',message='仍在等待模型；全文和已完成内容可继续阅读。') if not finished.is_set() and not stop.is_set() else None);slow.daemon=True;slow.start()
+        try:
+            provider=run['factory']();provider.check_ready()
+            if getattr(provider,'fingerprint',None)!=run['fingerprint']:raise ValueError('模型目的地已变化，请重新确认。')
+            errors=None
+            for attempt in range(2):
+                if Cancellation().is_set():return None
+                if attempt:self.emit(run,key,'repairing',message='仅修复本项格式或来源错误一次。')
+                try:value=provider.generate(prompt(stage,run['source'],unit,skeleton,reports,errors),Cancellation())
+                except Exception as e:
+                    # Only complete stopped JSON with a safe wrapper is eligible for normalization.
+                    if getattr(e,'code',None)=='invalid_output_json' and getattr(e,'last_response_diagnostics',{}).get('model_finish_reason')=='stop':value=getattr(e,'partial',{}).get('text','')
+                    else:raise
+                if Cancellation().is_set():return None
+                self.emit(run,key,'validating')
+                try:value=validate(value,stage,run['source'],unit,skeleton)
+                except (ValueError,TypeError,KeyError) as e:
+                    errors=[str(e)]
+                    if not attempt:continue
+                    self.emit(run,key,'invalid',message='格式或来源未通过；原文和其他结果保留。',issues=errors);return None
+                if not self.emit(run,key,'ready',value=value,elapsedSeconds=round(time.monotonic()-began,3),usage=(getattr(provider,'last_response_diagnostics',None) or {}).get('usage')):return None
+                return value
+        except Exception as e:
+            if not expired.is_set() and not run['cancel'].is_set():self.emit(run,key,'failed',code=getattr(e,'code','reader_failed'),message='分析请求失败；可重试此轮未成功项。')
+            return None
+        finally:
+            finished.set();timer.cancel();slow.cancel()
+            if provider:provider.close()
+    def unit(self,run,unit):
+        try:
+            skeleton=self.call(run,'outline',unit)
+            if skeleton:
+                # Unit workers share the global two-slot pool; no nested waiting/fan-out deadlock.
+                self.call(run,'bundle',unit,skeleton)
+                self.call(run,'concise',unit,skeleton)
+            elif self.current(run):
+                for stage in ('bundle','concise'):self.emit(run,unit['id']+'/'+stage,'blocked',message='本单元骨架尚未通过；原文可读。')
+        finally:
+            with self.lock:
+                run['remaining']-=1
+                project=run['doc']['projectId'];self.owners[project]-=1
+                if run['remaining']==0 and self.current(run):
+                    self.owners[project]+=1;self.pool.submit(self.overview,run)
+    def overview(self,run):
+        try:self.overview_task(run)
+        finally:
+            with self.lock:self.owners[run['doc']['projectId']]-=1
+    def overview_task(self,run):
+        rows=[]
+        for unit in run['source']['units']:
+            bundle=run['doc']['tasks'][unit['id']+'/bundle']
+            if bundle['status']!='ready':
+                self.emit(run,'document/overview','blocked',message='全篇定调等待所有来源单元通过；不将局部标为全文。');return
+            used={sid for c in bundle['value']['claims'] for sid in c['sentenceIds']}
+            rows.append(dict(sourceId=unit['id'],title=bundle['value']['title'],takeaway=bundle['value']['takeaway'],sentences=[s for s in unit['sentences'] if s['id'] in used]))
+        self.call(run,'overview',reports=rows)
+    def shutdown(self):
+        with self.lock:
+            for project in list(self.runs):self.cancel(project)
+        self.pool.shutdown(wait=False,cancel_futures=True)
+
+def install_reader(app,analysis):
+    service=ReaderService(analysis)
+    @app.get('/api/jobs/{project}/reader')
+    def read(project:str):return service.get(project)
+    @app.post('/api/jobs/{project}/reader/start')
+    def start(project:str,payload:dict):return service.start(project,payload)
+    @app.post('/api/jobs/{project}/reader/cancel')
+    def cancel(project:str):return service.cancel(project)
+    return service

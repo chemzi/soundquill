@@ -63,6 +63,7 @@ async def lifespan(app):
     await asyncio.to_thread(audio_proxy_service.shutdown)
     await asyncio.to_thread(workflow_service.shutdown)
     await asyncio.to_thread(analysis_service.shutdown)
+    await asyncio.to_thread(reader_service.shutdown)
     closing=list(jobs.values())+list(summary_runs.values())
     # Mark every cancellation intent before a historical marker write can fail.
     owners=[]
@@ -92,7 +93,7 @@ async def lifespan(app):
             await asyncio.to_thread(thread.join, 15)
     app.state.session_capability = None
 
-app = FastAPI(title='SoundQuill', version='1.2.2', lifespan=lifespan)
+app = FastAPI(title='SoundQuill', version='1.3.0', lifespan=lifespan)
 DATA.mkdir(parents=True,exist_ok=True)
 jobs = {}
 jobs_registry_lock = threading.RLock()
@@ -791,11 +792,11 @@ def process_job(job):
 def health():
     try:
         config,engine_state = runtime_config_state()
-        return {'service_ready':True,'ready':True,'version':'1.2.2','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
+        return {'service_ready':True,'ready':True,'version':'1.3.0','providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE'),**engine_state}
     except Exception as error:
         message=str(error) if isinstance(error,RuntimeSetupError) else '本地转写配置检测失败，请检查已有引擎配置。'
-        return {'service_ready':True,'ready':False,'providers':[],'version':'1.2.2','error':message,
+        return {'service_ready':True,'ready':False,'providers':[],'version':'1.3.0','error':message,
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
 
 def require_asr(provider):
@@ -828,6 +829,8 @@ def file_record_busy(public):
         return '摘要仍在运行，请完成或停止后再移除记录。'
     if any(run.get('document',{}).get('project_id')==identifier for run in analysis_service.runs.values()):
         return '项目分析仍在运行，请完成或停止后再移除记录。'
+    if reader_service.owners.get(identifier,0)>0:
+        return '分层阅读连接尚未结束，请等待请求退出后再移除记录。'
     if identifier in workflow_service.watchers or any(key[0]==identifier for key in workflow_service.runs):
         return '自动分析仍在运行，请完成或停止后再移除记录。'
     workflow=workflow_service.load(identifier)
@@ -1257,6 +1260,8 @@ from .analysis import install_analysis
 analysis_service=install_analysis(app,lambda:DATA,lookup,project_folder,gpu_lock)
 from .analysis_workflow import install_workflow
 workflow_service=install_workflow(app,lambda:DATA,lookup,project_folder,analysis_service)
+from .reader_service import install_reader
+reader_service=install_reader(app,analysis_service)
 
 if (ROOT/'dist').is_dir():
     app.mount('/',StaticFiles(directory=ROOT/'dist',html=True),name='frontend')

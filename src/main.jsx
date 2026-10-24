@@ -1,3 +1,4 @@
+import ReaderApp from './ReaderApp.jsx';
 import SubtitleChoice from './SubtitleChoice.jsx';
 import React,{useState,useEffect,useRef} from 'react';
 import {createRoot} from 'react-dom/client';
@@ -44,7 +45,9 @@ async function authorizedFetch(path,options={},retry=true){await ensureDesktop()
 async function request(path,options){if(path==='/api/health')return readHealth();const res=await authorizedFetch(path,options);const data=await res.json();if(!res.ok)throw Error(typeof data.detail==='string'?data.detail:'请求未成功，请重试。');return data;}
 function clock(s){return `${Math.floor(s/60).toString().padStart(2,'0')}:${Math.floor(s%60).toString().padStart(2,'0')}`;}
 function App(){
+ const [readerTools,setReaderTools]=useState(false);
  const [health,setHealth]=useState(null),[file,setFile]=useState(null),[history,setHistory]=useState([]),[job,setJob]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[provider,setProvider]=useState('nano'),[time,setTime]=useState(0),[localUrl,setLocalUrl]=useState('');
+ useEffect(()=>setReaderTools(false),[job?.id]);
  const input=useRef(),media=useRef(),workspace=useRef();
  const [welcome,setWelcome]=useState(()=>!hasReadProductIntro()),[terms,setTerms]=useState(false),[fileNotice,setFileNotice]=useState(''),[saveStatus,setSaveStatus]=useState(null);
  const exportLock=useRef(false);
@@ -103,7 +106,9 @@ function App(){
  const readingRows=subtitleRows(segments,displayCorrections?null:readingLayout,{query:transcriptQuery,previewAll});
  const showWorkflow=active||analysisMode==='workflow'||analysisMode!=='manual'&&workflowValue.workflow?.armed;
  const source=job?fileUrl(`/api/jobs/${job.id}/media`):localUrl;
- return <SourceReferencesProvider segments={segments}><div className={job?'shell sq-paper sq-mature is-workbench':'shell sq-paper sq-mature'}>
+ const continuous=job?.state==='completed'&&segments.length>0;
+ const readerMode=continuous&&!readerTools;
+ return <SourceReferencesProvider segments={segments}><div className={(job?'shell sq-paper sq-mature is-workbench':'shell sq-paper sq-mature')+(readerMode?' sq-reading-mode':'')}>
   <aside className="library-sidebar" aria-label="内容与设置">
    <div className="brand"><img src={brandMark} className="brand-mark" alt=""/><div>听见<small>SoundQuill</small></div></div>
    <div className="local">从内容到理解</div>
@@ -114,7 +119,9 @@ function App(){
    <div className="sidebar-settings">{trialBuild&&<TrialEngineSetup request={request} onConfigured={recheckEngine} health={health}/>}<ApiSettings request={request}/><StorageSettings request={request}/></div>
    <button className="sidebar-help" onClick={()=>setTerms(true)}>使用说明</button>
   </aside>
-  <main><header className="app-toolbar"><span>内容工作台 <span className="slash">/</span> {job?'转写与理解':'导入音视频'}</span><span className="chip" aria-label="本地引擎配置状态" title="仅表示引擎配置检查结果；是否允许转写以任务安全状态为准。">{engineStatusText(health)}</span></header>
+  <main><header className="app-toolbar">{continuous&&<button className="reader-workspace-toggle" onClick={()=>setReaderTools(v=>!v)}>{readerTools?'返回连续阅读位置':'文件 / 工具'}</button>}<span>内容工作台 <span className="slash">/</span> {job?'转写与理解':'导入音视频'}</span><span className="chip" aria-label="本地引擎配置状态" title="仅表示引擎配置检查结果；是否允许转写以任务安全状态为准。">{engineStatusText(health)}</span></header>
+  {continuous&&<div hidden={!readerMode}><ReaderApp key={job.id+':'+job.asr_attempt_id} job={job} request={request} onTools={()=>{setReaderTools(true);setAnalysisMode('manual');}} onListen={start=>{setReaderTools(true);requestAnimationFrame(()=>seek(start,{play:true}));}}/></div>}
+  <div hidden={readerMode}>
   {(error||health&&!health.ready)&&<div className="alert" role="alert">{error||health.error}{health&&!health.ready&&<><p>{health.service_ready?'文字服务已连接，可导入字幕/文本并配置在线分析。本地转写暂不可用。':'本地服务尚未连接，请检查启动状态。'} 重新检测不会发送分析文字。</p><button className="select" disabled={checking||busy} onClick={recheckEngine}>{checking?'正在重新检测…':'重新检测本地转写'}</button></>}</div>}
   {fileNotice&&<div className="export-feedback" role="status">{fileNotice}<button className="text-action" onClick={()=>setFileNotice('')}>关闭</button></div>}
   {saveStatus&&<div className={`export-feedback ${saveStatus.status}`} role={saveStatus.status==='error'?'alert':'status'}>{saveStatus.status==='saving'?'正在保存…':saveStatus.status==='saved'?<><span>已保存</span><span className="export-feedback-path">{saveStatus.path}</span><button className="select" onClick={revealExport}>打开文件夹</button></>:saveStatus.message}</div>}
@@ -140,6 +147,6 @@ function App(){
     <section className="conversation-column" aria-label="基于原文的分析">{showWorkflow?<WorkflowPanel key={job.id} job={job} value={workflowValue} destination={analysisDestination} seek={seek}/>:job.state==='completed'&&segments.length>0?<AnalysisPanel key={job.id} completionIntent={completionIntent?.projectId===job.id?completionIntent:null} onCompletionConsumed={id=>setCompletionIntent(current=>current?.id===id?null:current)} projectId={job.id} request={request} authorizedFetch={authorizedFetch} seek={seek} onAnalysisStart={()=>workspace.current?.readAnalysis()}/>:<div className="analysis-placeholder"><h2>与 AI 对话</h2><p>完成带可靠时间段的转写后，即可总结、分析与核对内容。</p></div>}</section>
    </AnalysisWorkspace>
   </>}
-  </main>{welcome&&<ProductWelcome onClose={()=>setWelcome(false)}/>} {terms&&<ProductTerms onClose={()=>setTerms(false)}/>}</div></SourceReferencesProvider>;
+  </div></main>{welcome&&<ProductWelcome onClose={()=>setWelcome(false)}/>} {terms&&<ProductTerms onClose={()=>setTerms(false)}/>}</div></SourceReferencesProvider>;
 }
 createRoot(document.getElementById('root')).render(<App/>);
