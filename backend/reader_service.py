@@ -186,15 +186,20 @@ class ReaderService:
             errors=None
             for attempt in range(2):
                 if Cancellation().is_set():return None
-                with self.lock:
-                    if run['rate_limited']:
-                        publish('deferred',code='rate_limited',message='服务限流；未发送本项后续请求，请稍后重试。');return None
                 if attempt and not publish('repairing',message='仅修复本项格式或来源错误一次。'):return None
                 messages=prompt(stage,run['source'],unit,skeleton,reports,errors,source_basis=True)
-                if Cancellation().is_set():return None
-                request_began=time.monotonic()
-                token=self.observe_begin(run);run['observations'][key]=token
-                row=dict(attempt=attempt+1,outcome='requesting',requestStartOffsetSeconds=round(time.monotonic()-run['began'],3),requestMessageBytes=len(json.dumps(messages,ensure_ascii=False).encode('utf-8')));attempts.append(row)
+                message_bytes=len(json.dumps(messages,ensure_ascii=False).encode('utf-8'))
+                with self.lock:
+                    # Admission is the in-flight linearization point, ordered with 429.
+                    # Message preparation (including repairs) precedes this gate; network
+                    # execution follows outside the lock so providers remain concurrent.
+                    if Cancellation().is_set():return None
+                    if run['rate_limited']:
+                        publish('deferred',code='rate_limited',message='服务限流；未发送本项后续请求，请稍后重试。');return None
+                    request_began=time.monotonic()
+                    token=self.observe_begin(run);run['observations'][key]=token
+                    run['admissionSequence']=run.get('admissionSequence',0)+1
+                    row=dict(attempt=attempt+1,outcome='requesting',admissionSequence=run['admissionSequence'],requestStartOffsetSeconds=round(time.monotonic()-run['began'],3),requestMessageBytes=message_bytes);attempts.append(row)
                 if Cancellation().is_set():return None
                 try:value=provider.generate(messages,Cancellation())
                 except Exception as e:
