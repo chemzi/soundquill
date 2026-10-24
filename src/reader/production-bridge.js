@@ -1,6 +1,6 @@
 // This document is an application view. Only the host calls the existing authenticated API.
 function sendHost(action,fields={}){parent.postMessage({channel,action,...fields},hostOrigin);}
-const states={queued:'排队',running:'处理中',slow:'仍在等待，全文可读',validating:'核对来源和结构',repairing:'修复本项一次',ready:'已就绪',invalid:'来源或结构未通过',failed:'请求失败',timeout:'请求超时',cancelled:'已取消',blocked:'等待前置结果',interrupted:'上次分析中断'};
+const states={queued:'排队',running:'处理中',slow:'仍在等待，全文可读',validating:'核对来源和结构',repairing:'修复本项一次',ready:'已就绪',invalid:'来源或结构未通过',failed:'请求失败',timeout:'请求超时',cancelled:'已取消',blocked:'等待前置结果',interrupted:'上次分析中断',deferred:'服务限流，稍后重试'};
 let appliedTasks=new Map(),pendingTasks=new Map(),documentState=null,sourceBatch=null,lastSequence=-1;
 const panel=document.createElement('aside');panel.id='analysis-panel';panel.hidden=true;
 panel.innerHTML='<header><b>分层阅读分析</b><button id="analysis-close" aria-label="收起进度">×</button></header><p id="analysis-summary" role="status">完整来源已就绪。</p><p class="analysis-note">只发送本项目文字到已配置并同意的模型。阅读与切层不会发起生成。</p><div class="analysis-actions"><button id="analysis-start">生成 / 重试未成功项</button><button id="analysis-cancel">取消未完成项</button><button id="analysis-apply">应用当前段更新</button></div><div id="analysis-list"></div>';
@@ -45,9 +45,9 @@ function receiveAnalysis(doc,initial=false){
  if(sourceBatch===doc.batchId&&doc.seq<=lastSequence)return;
  sourceBatch=doc.batchId;lastSequence=doc.seq;documentState=doc;
  for(const u of sourceUnits){const outlineState=doc.tasks?.[u.id+'/outline'],outline=outlineState?.value;
-  if(!SQData.validateReaderTask(outlineState,'outline',data.source,u))continue;
+  const validOutline=SQData.validateReaderTask(outlineState,'outline',data.source,u);
   for(const stage of ['outline','bundle','concise']){const key=u.id+'/'+stage,state=doc.tasks[key];
-   if(state?.batchId!==doc.batchId||state?.sourceRevision!==data.source.revision||state?.scope!==u.id||!SQData.validateReaderTask(state,stage,data.source,u,outline))continue;
+   if(state?.batchId!==doc.batchId||state?.sourceRevision!==data.source.revision||state?.scope!==u.id||!SQData.validateReaderTask(state,stage,data.source,u,validOutline?outline:null,doc.pipelineVersion==='source-dag-v1'))continue;
    if(JSON.stringify(appliedTasks.get(key)?.value)!==JSON.stringify(state.value))pendingTasks.set(key,state);
   }
  }

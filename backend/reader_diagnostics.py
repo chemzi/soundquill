@@ -23,6 +23,8 @@ def safe_usage(provider):
 
 def failure_code(error):
     code = getattr(error, 'code', '')
+    # Normalize the existing production provider's HTTP 429 code.
+    if code=='rate_limit':return 'rate_limited'
     return code if code in {
         'invalid_output_json', 'credential_reflection', 'request_timeout',
         'rate_limited', 'authentication_failed', 'output_truncated',

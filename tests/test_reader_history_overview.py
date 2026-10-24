@@ -11,6 +11,11 @@ def completed(tmp_path):
     service,_=make_service(tmp_path);start(service)
     assert wait(service)['status']=='completed'
     run=service.runs['p'];unit=run['source']['units'][0]
+    # Deliberately reconstruct the legacy dependency contract, not a new source-based task.
+    run['doc'].pop('pipelineVersion',None)
+    used=run['doc']['tasks'][unit['id']+'/bundle']['value']['claims'][0]['sentenceIds']
+    for field in ('domain','question','about','view','worth'):
+        run['doc']['tasks']['document/overview']['value'][field]['sentenceIds']=used[:]
     return service,run,unit
 
 

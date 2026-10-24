@@ -4,7 +4,8 @@ from .long_analysis import original_sources
 from .reader_diagnostics import ContractError
 
 VERSION='reader-v1'
-PROMPT_VERSION='reader-20261024-2'
+PROMPT_VERSION='reader-20261024-3'
+PIPELINE_VERSION='source-dag-v1'
 ROLES={'问题','概念','观点','依据','做法','条件'}
 def digest(value):return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
@@ -90,7 +91,7 @@ def overview_evidence_ids(source,reports):
     require(seen==set(units) and bool(allowed),'missing_overview_evidence','$.reports')
     return allowed
 
-def validate(value,stage,source,unit=None,skeleton=None,normalizations=None,reports=None):
+def validate(value,stage,source,unit=None,skeleton=None,normalizations=None,reports=None,source_basis=False):
     value=normalize(value,normalizations)
     require(isinstance(value,dict),'expected_object','$')
     require(value.get('schema')==VERSION,'schema_mismatch','$.schema')
@@ -114,6 +115,12 @@ def validate(value,stage,source,unit=None,skeleton=None,normalizations=None,repo
         rows=[dict(id=unit['topicId']+':c'+str(i),parentId=unit['topicId'],title=c['title'],sentenceIds=c['sentenceIds']) for i,c in enumerate(claims)]
         out=dict(title=value['title'],claims=rows,conditionIds=condition)
         out['revision']=digest(out);return out
+    if stage=='concise' and source_basis:
+        require(value.get('inputBasis')=='source-v1','source_basis_mismatch','$.inputBasis')
+        require(value.get('speakerId')==unit['speakerId'],'speaker_mismatch','$.speakerId')
+        ids(value.get('conditionIds'),allowed,True,'$.conditionIds')
+        string(value.get('text'),6000,path='$.text')
+        return {k:value[k] for k in ('schema','sourceRevision','sourceId','inputBasis','speakerId','text','conditionIds')}
     require(skeleton and value.get('skeletonRevision')==skeleton['revision'],'skeleton_mismatch','$.skeletonRevision')
     conditions=ids(value.get('conditionIds'),allowed,True,'$.conditionIds')
     require(set(conditions)==set(skeleton['conditionIds']),'conditions_mismatch','$.conditionIds')
@@ -138,11 +145,13 @@ def validate(value,stage,source,unit=None,skeleton=None,normalizations=None,repo
     by_id={c['id']:c for c in claims}
     return dict(schema=VERSION,sourceRevision=source['revision'],sourceId=unit['id'],skeletonRevision=skeleton['revision'],speakerId=unit['speakerId'],conditionIds=conditions,title=value['title'],takeaway=value['takeaway'],excerptSentenceIds=value['excerptSentenceIds'],roles=roles,claims=[{k:by_id[c['id']][k] for k in ('id','parentId','title','detail','sentenceIds')} for c in skeleton['claims']])
 
-def prompt(stage,source,unit=None,skeleton=None,reports=None,errors=None):
+def prompt(stage,source,unit=None,skeleton=None,reports=None,errors=None,source_basis=False):
     contract={'schema':VERSION,'sourceRevision':source['revision']}
     if unit:contract.update(sourceId=unit['id'])
     if stage=='outline':contract.update(title='短主题名',conditionIds=['原文明示前提/否定/例外的句ID，可空'],claims=[{'title':'来源支持的独立要点，可0至12条','sentenceIds':['本单元句ID']}])
     elif stage=='overview':contract.update({k:{'text':'有依据的简短说明，未表态或未知请明确写明','sentenceIds':['提供的句ID']} for k in ('domain','question','about','view','worth')})
+    elif stage=='concise' and source_basis:
+        contract.update(inputBasis='source-v1',speakerId=unit['speakerId'],conditionIds=['原文明示前提/否定/例外的句ID，可空'],text='忠实删冗的连续正文，保留所有条件、否定与讲者归属')
     else:
         contract.update(skeletonRevision=skeleton['revision'],conditionIds=skeleton['conditionIds'])
         if stage=='concise':contract.update(text='忠实删冗的连续正文，保留所有条件、否定与讲者归属')
@@ -153,6 +162,8 @@ def prompt(stage,source,unit=None,skeleton=None,reports=None,errors=None):
         'concise':'只输出contract列出的字段。conditionIds原样返回骨架集合；正文保留对应条件、否定和讲者归属。不要输出claims、roles或原句槽位。',
         'overview':'只输出contract列出的字段。每项sentenceIds使用reports中实际提供的ID。未提出问题或未表态时直接说明，并引用支撑这一判断的来源；不要求返回单元骨架。',
     }
+    if stage=='concise' and source_basis:
+        rules['concise']='直接依据完整source句表精简，不依赖其他生成结果。保留所有条件、否定和讲者归属；conditionIds选取原文明示前提/否定/例外句ID，可空。speakerId原样返回。只输出contract字段，不输出claims、roles、skeletonRevision或引语槽位。'
     constraints=dict({
         'outline':dict(titleMaxChars=100,claimTitleMaxChars=180,maxClaims=12),
         'bundle':dict(titleMaxChars=100,claimTitleMaxChars=180,detailMaxChars=1800,takeawayMaxChars=1400,maxRoles=2),

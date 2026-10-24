@@ -18,7 +18,8 @@ class FixtureProvider:
             ids=[s['id'] for s in u['sentences']];first=ids[0];last=ids[-1]
             result=dict(schema=VERSION,sourceRevision=c['sourceRevision'],sourceId=u['id'])
             if stage=='outline':return dict(result,title='来源与条件的判断',conditionIds=[last],claims=[dict(title='核对文字与判断结论',sentenceIds=[first,last])])
-            result.update(skeletonRevision=sk['revision'],conditionIds=sk['conditionIds'])
+            if stage=='concise' and c.get('inputBasis')=='source-v1':result.update(inputBasis='source-v1',speakerId=u['speakerId'],conditionIds=[last])
+            else:result.update(skeletonRevision=sk['revision'],conditionIds=sk['conditionIds'])
             if stage=='concise':return dict(result,text='这段合成内容强调核对来源，并保留适用条件。'+u['sentences'][-1]['text'])
             result.update(title='来源与条件',takeaway='核对原句出现与否，并不能单独证明结论正确。',speakerId=None,excerptSentenceIds=ids[:3],roles=['概念'],claims=[dict(id=x['id'],parentId=x['parentId'],title='原句匹配与结论不同',detail='来源匹配只说明原句存在，还需要判断适用条件。',sentenceIds=[last]) for x in sk['claims']])
             if cls.mode=='bad':result['claims'][0]['sentenceIds']=['other-source:unknown']

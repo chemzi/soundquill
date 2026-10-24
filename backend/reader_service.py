@@ -3,13 +3,13 @@ import copy, json, threading, time, uuid
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import HTTPException
 from .asr_checkpoint import atomic_json, read_json
-from .reader_contract import source_document, validate, prompt, digest, require, VERSION, PROMPT_VERSION
+from .reader_contract import source_document, validate, prompt, digest, require, VERSION, PROMPT_VERSION, PIPELINE_VERSION
 from .reader_diagnostics import issue, safe_usage, failure_code
 
 ACTIVE={'queued','running','validating','repairing','slow'}
 class ReaderService:
     def __init__(self,analysis):
-        self.analysis=analysis;self.lock=threading.RLock();self.runs={};self.owners={}
+        self.analysis=analysis;self.lock=threading.RLock();self.runs={};self.owners={};self.cooldowns={}
         self.pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='reader')
     def source(self,project):
         job=self.analysis.project(project)
@@ -30,7 +30,7 @@ class ReaderService:
             overview=doc.get('tasks',{}).get('document/overview')
             if overview and overview.get('status')=='ready':
                 try:
-                    reports=self.overview_reports(source,doc['tasks'])
+                    reports=self.overview_input(source,doc)
                     validate(overview['value'],'overview',source,reports=reports)
                 except (ValueError,TypeError,KeyError) as error:
                     # Read projection only: never rewrite the historical file or live run.
@@ -38,6 +38,13 @@ class ReaderService:
                     overview.update(status='invalid',code='overview_history_invalid',issues=[issue(error)],readValidation='local-evidence-v1',message='已保存总括未通过当前引用范围校验；原始历史保留，其他已完成层仍可读。可显式重试总括。')
                     if doc.get('status')=='completed':doc['status']='partial'
             return dict(source=source,analysis=doc or None)
+    def overview_input(self,source,doc):
+        version=doc.get('pipelineVersion')
+        require(version in (None,PIPELINE_VERSION),'pipeline_mismatch','$.pipelineVersion')
+        if version==PIPELINE_VERSION:
+            # Exact complete immutable sentence table, not guessed IDs or generated evidence.
+            return [dict(sourceId=u['id'],sentences=u['sentences']) for u in source['units']]
+        return self.overview_reports(source,doc['tasks'])
     def overview_reports(self,source,tasks):
         """Rebuild the exact stage input from locally revalidated skeletons/bundles."""
         rows=[]
@@ -94,13 +101,17 @@ class ReaderService:
             self.save(run);return True
     def start(self,project,payload):
         source=self.source(project);config=self.analysis.configuration()
+        concurrency=payload.get('concurrency',2)
+        if type(concurrency) is not int or concurrency not in (1,2):raise HTTPException(422,'阅读分析并发只能为 1 或 2。')
         if not config.get('configured') or not config.get('text_upload_approved') or payload.get('allow_text_upload') is not True or payload.get('destination_fingerprint')!=config.get('destination_fingerprint') or payload.get('sourceRevision')!=source['revision']:
             raise HTTPException(409,'请确认当前项目来源与已配置模型的文字发送范围；未发送。')
         with self.lock:
+            remaining=self.cooldowns.get(config['destination_fingerprint'],0)-time.monotonic()
+            if remaining>0:raise HTTPException(429,'服务限流，请在 '+str(int(remaining)+1)+' 秒后重试；未发送新请求。')
             old=self.runs.get(project)
             if old and self.current(old) and old['doc']['status']=='running':raise HTTPException(409,'当前已有分层阅读任务，请先取消或等待。')
             if old:old['cancel'].set()
-            cache_key=digest([source['revision'],config['destination_fingerprint'],VERSION,PROMPT_VERSION])
+            cache_key=digest([source['revision'],config['destination_fingerprint'],VERSION,PROMPT_VERSION,PIPELINE_VERSION])
             previous=read_json(self.path(project)) or {}
             tasks=copy.deepcopy(previous.get('tasks',{})) if previous.get('cacheKey')==cache_key else {}
             for unit in source['units']:
@@ -108,12 +119,14 @@ class ReaderService:
                     key=unit['id']+'/'+stage
                     if tasks.get(key,{}).get('status')!='ready':tasks[key]={'status':'queued'}
             if tasks.get('document/overview',{}).get('status')!='ready':tasks['document/overview']={'status':'queued'}
-            doc=dict(projectId=project,sourceRevision=source['revision'],batchId=uuid.uuid4().hex,cacheKey=cache_key,model=config.get('model'),destination=config.get('base_url'),schema=VERSION,promptVersion=PROMPT_VERSION,status='running',seq=0,tasks=tasks)
+            doc=dict(projectId=project,sourceRevision=source['revision'],batchId=uuid.uuid4().hex,cacheKey=cache_key,model=config.get('model'),destination=config.get('base_url'),schema=VERSION,promptVersion=PROMPT_VERSION,pipelineVersion=PIPELINE_VERSION,concurrency=concurrency,status='running',seq=0,tasks=tasks)
             for key,state in tasks.items():state.update(batchId=doc['batchId'],sourceRevision=source['revision'],scope=key.split('/')[0])
-            run=dict(doc=doc,source=source,cancel=threading.Event(),factory=self.analysis.provider_factory,fingerprint=config['destination_fingerprint'],authorization_generation=config.get('authorization_generation'),timeout=config.get('request_timeout_seconds',120),remaining=len(source['units']),began=time.monotonic(),observations={})
+            # All source-based branches are ready immediately. Only bundle depends on outline.
+            queue=[(stage,unit,None) for unit in source['units'] for stage in ('concise','outline')]
+            queue.insert(min(2,len(queue)),('overview',None,None))
+            run=dict(doc=doc,source=source,cancel=threading.Event(),factory=self.analysis.provider_factory,fingerprint=config['destination_fingerprint'],authorization_generation=config.get('authorization_generation'),timeout=config.get('request_timeout_seconds',120),began=time.monotonic(),observations={},queue=queue,active=0,concurrency=concurrency,rate_limited=False)
             self.runs[project]=run;self.save(run)
-            self.owners[project]=self.owners.get(project,0)+len(source['units'])
-            for unit in source['units']:self.pool.submit(self.unit,run,unit)
+            self.dispatch(run)
             return copy.deepcopy(doc)
     def cancel(self,project):
         with self.lock:
@@ -138,7 +151,7 @@ class ReaderService:
                         raw=dict(schema=VERSION,sourceRevision=run['source']['revision'],sourceId=unit['id'],**{k:cached[k] for k in ('title','claims','conditionIds')})
                         value=validate(raw,stage,run['source'],unit)
                         if value!=cached:raise ValueError('缓存骨架身份不匹配')
-                    else:value=validate(cached,stage,run['source'],unit,skeleton,reports=reports)
+                    else:value=validate(cached,stage,run['source'],unit,skeleton,reports=reports,source_basis=True)
                     if not self.emit(run,key,'ready',value=value,cached=True):return None
                     return value
                 except (ValueError,TypeError,KeyError):pass
@@ -173,8 +186,11 @@ class ReaderService:
             errors=None
             for attempt in range(2):
                 if Cancellation().is_set():return None
+                with self.lock:
+                    if run['rate_limited']:
+                        publish('deferred',code='rate_limited',message='服务限流；未发送本项后续请求，请稍后重试。');return None
                 if attempt and not publish('repairing',message='仅修复本项格式或来源错误一次。'):return None
-                messages=prompt(stage,run['source'],unit,skeleton,reports,errors)
+                messages=prompt(stage,run['source'],unit,skeleton,reports,errors,source_basis=True)
                 if Cancellation().is_set():return None
                 request_began=time.monotonic()
                 token=self.observe_begin(run);run['observations'][key]=token
@@ -192,7 +208,7 @@ class ReaderService:
                 if Cancellation().is_set():return None
                 if not publish('validating',attemptDiagnostics=copy.deepcopy(attempts)):return None
                 validation_began=time.monotonic();normalizations=[]
-                try:value=validate(value,stage,run['source'],unit,skeleton,normalizations=normalizations,reports=reports)
+                try:value=validate(value,stage,run['source'],unit,skeleton,normalizations=normalizations,reports=reports,source_basis=True)
                 except (ValueError,TypeError,KeyError) as e:
                     errors=[issue(e)];row.update(outcome='invalid',error=errors[0],normalizations=normalizations,validationSeconds=round(time.monotonic()-validation_began,6))
                     self.observe_finish(token,'invalid')
@@ -208,6 +224,13 @@ class ReaderService:
                 return value
         except Exception as e:
             if not expired.is_set() and not run['cancel'].is_set():
+                if failure_code(e)=='rate_limited':
+                    with self.lock:
+                        if not self.eligible(run):return None
+                        run['rate_limited']=True
+                        delay=getattr(e,'retry_after_s',None)
+                        delay=delay if type(delay) in (int,float) and 0<=delay<=3600 else 30
+                        self.cooldowns[run['fingerprint']]=max(self.cooldowns.get(run['fingerprint'],0),time.monotonic()+delay)
                 publish('failed',code=failure_code(e),message='分析请求失败；可重试此轮未成功项。',elapsedSeconds=round(time.monotonic()-began,3),attemptDiagnostics=copy.deepcopy(attempts))
                 self.observe_finish(token,'failed')
             return None
@@ -215,31 +238,34 @@ class ReaderService:
             if stop.is_set() or run['cancel'].is_set():self.observe_finish(token,'timeout' if expired.is_set() else 'cancelled')
             finished.set();timer.cancel();slow.cancel()
             if provider:provider.close()
-    def unit(self,run,unit):
+    def dispatch(self,run):
+        """Called under lock. Never wait on a dependency inside a pool worker."""
+        if not self.eligible(run):return
+        if run['rate_limited']:
+            run['queue'].clear()
+            for key,state in list(run['doc']['tasks'].items()):
+                if state['status']=='queued':self.emit(run,key,'deferred',code='rate_limited',message='服务限流，暂停本批次未发请求；已完成内容保留。请稍后显式重试，可选择并发 1。')
+            return
+        while run['queue'] and run['active']<run['concurrency']:
+            stage,unit,skeleton=run['queue'].pop(0)
+            run['active']+=1
+            project=run['doc']['projectId'];self.owners[project]=self.owners.get(project,0)+1
+            self.pool.submit(self.branch,run,stage,unit,skeleton)
+    def branch(self,run,stage,unit,skeleton):
         try:
-            skeleton=self.call(run,'outline',unit)
-            if skeleton:
-                # Unit workers share the global two-slot pool; no nested waiting/fan-out deadlock.
-                self.call(run,'bundle',unit,skeleton)
-                self.call(run,'concise',unit,skeleton)
-            elif self.eligible(run):
-                for stage in ('bundle','concise'):self.emit(run,unit['id']+'/'+stage,'blocked',message='本单元骨架尚未通过；原文可读。')
+            if not self.eligible(run):return
+            with self.lock:
+                if run['rate_limited']:return
+            reports=self.overview_input(run['source'],run['doc']) if stage=='overview' else None
+            value=self.call(run,stage,unit,skeleton,reports)
+            if stage=='outline':
+                with self.lock:
+                    if value:run['queue'].append(('bundle',unit,value))
+                    elif self.eligible(run):self.emit(run,unit['id']+'/bundle','blocked',message='要点骨架未通过；精简正文与全篇定调独立处理，全文可读。')
         finally:
             with self.lock:
-                run['remaining']-=1
-                project=run['doc']['projectId'];self.owners[project]-=1
-                if run['remaining']==0 and self.eligible(run):
-                    self.owners[project]+=1;self.pool.submit(self.overview,run)
-    def overview(self,run):
-        try:self.overview_task(run)
-        finally:
-            with self.lock:self.owners[run['doc']['projectId']]-=1
-    def overview_task(self,run):
-        try:rows=self.overview_reports(run['source'],run['doc']['tasks'])
-        except (ValueError,TypeError,KeyError) as error:
-            detail=issue(error)
-            self.emit(run,'document/overview','blocked',code=detail['code'],issues=[detail],message='总括未生成：要点引用证据尚未就绪或未通过本地校验；全文与其他已完成层保留。未发出总括请求。');return
-        self.call(run,'overview',reports=rows)
+                run['active']-=1;self.owners[run['doc']['projectId']]-=1
+                self.dispatch(run)
     def shutdown(self):
         with self.lock:
             for project in list(self.runs):self.cancel(project)
