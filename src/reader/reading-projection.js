@@ -11,8 +11,15 @@ export function projectTopic(seed,source,bundle){
 }
 export function evidenceForTopic(t,claimId){const selected=t.claims.find(c=>c.id===claimId);return selected?selected.evidence:[...new Map(t.claims.flatMap(c=>c.evidence).map(s=>[s.id,s])).values()];}
 export function evidenceHTML(sentences,partPrefix='quote'){return sentences.map(s=>`<blockquote data-sentence-id="${escapeHTML(s.id)}" data-reader-part="${escapeHTML(partPrefix+':'+s.id)}">${escapeHTML(s.text)}</blockquote>`).join('');}
-export function sourceHTML(t,claimId){
- const chars=[...t.full],ranges=t.claims.find(c=>c.id===claimId)?.evidence||[];
+export function evidenceActionHTML(sentences,canPlay){
+ const seen=new Set(),format=s=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
+ return sentences.filter(s=>{const key=canPlay?s.segmentId:s.id;if(seen.has(key))return false;seen.add(key);return true;}).map(s=>{
+  const timed=canPlay&&Number.isFinite(s.timeStart)&&Number.isFinite(s.timeEnd)&&s.timeStart>=0&&s.timeEnd>=s.timeStart;
+  return `<button class="source-link evidence-action" data-${timed?'play':'locate'}-sentence="${escapeHTML(s.id)}">${timed?format(s.timeStart)+'–'+format(s.timeEnd)+' · 回听原段':'定位来源原句'} ↗</button>`;
+ }).join('');
+}
+export function sourceHTML(t,claimId,sourceFocus=null){
+ const chars=[...t.full],ranges=sourceFocus?.sourceId===t.sourceId&&sourceFocus.sentence?[sourceFocus.sentence]:t.claims.find(c=>c.id===claimId)?.evidence||[];
  const sorted=[...ranges].sort((a,b)=>a.start-b.start||a.end-b.end),merged=[];
  for(const s of sorted){if(chars.slice(s.start,s.end).join('')!==s.text)throw new Error('invalid highlight range');const last=merged.at(-1);if(last&&s.start<last.end){last.end=Math.max(last.end,s.end);last.ids.push(s.id);}else merged.push({start:s.start,end:s.end,ids:[s.id]});}
  let at=0,html='';for(const r of merged){html+=escapeHTML(chars.slice(at,r.start).join(''))+`<mark class="source-selection" data-sentence-ids="${escapeHTML(r.ids.join(' '))}">`+escapeHTML(chars.slice(r.start,r.end).join(''))+'</mark>';at=r.end;}return html+escapeHTML(chars.slice(at).join(''));

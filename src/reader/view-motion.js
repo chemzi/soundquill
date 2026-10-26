@@ -50,7 +50,7 @@ function transitionTopicView(commit){
 const originalSwitchLevel=switchLevel,originalBack=back;
 let lastMapSnapshot=null;
 function restoreTopicSnapshot(s){
- closeDrawer();$('media').hidden=true;level=s.level;view=s.view;current=s.current;selectedClaim=s.selectedClaim;quotes=new Set(s.quotes);localFull=new Set(s.localFull);mapCursor=s.mapCursor;collapsedMapAnchor=s.collapsedMapAnchor;
+ closeDrawer();sourceFocus=s.sourceFocus||null;level=s.level;view=s.view;current=s.current;selectedClaim=s.selectedClaim;quotes=new Set(s.quotes);localFull=new Set(s.localFull);mapCursor=s.mapCursor;collapsedMapAnchor=s.collapsedMapAnchor;
  if(s.mapOpen)document.querySelectorAll('.map-sub').forEach(el=>el.open=s.mapOpen.includes(el.id));sync();
  if(view==='reading'){const restored=restoreContentAnchor(canvas(),s.anchor,viewport(),scrollDelta);if(restored?.precision!=='character'&&s.morph)restoreMorphPosition(s.morph);rememberReadingPosition();}
  else if(view==='map')restoreMapAnchor(s.mapAnchor,{focus:false});
@@ -62,10 +62,10 @@ function navigateView(destination,next=level,id=current,claim=selectedClaim,trig
  if(destination===view&&id===current&&next===level&&claim===selectedClaim)return;
  if(view==='map'&&trigger&&!trigger.closest('.map-sub'))trigger=$(mapCursor)||$('node-'+claim);
  finishReadingMotion();const saved=topicSnapshot();
- if(view==='map'){if(trigger){saved.mapAnchor=(!userScroll&&settledMapPositions.get(trigger.id))||captureMapAnchor(trigger);saved.current=id;saved.selectedClaim=claim;saved.focus=trigger.id;saved.mapCursor=trigger.id;}lastMapSnapshot=saved;document.body.dataset.mapDeparture=JSON.stringify(saved.mapAnchor);}
+ if(view==='map'){if(trigger){saved.mapAnchor=(!userScroll&&settledMapPositions.get(trigger.id))||captureMapAnchor(trigger);saved.current=id;saved.selectedClaim=claim;sourceFocus=null;saved.focus=trigger.id;saved.mapCursor=trigger.id;}lastMapSnapshot=saved;document.body.dataset.mapDeparture=JSON.stringify(saved.mapAnchor);}
  if(view==='topics'){saved.current=id;saved.focus='card-'+id;saved.cardTop=$('card-'+id).getBoundingClientRect().top;}
  if(view==='reading')topicReadingBookmark=saved;
- history.push(saved);current=id;selectedClaim=claim;
+ history.push(saved);current=id;selectedClaim=claim;sourceFocus=null;
  const targetY=saved.view==='map'&&saved.mapAnchor?viewport().top+saved.mapAnchor.screenFraction*viewport().height:saved.view==='topics'?saved.cardTop:saved.morph?viewport().top+saved.morph.screenFraction*viewport().height:viewport().top+24;
  transitionTopicView(()=>{
   view=destination;level=next;closeDrawer();$('map-source-note').hidden=true;sync();
@@ -87,10 +87,10 @@ switchLevel=function(next){
  finishTopicMotion();originalSwitchLevel(next);
 };
 showMap=function(){if(view!=='map')navigateView('map','points');};
-go=function(id,next=level,claim=null,trigger=null){if(view!=='reading'){navigateView('reading',next==='topics'?'concise':next,id,claim,trigger);return;}finishReadingMotion();history.push(topicSnapshot());userScroll=false;closeDrawer();current=id;level=next==='topics'?'concise':next;selectedClaim=claim;localFull.delete(id);sync();(claim&&next==='points'?$(claim):$(id)).scrollIntoView({block:'start',behavior:'instant'});$(id).focus({preventScroll:true});rememberReadingPosition();};
+go=function(id,next=level,claim=null,trigger=null){if(view!=='reading'){navigateView('reading',next==='topics'?'concise':next,id,claim,trigger);return;}finishReadingMotion();history.push(topicSnapshot());userScroll=false;closeDrawer();current=id;level=next==='topics'?'concise':next;selectedClaim=claim;sourceFocus=null;localFull.delete(id);sync();(claim&&next==='points'?$(claim):$(id)).scrollIntoView({block:'start',behavior:'instant'});$(id).focus({preventScroll:true});rememberReadingPosition();};
 back=function(){const s=history.at(-1);if(s&&view!==s.view){finishReadingMotion();if(view==='map')lastMapSnapshot=topicSnapshot();history.pop();transitionTopicView(()=>restoreTopicSnapshot(s));return;}finishTopicMotion();originalBack();};
 $('open-map').onclick=$('side-map').onclick=showMap;
-$('back').onclick=$('return-media').onclick=$('close-media').onclick=back;
+$('back').onclick=back;
 const originalMapDesign=setMapDesign,originalFoldMap=foldMap;
 setMapDesign=function(next){finishReadingMotion();originalMapDesign(next);rememberMapPositions();};$('map-design-a').onclick=()=>setMapDesign('a');$('map-design-b').onclick=()=>setMapDesign('b');
 foldMap=function(expand){finishReadingMotion();originalFoldMap(expand);rememberMapPositions();};

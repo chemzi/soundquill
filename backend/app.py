@@ -927,8 +927,8 @@ def preview_media_subtitles(payload:dict):
 def import_media_subtitle(payload):
     from .subtitle_source import discover
     choice=payload.get('subtitle')
-    if not isinstance(choice,dict) or choice.get('confirmed') is not True:
-        raise HTTPException(400,'请先确认字幕语言、内容与本视频相符。')
+    if not isinstance(choice,dict) or not (choice.get('confirmed') is True or choice.get('selection')=='use-subtitle'):
+        raise HTTPException(400,'请选择要使用的字幕来源。')
     try:
         path,provenance=native_source(payload.get('path'),ALLOWED)
         detected=discover(path,binary)
@@ -950,7 +950,7 @@ def import_media_subtitle(payload):
             exports=list(files),transcript=transcript,duration=detected['duration'],storage_root=str(folder.parent),source_file=provenance,
             warnings=candidate['warnings'],error=None,input_source={'kind':'media-subtitle','format':candidate['format'],
             'label':candidate['label'],'language':candidate['language'],'sha256':candidate['sha256'],'span':candidate['span'],
-            'segment_count':len(transcript['segments']),'checks':'structure-and-timeline','content_confirmed_by_user':True}))
+            'segment_count':len(transcript['segments']),'checks':'structure-and-timeline','selected_by_user':True,'content_confirmed_by_user':choice.get('confirmed') is True}))
     except (OSError,ValueError,OverflowError) as error:
         # A unique, newly-created unpublished folder belongs only to this import.
         shutil.rmtree(folder)

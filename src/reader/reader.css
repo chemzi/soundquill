@@ -22,3 +22,4 @@ body[data-map-design=b] #map-tree{display:grid;grid-template-columns:1fr 1fr;gap
 
 /* End-of-document scroll room lets a short last layer retain its reading anchor. */
 #reader::after{content:'';display:block;height:calc(100vh - 130px);pointer-events:none}.reading-level[data-representation=full] p{white-space:pre-wrap}
+.source-search-open{border:1px solid var(--line);background:transparent;padding:8px 10px;border-radius:6px;margin-bottom:14px;color:var(--muted);font-size:12px}.search-source-result{display:block;width:100%;text-align:left;background:transparent;border:0;border-bottom:1px solid var(--line);padding:14px 0}.search-source-result small{display:block;color:var(--muted);margin-bottom:6px}.search-source-result span{line-height:1.8}#source-search-query{width:100%;padding:10px;border:1px solid var(--line);margin:12px 0;background:var(--paper);color:var(--ink)}

@@ -10,7 +10,7 @@ export default function ApiSettings({request}){
  const externalRequest=useRef(0);
  const [endpoint,setEndpoint]=useState(''),[normalized,setNormalized]=useState(false);
  const [external,setExternal]=useState(null);
- const [expanded,setExpanded]=useState(false),[behavior,setBehavior]=useState({auto_start:true,preanalysis:true,deep_thinking:false,reader_concurrency:2});
+ const [expanded,setExpanded]=useState(false),[behavior,setBehavior]=useState({auto_start:true,preanalysis:true,deep_thinking:false,reader_concurrency:4,adaptive_concurrency:true});
  useEffect(()=>{
   mounted.current=true;
   const load=async()=>{
@@ -19,7 +19,7 @@ export default function ApiSettings({request}){
    try{
     const value=await request('/api/settings/analysis');
     if(!mounted.current||revision!==sequence.current)return;
-    setUrl(value.base_url||DEFAULT_URL);setModel(value.model||DEFAULT_MODEL);setConfigured(value.configured);setApproved(value.configured?!!value.text_upload_approved:true);setBehavior({auto_start:value.auto_start!==false,preanalysis:value.preanalysis!==false,deep_thinking:value.deep_thinking===true,reader_concurrency:value.reader_concurrency??2});
+    setUrl(value.base_url||DEFAULT_URL);setModel(value.model||DEFAULT_MODEL);setConfigured(value.configured);setApproved(value.configured?!!value.text_upload_approved:true);setBehavior({auto_start:value.auto_start!==false,preanalysis:value.preanalysis!==false,deep_thinking:value.deep_thinking===true,reader_concurrency:value.reader_concurrency??4,adaptive_concurrency:value.adaptive_concurrency!==false});
     if(requestId===externalRequest.current)setExternal(value);
     setLimits(loadedLimits(value));editedLimits.current.clear();setRecommended(recommendedLimits(value));setEffective(value.effective_limits||value);setSavedTokens(value.max_output_tokens??null);setFeedback(value.configured?'loaded':'empty');
    }catch{if(mounted.current&&revision===sequence.current)setFeedback('unavailable');}
@@ -40,7 +40,7 @@ export default function ApiSettings({request}){
   try{
    const value=await saveAnalysisSettings(request,{base_url:url.trim(),model:model.trim(),api_key:key,...settingsLimits(limits,editedLimits.current),allow_text_upload:approved,...behavior},state=>{if(mounted.current)setFeedback(state);});
    if(value&&mounted.current)setExternal(value);
-   if(value&&mounted.current){setEndpoint(key&&value.completion_url.includes(key)?'':value.completion_url);setNormalized(value.url_normalized===true);setKey('');setUrl(value.base_url||url.trim());setConfigured(value.configured);setApproved(value.configured?!!value.text_upload_approved:true);setBehavior({auto_start:value.auto_start!==false,preanalysis:value.preanalysis!==false,deep_thinking:value.deep_thinking===true,reader_concurrency:value.reader_concurrency??2});setLimits(loadedLimits(value));editedLimits.current.clear();setRecommended(recommendedLimits(value));setEffective(value.effective_limits||value);setSavedTokens(value.max_output_tokens??null);window.dispatchEvent(new Event('soundquill-api-configured'));}
+   if(value&&mounted.current){setEndpoint(key&&value.completion_url.includes(key)?'':value.completion_url);setNormalized(value.url_normalized===true);setKey('');setUrl(value.base_url||url.trim());setConfigured(value.configured);setApproved(value.configured?!!value.text_upload_approved:true);setBehavior({auto_start:value.auto_start!==false,preanalysis:value.preanalysis!==false,deep_thinking:value.deep_thinking===true,reader_concurrency:value.reader_concurrency??4,adaptive_concurrency:value.adaptive_concurrency!==false});setLimits(loadedLimits(value));editedLimits.current.clear();setRecommended(recommendedLimits(value));setEffective(value.effective_limits||value);setSavedTokens(value.max_output_tokens??null);window.dispatchEvent(new Event('soundquill-api-configured'));}
   }finally{saveLock.current=false;if(mounted.current)setBusy(false);}
  }
  const failed=['failed','unavailable'].includes(feedback);
@@ -66,8 +66,8 @@ export default function ApiSettings({request}){
     <details className="budget-settings"><summary>高级资源限制（可留空）</summary>{resourceFields.map(([name,label,min,max])=><label key={name}>{label}<input name={name} type="number" min={min} max={max} step="1" value={limits[name]} placeholder={`参考 ${recommended[name]}`} onChange={e=>changeLimit(name,e.target.value)}/>{Number.isFinite(effective[name])&&<small>当前生效：{effective[name]}</small>}</label>)}<p className="settings-note">留空继承应用保护；参考数字不会自动填入或保存。已有覆盖值原样保留，只有编辑并清空后保存才移除。资源限制不是费用预算；输入按 UTF-8 字节计量，不是上下文 token。达到保护上限会停止并保留安全部分，不会自动重试。</p></details>
     <p>保存 API 后，当前待处理资料会自动开始文字分析，可能产生服务商费用。音视频保留本机；密钥仅保留在本次服务内存。</p>
     <details className="budget-settings"><summary>自动处理与性能</summary>
-     {[['auto_start','资料就绪后自动开始分析'],['preanalysis','转写时预分析已就绪的开篇'],['deep_thinking','深度思考（DeepSeek V4，等待通常更长）']].map(([name,label])=><label key={name}><input type="checkbox" checked={behavior[name]} onChange={e=>{dirty();setBehavior(v=>({...v,[name]:e.target.checked}));}}/>{label}</label>)}
-     <label>同时请求数<select value={behavior.reader_concurrency} onChange={e=>{dirty();setBehavior(v=>({...v,reader_concurrency:Number(e.target.value)}));}}><option value={2}>2 · 并行</option><option value={1}>1 · 服务限流时</option></select></label>
+     {[['auto_start','资料就绪后自动开始分析'],['preanalysis','转写时预分析已就绪的开篇'],['adaptive_concurrency','遇到限流时暂降并发，成功后逐步恢复'],['deep_thinking','深度思考（DeepSeek V4，等待通常更长）']].map(([name,label])=><label key={name}><input type="checkbox" checked={behavior[name]} onChange={e=>{dirty();setBehavior(v=>({...v,[name]:e.target.checked}));}}/>{label}</label>)}
+     <label>同时请求数<select value={behavior.reader_concurrency} onChange={e=>{dirty();setBehavior(v=>({...v,reader_concurrency:Number(e.target.value)}));}}><option value={2}>2</option><option value={4}>4 · 默认</option><option value={8}>8 · 较多独立任务</option><option value={1}>1 · 服务限流时</option></select></label>
      <label><input type="checkbox" checked={approved} onChange={e=>{dirty();setApproved(e.target.checked);}}/>启用此 API 的文字分析（关闭后保存将停止新请求）</label>
     </details>
     <button className="select" disabled={busy} type="submit">{busy?'正在保存…':'保存分析设置'}</button>

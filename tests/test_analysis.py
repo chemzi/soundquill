@@ -84,6 +84,21 @@ def test_concurrent_idempotency_cancel_and_no_publication(analysis):
     release.set();wait(service,gid);value=service.generation(ids[0],gid);assert value['state']=='cancelled' and value['result'] is None
     events=service.events(ids[0],gid,0);assert events[-1]['type']=='cancelled';assert not any(e['type']=='completed' for e in events)
 
+def test_manual_source_changes_while_queued_at_shared_gate_cannot_send(analysis):
+    from contextlib import ExitStack
+    module,service,client,ids,release,_,calls,_=analysis;release.set();sid=session(client,ids[0])
+    gate=service.request_gate;config=service.configuration()
+    with ExitStack() as stack:
+        for _ in range(config['reader_concurrency']):stack.enter_context(gate.lease(threading.Event()))
+        gid=submit(client,ids[0],sid).json()['generation_id'];run=service.runs[gid]
+        deadline=time.monotonic()+2
+        while not gate.snapshot()['waiting'] and time.monotonic()<deadline:time.sleep(.01)
+        assert gate.snapshot()['waiting']==1 and calls==[]
+        item=module.lookup(ids[0]);item['asr_attempt_id']='new-source-attempt';module.save(item)
+    run['thread'].join(2)
+    assert not run['thread'].is_alive() and calls==[]
+    assert service.generation(ids[0],gid)['state']=='cancelled'
+
 def test_template_snapshot_and_untrusted_transcript(analysis):
     module,service,client,ids,release,entered,calls,_=analysis
     template=client.post('/api/templates',json={'name':'我的角色','body':'只分析提供内容'}).json()

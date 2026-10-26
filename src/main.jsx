@@ -6,9 +6,9 @@ import {invoke,isTauri} from '@tauri-apps/api/core';
 import './style.css';
 import './fluent.css';
 import AnalysisPanel from './AnalysisPanel';
-import AnalysisWorkspace from './AnalysisWorkspace';
+import EvidencePlayer from './EvidencePlayer.jsx';
+import './unified-workspace.css';
 import {SourceReferencesProvider} from './SourceReferenceText.js';
-import {buildSourceReferenceIndex,sourceLocatorLabel} from './source-reference-labels.js';
 import WorkflowPanel from './WorkflowPanel';
 import {CorrectionParts} from './WorkflowContent.js';
 import UnderstandingView from './UnderstandingView.js';
@@ -24,11 +24,11 @@ import StageProgress from './StageProgress';
 import AudioProxyStatus,{proxyActive} from './AudioProxyStatus';
 import ASRRecoveryStatus from './ASRRecoveryStatus';
 import RecentFiles from './RecentFiles';
-import ProductWelcome,{ProductTerms,hasReadProductIntro} from './ProductWelcome';
+import {ProductTerms} from './ProductWelcome';
 import {exportFilename,saveDesktopExport} from './desktop-files.js';
 import {recoveryDeadline,pollRecovery} from './asr-recovery';
 import {engineStatusText} from './engine-status';
-import {protectedFileUrl,subtitleRows} from './subtitle-reading.js';
+import {protectedFileUrl} from './subtitle-reading.js';
 import brandMark from './assets/brand/soundquill-mark.svg';
 import './r7-layout.css';
 import './analysis-reader.css';
@@ -45,28 +45,28 @@ async function authorizedFetch(path,options={},retry=true){await ensureDesktop()
 async function request(path,options){if(path==='/api/health')return readHealth();const res=await authorizedFetch(path,options);const data=await res.json();if(!res.ok)throw Error(typeof data.detail==='string'?data.detail:'请求未成功，请重试。');return data;}
 function clock(s){return `${Math.floor(s/60).toString().padStart(2,'0')}:${Math.floor(s%60).toString().padStart(2,'0')}`;}
 function App(){
- const [readerTools,setReaderTools]=useState(false);
- const [health,setHealth]=useState(null),[file,setFile]=useState(null),[history,setHistory]=useState([]),[job,setJob]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[provider,setProvider]=useState('nano'),[time,setTime]=useState(0),[localUrl,setLocalUrl]=useState('');
- useEffect(()=>setReaderTools(false),[job?.id]);
- const input=useRef(),media=useRef(),workspace=useRef();
- const [welcome,setWelcome]=useState(()=>!hasReadProductIntro()),[terms,setTerms]=useState(false),[fileNotice,setFileNotice]=useState(''),[saveStatus,setSaveStatus]=useState(null);
+ const [panel,setPanel]=useState(null),[toolsVisited,setToolsVisited]=useState(false),[playTarget,setPlayTarget]=useState(null);
+ const readerHost=useRef(null);
+ const [readerRevision,setReaderRevision]=useState(null);
+ const [health,setHealth]=useState(null),[file,setFile]=useState(null),[history,setHistory]=useState([]),[job,setJob]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[provider,setProvider]=useState('nano'),[localUrl,setLocalUrl]=useState('');
+ useEffect(()=>{setPanel(null);setToolsVisited(false);setPlayTarget(null);},[job?.id,job?.asr_attempt_id]);
+ const input=useRef();
+ const [terms,setTerms]=useState(false),[fileNotice,setFileNotice]=useState(''),[saveStatus,setSaveStatus]=useState(null);
  const exportLock=useRef(false);
  const [experimentalCuts,setExperimentalCuts]=useState(false);
- const [sourceTarget,setSourceTarget]=useState(null),[locatedSource,setLocatedSource]=useState(-1),[subtitleChoice,setSubtitleChoice]=useState(null);
+ const [subtitleChoice,setSubtitleChoice]=useState(null);
  const workflowValue=useWorkflow(job,request,authorizedFetch),analysisDestination=useAnalysisDestination(request);
- const [completionIntent,setCompletionIntent]=useState(null);
- const [analysisMode,setAnalysisMode]=useState('default'),[displayCorrections,setDisplayCorrections]=useState(false);
- const [importKind,setImportKind]=useState('media'),[previewAll,setPreviewAll]=useState(false);
- useEffect(()=>{setAnalysisMode('default');setDisplayCorrections(false);setPreviewAll(false);},[job?.id,job?.asr_attempt_id]);
+ const [analysisMode,setAnalysisMode]=useState('manual');
+ const [importKind,setImportKind]=useState('media');
+ useEffect(()=>{setAnalysisMode('manual');setReaderRevision(null);},[job?.id,job?.asr_attempt_id]);
  const resumeLock=useRef(false),jobIdentity=useRef(null),jobAttempt=useRef(null),recoveryWatch=useRef(null),viewEpoch=useRef(0);
  jobIdentity.current=job?.id;
  jobAttempt.current=job?.asr_attempt_id;
  const [resumeInfo,setResumeInfo]=useState(null),[resuming,setResuming]=useState(false),[recoveryPaused,setRecoveryPaused]=useState(false),[viewGeneration,setViewGeneration]=useState(0);
- function invalidateView(){viewEpoch.current++;setViewGeneration(viewEpoch.current);setCompletionIntent(null);}
- const [transcriptQuery,setTranscriptQuery]=useState(''),[mediaError,setMediaError]=useState(false),[duration,setDuration]=useState(0);
+ function invalidateView(){viewEpoch.current++;setViewGeneration(viewEpoch.current);}
+ const duration=Number(job?.duration??job?.transcript?.duration)||0;
  const [readingLayout,setReadingLayout]=useState(null);
  useEffect(()=>{let alive=true;setReadingLayout(null);if(job?.state!=='completed')return;const id=job.id,attempt=job.asr_attempt_id;request(`/api/jobs/${id}/subtitles`).then(value=>{if(alive&&jobIdentity.current===id&&jobAttempt.current===attempt)setReadingLayout(value);}).catch(()=>{if(alive)setReadingLayout({status:'unavailable',cues:[],warnings:['按句字幕暂不可用，原始字幕仍保留。']});});return()=>{alive=false;};},[job?.id,job?.asr_attempt_id,job?.state]);
- useEffect(()=>{setMediaError(false);setDuration(0);setTranscriptQuery('');setLocatedSource(-1);},[job?.id,file]);
  const [session,setSession]=useState('');
  const [checking,setChecking]=useState(false);
  const healthEpoch=useRef(0);
@@ -78,7 +78,7 @@ function App(){
  useEffect(()=>{const epoch=healthEpoch.current;request('/api/health').then(value=>{if(epoch===healthEpoch.current)setHealth(value);}).catch(e=>{if(epoch===healthEpoch.current)setHealth({ready:false,error:isTauri()?e.message:'本地服务尚未启动。请运行启动脚本。'});});request('/api/jobs').then(value=>{if(epoch===healthEpoch.current)setHistory(value);}).catch(e=>{if(isTauri()&&epoch===healthEpoch.current)setError(e.message);});},[]);
  useEffect(()=>{setLocalUrl('');if(!(file instanceof Blob))return;const url=URL.createObjectURL(file);setLocalUrl(url);return()=>URL.revokeObjectURL(url);},[file]);
  useEffect(()=>{if(!job||job.state==='failed'&&job.asr_recovery?.status==='checking')return;let mounted=true,timer,requestTimer,controller;const id=job.id,epoch=viewEpoch.current;async function refresh(){controller=new AbortController();requestTimer=setTimeout(()=>controller.abort(),2500);try{const value=await request(`/api/jobs/${id}`,{signal:controller.signal});if(mounted&&viewEpoch.current===epoch&&jobIdentity.current===id){setJob(value);if(active&&['completed','failed','cancelled'].includes(value.state))request('/api/jobs').then(setHistory);}}catch(e){if(mounted&&viewEpoch.current===epoch&&jobIdentity.current===id)setError(e.name==='AbortError'?'本地状态读取超时，请重新选择任务或检查本地服务。':e.message);}finally{clearTimeout(requestTimer);if(mounted&&viewEpoch.current===epoch&&(active||proxyPending))timer=setTimeout(refresh,700);}}refresh();return()=>{mounted=false;clearTimeout(timer);clearTimeout(requestTimer);controller?.abort();};},[job?.id,active,proxyPending,job?.asr_recovery?.status,viewGeneration]);
- function choose(next){if(active||busy)return;if(!next)return;if(!/\.(mp4|mkv|mov|mp3|wav)$/i.test(next.name)){setError('请选择 MP4、MKV、MOV、MP3 或 WAV。');return;}invalidateView();setFile(next);setSubtitleChoice(null);setLocatedSource(-1);setExperimentalCuts(false);setJob(null);setError('');setTime(0);}
+ function choose(next){if(active||busy)return;if(!next)return;if(!/\.(mp4|mkv|mov|mp3|wav)$/i.test(next.name)){setError('请选择 MP4、MKV、MOV、MP3 或 WAV。');return;}invalidateView();setFile(next);setSubtitleChoice(null);setExperimentalCuts(false);setJob(null);setError('');}
  async function chooseFromDisk(){if(active||busy)return;if(!isTauri()){input.current?.click();return;}try{const selected=await invoke('native_pick_media');if(selected?.status==='selected')choose({name:selected.name,nativePath:selected.path});}catch(error){setError(String(error?.message||error));}}
  function removeHistory(id){setHistory(items=>items.filter(item=>item.id!==id));if(jobIdentity.current===id){invalidateView();setJob(null);setFile(null);setSaveStatus(null);}}
  async function start(){setBusy(true);setError('');try{
@@ -90,62 +90,71 @@ function App(){
  useEffect(()=>{setResumeInfo(null);if(!job||!['failed','cancelled'].includes(job.state))return;let mounted=true;const id=job.id,attempt=job.asr_attempt_id,epoch=viewEpoch.current;request(`/api/jobs/${id}/resume-info`).then(value=>{if(mounted&&viewEpoch.current===epoch&&jobIdentity.current===id&&jobAttempt.current===attempt)setResumeInfo(value);}).catch(()=>{});return()=>{mounted=false;};},[job?.id,job?.asr_attempt_id,job?.state,job?.asr_recovery?.status,job?.asr_recovery?.can_start_new_task,viewGeneration]);
  async function resume(){if(resumeLock.current||!job)return;invalidateView();const epoch=viewEpoch.current;resumeLock.current=true;setResuming(true);const id=job.id;try{const value=await request(`/api/jobs/${id}/resume`,{method:'POST'});if(viewEpoch.current===epoch&&jobIdentity.current===id){invalidateView();setJob(value);setError('');}request('/api/jobs').then(setHistory);}catch(e){if(viewEpoch.current===epoch&&jobIdentity.current===id)setError(e.message);}finally{resumeLock.current=false;setResuming(false);}}
  async function refreshRecovery(){const id=job.id,attempt=job.asr_attempt_id,epoch=viewEpoch.current;try{const value=await request(`/api/jobs/${id}`);if(viewEpoch.current===epoch&&jobIdentity.current===id&&jobAttempt.current===attempt&&value.asr_attempt_id===attempt)setJob(value);}catch(e){if(viewEpoch.current===epoch)setError(e.message);}}
- async function startSummary(){try{setJob(await request(`/api/jobs/${job.id}/summary`,{method:'POST'}));setError('');}catch(e){setError(e.message);}}
  async function cancelSummary(){try{setJob(await request(`/api/jobs/${job.id}/summary/cancel`,{method:'POST'}));}catch(e){setError(e.message);}}
  useEffect(()=>{if(!job||!['queued','running','cancelling'].includes(job.summary_status))return;const timer=setInterval(()=>request(`/api/jobs/${job.id}`).then(setJob).catch(e=>setError(e.message)),700);return()=>clearInterval(timer);},[job?.id,job?.summary_status]);
- function seek(target,{play=false}={}){workspace.current?.revealSource();setDisplayCorrections(false);const index=typeof target==='string'?segments.findIndex(s=>s.segment_id===target):segments.findIndex(s=>Number.isFinite(s.start)&&s.start<=target&&target<s.end);const start=typeof target==='string'?segments[index]?.start:target;if(media.current&&Number.isFinite(start)){media.current.currentTime=start;if(play)media.current.play().catch(()=>setError('播放未能开始，请使用播放器继续回听。'));}setTranscriptQuery('');setLocatedSource(index);if(index>=600)setPreviewAll(true);setSourceTarget({jobId:job?.id,index});}
- useEffect(()=>{if(!sourceTarget||sourceTarget.jobId!==job?.id)return;const frame=requestAnimationFrame(()=>{const cue=document.getElementById(`source-cue-${sourceTarget.index}`);cue?.scrollIntoView({block:'nearest',behavior:'auto'});cue?.focus({preventScroll:true});setSourceTarget(null);});return()=>cancelAnimationFrame(frame);},[sourceTarget,job?.id,transcriptQuery,previewAll]);
+ function seek(target,{play=false}={}){if(!readerRevision){setError('完整来源仍在加载，请稍后定位。');return;}const segment=typeof target==='string'?segments.find(s=>s.segment_id===target):segments.find(s=>Number.isFinite(s.start)&&s.start<=target&&target<s.end);
+  if(!segment){setError('来源已变化或引用没有可定位的原段，未跳转。');return;}
+  if(!textSource&&Number.isFinite(segment.start)&&segment.start>=0)setPlayTarget({projectId:job.id,attemptId:job.asr_attempt_id??null,sourceRevision:readerRevision,segmentId:segment.segment_id,start:segment.start,end:segment.end,play});
+  else{if(readerHost.current?.locateSegment(segment.segment_id))setPanel(null);else setError('原文定位暂不可用，请待完整来源加载。');}
+ }
  async function download(ext,original=false){if(exportLock.current||!job)return;exportLock.current=true;setSaveStatus({status:'saving'});try{const reading=!original&&['srt','vtt'].includes(ext)&&readingLayout?.status==='ready',approximate=reading&&readingLayout.approximate;if(isTauri()){const result=await saveDesktopExport({fetcher:authorizedFetch,invoke,id:job.id,name:job.name,extension:ext,reading,approximate});setSaveStatus(result.status==='saved'?result:null);}else{const response=await authorizedFetch(`/api/jobs/${job.id}/export/${ext}${reading?'?layout=reading':''}`);if(!response.ok)throw Error('无法生成导出文件，请检查任务状态。');const url=URL.createObjectURL(await response.blob());const anchor=document.createElement('a');anchor.href=url;anchor.download=exportFilename(job.name,ext,{reading,approximate});anchor.click();setTimeout(()=>URL.revokeObjectURL(url),10000);setSaveStatus(null);setFileNotice("已交给浏览器下载，请查看浏览器下载列表。");}}catch(error){setSaveStatus({status:'error',message:String(error?.message||error)});}finally{exportLock.current=false;}}
  async function revealExport(){try{await invoke('native_reveal_file',{path:saveStatus.path});}catch(error){setSaveStatus(value=>({...value,status:'error',message:'文件已保存，但打开文件夹失败：'+String(error?.message||error)}));}}
  function fileUrl(path){return protectedFileUrl(API,path,session);}
  const stableProgress=job&&workflowValue.progress?.job_id===job.id&&workflowValue.progress.attempt_id===(job.asr_attempt_id??null)&&workflowValue.progress.stable===true?workflowValue.progress:null;
  const segments=sourceSegments(job,stableProgress);
- const referenceIndex=React.useMemo(()=>buildSourceReferenceIndex(segments),[segments]);
  const textSource=job?.input_source?.kind==='text';
- const readingRows=subtitleRows(segments,displayCorrections?null:readingLayout,{query:transcriptQuery,previewAll});
- const showWorkflow=active||analysisMode==='workflow'||analysisMode!=='manual'&&workflowValue.workflow?.armed;
  const source=job?fileUrl(`/api/jobs/${job.id}/media`):localUrl;
  const continuous=job?.state==='completed'&&segments.length>0;
- const readerMode=continuous&&!readerTools;
- return <SourceReferencesProvider segments={segments}><div className={(job?'shell sq-paper sq-mature is-workbench':'shell sq-paper sq-mature')+(readerMode?' sq-reading-mode':'')}>
-  <aside className="library-sidebar" aria-label="内容与设置">
+
+ return <SourceReferencesProvider segments={segments}><div className={(job?'shell sq-paper sq-mature is-workbench':'shell sq-paper sq-mature')+(continuous?' sq-reading-mode':'')+' unified-workspace'}>
+  <aside className="library-sidebar" aria-label="文件与设置" hidden={continuous&&panel!=='files'} inert={continuous&&panel!=='files'?true:undefined}>
+   {continuous&&<button className="drawer-close" onClick={()=>{setPanel(null);readerHost.current?.resume();}}>关闭文件与设置 ×</button>}
    <div className="brand"><img src={brandMark} className="brand-mark" alt=""/><div>听见<small>SoundQuill</small></div></div>
    <div className="local">从内容到理解</div>
-    <button className="new" disabled={active||busy} onClick={()=>{invalidateView();setJob(null);setFile(null);setExperimentalCuts(false);setImportKind('media');setError('');}}><Icon name="add"/>导入音视频</button>
-    <button className="select" disabled={active||busy} onClick={()=>{invalidateView();setJob(null);setFile(null);setExperimentalCuts(false);setImportKind('text');setError('');}}>导入字幕/文本</button>
+    <button className="new" disabled={active||busy} onClick={()=>{invalidateView();setJob(null);setFile(null);setExperimentalCuts(false);setImportKind('media');setPanel(null);setError('');}}><Icon name="add"/>导入内容</button>
    <div className="label">最近文件</div>
-   <RecentFiles items={history} currentId={job?.id} active={active} busy={busy||saveStatus?.status==='saving'} stageLabels={stages} onSelect={h=>{if(!active){invalidateView();setJob(h);setFile(null);setExperimentalCuts(false);setTime(0);setError('');setFileNotice('');setSaveStatus(null);}}} onRemoved={removeHistory} onNotice={setFileNotice} request={request} invoke={invoke} desktop={isTauri()}/>
+   <RecentFiles items={history} currentId={job?.id} active={active} busy={busy||saveStatus?.status==='saving'} stageLabels={stages} onSelect={h=>{if(!active){invalidateView();setJob(h);setFile(null);setExperimentalCuts(false);setError('');setFileNotice('');setSaveStatus(null);}}} onRemoved={removeHistory} onNotice={setFileNotice} request={request} invoke={invoke} desktop={isTauri()}/>
    <div className="sidebar-settings">{trialBuild&&<TrialEngineSetup request={request} onConfigured={recheckEngine} health={health}/>}<ApiSettings request={request}/><StorageSettings request={request}/></div>
    <button className="sidebar-help" onClick={()=>setTerms(true)}>使用说明</button>
+
+   {continuous&&<section className="file-details" aria-label="当前文件与导出">   <div className="task-heading"><div><h1 title={job.name}>{job.name}</h1><p>{job.input_boundary_policy==='pause-safe-v1'?'按停顿分段 · ':''}{stages[job.stage]||job.stage}{segments.length>0?` · ${segments.length} 条原文`:''}{duration>0?` · ${clock(duration)}`:''}{job.elapsed_s?` · 已用 ${job.elapsed_s.toFixed(1)} 秒`:''}</p></div><div className="task-actions">{active&&<button className="select" disabled={job.state==='cancelling'} onClick={cancel}>{job.state==='cancelling'?'正在停止…':'取消转写'}</button>}{job.state==='completed'&&<div className="exports">{['txt','srt','vtt'].map(ext=><button className="select" disabled={saveStatus?.status==="saving"||!job.exports.includes(ext)} key={ext} onClick={()=>download(ext)}>{ext.toUpperCase()}{['srt','vtt'].includes(ext)&&readingLayout&&readingLayout.status!=='ready'?'（原段）':''}<Icon name="arrow_download"/></button>)}<details className="legacy-summary"><summary>导出与字幕详情</summary>{job.exports.includes('json')&&<button className="select" onClick={()=>download('json',true)}>原始 JSON</button>}{['srt','vtt'].filter(ext=>job.exports.includes(ext)).map(ext=><button className="select" key={ext} onClick={()=>download(ext,true)}>原始 {ext.toUpperCase()}</button>)}{readingLayout?.warnings?.map((warning,index)=><p key={index}>{warning}</p>)}<p>按句字幕保留原文段引用。近似时间的下载文件名会标注“近似时间”。</p></details></div>}</div></div>
+   {job.input_source?.kind==='media-subtitle'&&<p className="notice">文字来源：{job.input_source.label} · {job.input_source.language} · 已跳过 ASR。字幕时间与原声是否一致仍需回听核对。</p>}
+   {active&&<StageProgress label={stages[job.stage]||'正在处理'} completed={job.progress?.completed_chunks} total={job.progress?.total_chunks} stopping={job.state==='cancelling'}/>}
+   <AudioProxyStatus value={job.audio_proxy} onCancel={!active?cancel:undefined}/>
+    <ASRRecoveryStatus job={job} paused={recoveryPaused} onRefresh={refreshRecovery}/>{resumeInfo?.available&&<div className="notice"><p>{resumeInfo.message}{resumeInfo.legacy_unrecoverable_chunks>0?` 旧版本有 ${resumeInfo.legacy_unrecoverable_chunks} 段未落盘，不能恢复文字。`:''}</p><button className="select" disabled={resuming||!health?.ready||job.asr_recovery?.can_start_new_task===false} onClick={resume}>{resuming?'正在继续…':resumeInfo.durable_chunks>0?`继续剩余转写（保留 ${resumeInfo.durable_chunks} 段）`:resumeInfo.audio_available?'复用音轨重新识别':'重新检查转写'}</button></div>}{job.warnings?.map(w=><div className="notice" key={w}>{w}</div>)}
+</section>}
   </aside>
-  <main><header className="app-toolbar">{continuous&&<button className="reader-workspace-toggle" onClick={()=>setReaderTools(v=>!v)}>{readerTools?'返回连续阅读位置':'文件 / 工具'}</button>}<span>{health?.build_commit&&<small title={health.build_commit}>阅读版 {health.build_commit.slice(0,7)} · </small>}内容工作台 <span className="slash">/</span> {job?'转写与理解':'导入音视频'}</span><span className="chip" aria-label="本地引擎配置状态" title="仅表示引擎配置检查结果；是否允许转写以任务安全状态为准。">{engineStatusText(health)}</span></header>
-  {continuous&&<div hidden={!readerMode}><ReaderApp key={job.id+':'+job.asr_attempt_id} job={job} request={request} onTools={()=>{setReaderTools(true);setAnalysisMode('manual');}} onListen={start=>{setReaderTools(true);requestAnimationFrame(()=>seek(start,{play:true}));}}/></div>}
-  <div hidden={readerMode}>
-  {(error||health&&!health.ready)&&<div className="alert" role="alert">{error||health.error}{health&&!health.ready&&<><p>{health.service_ready?'文字服务已连接，可导入字幕/文本并配置在线分析。本地转写暂不可用。':'本地服务尚未连接，请检查启动状态。'} 重新检测不会发送分析文字。</p><button className="select" disabled={checking||busy} onClick={recheckEngine}>{checking?'正在重新检测…':'重新检测本地转写'}</button></>}</div>}
+  <main>
+  {!continuous&&<header className="app-toolbar"><span>{health?.build_commit&&<small title={health.build_commit}>阅读版 {health.build_commit.slice(0,7)} · </small>}听见</span><span className="chip">{engineStatusText(health)}</span></header>}
+  {(error||!continuous&&importKind==='media'&&health&&!health.ready)&&<div className="alert" role="alert">{error||health.error}{error&&<button className="text-action" onClick={()=>setError('')}>收起提示</button>}{health&&!health.ready&&<><p>{health.service_ready?'文字服务已连接，可导入字幕/文本并配置在线分析。本地转写暂不可用。':'本地服务尚未连接，请检查启动状态。'} 重新检测不会发送分析文字。</p><button className="select" disabled={checking||busy} onClick={recheckEngine}>{checking?'正在重新检测…':'重新检测本地转写'}</button></>}</div>}
   {fileNotice&&<div className="export-feedback" role="status">{fileNotice}<button className="text-action" onClick={()=>setFileNotice('')}>关闭</button></div>}
   {saveStatus&&<div className={`export-feedback ${saveStatus.status}`} role={saveStatus.status==='error'?'alert':'status'}>{saveStatus.status==='saving'?'正在保存…':saveStatus.status==='saved'?<><span>已保存</span><span className="export-feedback-path">{saveStatus.path}</span><button className="select" onClick={revealExport}>打开文件夹</button></>:saveStatus.message}</div>}
-  {!job?importKind==='text'?<SubtitleImport request={request} destination={analysisDestination} onImported={(value,warning)=>{invalidateView();setJob(value);setError(warning);setTime(0);request('/api/jobs').then(setHistory);}}/>:<>
+  {!job?<><div className="import-kind" role="group" aria-label="内容类型"><button aria-pressed={importKind==='media'} onClick={()=>setImportKind('media')}>视频 / 音频</button><button aria-pressed={importKind==='text'} onClick={()=>setImportKind('text')}>字幕 / 文本</button></div>{importKind==='text'?<SubtitleImport request={request} destination={analysisDestination} onImported={(value,warning)=>{invalidateView();setJob(value);setError(warning);request('/api/jobs').then(setHistory);}}/>:<>
    <section className="intro"><div className="eyebrow">内容工作台</div><h1>看懂一份内容，从这里开始</h1><p>转写、阅读要点，随时回到原文。</p></section>
    <div className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();choose(e.dataTransfer.files[0]);}}><div className="drop-icon"><Icon name="document"/></div><h2>{file?file.name:'将音视频放到这里'}</h2><p>{file?`${Number.isFinite(file.size)?(file.size/1024/1024).toFixed(1)+' MB · ':''}准备就绪`:'拖入文件，或从电脑选择一份内容。'}</p><button className="select" disabled={busy} onClick={chooseFromDisk}>{file?'换一份内容':'选择文件'}</button><input ref={input} type="file" accept=".mp4,.mkv,.mov,.mp3,.wav" hidden onChange={e=>choose(e.target.files[0])}/><div className="formats">MP4 · MKV · MOV · MP3 · WAV</div></div>
    {file&&<SubtitleChoice path={file.nativePath} request={request} onChange={setSubtitleChoice} disabled={busy}/>}
-<div className="bottom-row"><label>转写方式<select value={provider} onChange={e=>{setProvider(e.target.value);if(e.target.value!=='nano')setExperimentalCuts(false);}}><option value="nano">中文与真实字幕 · Nano</option><option value="sensevoice">快速文字 · SenseVoice（无字幕）</option></select></label><button className="primary" disabled={!file||busy||(subtitleChoice?.mode==='subtitle'?!subtitleChoice.ready||!health?.service_ready:!health?.ready||file?.nativePath&&subtitleChoice?.mode!=='asr')} onClick={start}>{busy?'正在导入…':subtitleChoice?.mode==='subtitle'?'使用字幕开始阅读':'开始本地识别'}<Icon name="chevron_right"/></button></div>
+<div className="bottom-row"><label>转写方式<select value={provider} onChange={e=>{setProvider(e.target.value);if(e.target.value!=='nano')setExperimentalCuts(false);}}><option value="nano">中文与真实字幕 · Nano</option><option value="sensevoice">快速文字 · SenseVoice（无字幕）</option></select></label><button className="primary" disabled={!file||busy||(subtitleChoice?.mode==='subtitle'?!subtitleChoice.ready||!health?.service_ready:!health?.ready||file?.nativePath&&subtitleChoice?.mode!=='asr')} onClick={start}>{busy?'正在导入…':subtitleChoice?.mode==='subtitle'?(subtitleChoice.warning?'仍使用有提示字幕并阅读':'使用字幕开始阅读'):'开始本地识别'}<Icon name="chevron_right"/></button></div>
    {trialBuild&&<details className="legacy-summary" aria-label="转写选项"><summary>转写选项</summary><label><input type="checkbox" checked={experimentalCuts} disabled={busy||provider!=='nano'} onChange={e=>setExperimentalCuts(e.target.checked)}/>按停顿分段</label><p>仅用于本次 Nano 转写。完成后显示全文。</p></details>}
    <div className="promise"><span>本地转写</span><span>可靠时间轴</span><span>多格式导出</span></div>
-  </>:<>
+</>}</>:continuous?<ReaderApp ref={readerHost} key={job.id+':'+job.asr_attempt_id} job={job} request={request} onSourceRevision={setReaderRevision} onFiles={()=>setPanel('files')} onTools={()=>{setToolsVisited(true);setAnalysisMode('manual');setPanel('questions');}} onListen={target=>{if(target.projectId===jobIdentity.current&&target.attemptId===(jobAttempt.current??null))setPlayTarget({...target,play:true});}}/>:<section className="processing-document" aria-label="当前内容处理">
    <div className="task-heading"><div><h1 title={job.name}>{job.name}</h1><p>{job.input_boundary_policy==='pause-safe-v1'?'按停顿分段 · ':''}{stages[job.stage]||job.stage}{segments.length>0?` · ${segments.length} 条原文`:''}{duration>0?` · ${clock(duration)}`:''}{job.elapsed_s?` · 已用 ${job.elapsed_s.toFixed(1)} 秒`:''}</p></div><div className="task-actions">{active&&<button className="select" disabled={job.state==='cancelling'} onClick={cancel}>{job.state==='cancelling'?'正在停止…':'取消转写'}</button>}{job.state==='completed'&&<div className="exports">{['txt','srt','vtt'].map(ext=><button className="select" disabled={saveStatus?.status==="saving"||!job.exports.includes(ext)} key={ext} onClick={()=>download(ext)}>{ext.toUpperCase()}{['srt','vtt'].includes(ext)&&readingLayout&&readingLayout.status!=='ready'?'（原段）':''}<Icon name="arrow_download"/></button>)}<details className="legacy-summary"><summary>导出与字幕详情</summary>{job.exports.includes('json')&&<button className="select" onClick={()=>download('json',true)}>原始 JSON</button>}{['srt','vtt'].filter(ext=>job.exports.includes(ext)).map(ext=><button className="select" key={ext} onClick={()=>download(ext,true)}>原始 {ext.toUpperCase()}</button>)}{readingLayout?.warnings?.map((warning,index)=><p key={index}>{warning}</p>)}<p>按句字幕保留原文段引用。近似时间的下载文件名会标注“近似时间”。</p></details></div>}</div></div>
    {job.input_source?.kind==='media-subtitle'&&<p className="notice">文字来源：{job.input_source.label} · {job.input_source.language} · 已跳过 ASR。字幕时间与原声是否一致仍需回听核对。</p>}
    {active&&<StageProgress label={stages[job.stage]||'正在处理'} completed={job.progress?.completed_chunks} total={job.progress?.total_chunks} stopping={job.state==='cancelling'}/>}
    <AudioProxyStatus value={job.audio_proxy} onCancel={!active?cancel:undefined}/>
     <ASRRecoveryStatus job={job} paused={recoveryPaused} onRefresh={refreshRecovery}/>{resumeInfo?.available&&<div className="notice"><p>{resumeInfo.message}{resumeInfo.legacy_unrecoverable_chunks>0?` 旧版本有 ${resumeInfo.legacy_unrecoverable_chunks} 段未落盘，不能恢复文字。`:''}</p><button className="select" disabled={resuming||!health?.ready||job.asr_recovery?.can_start_new_task===false} onClick={resume}>{resuming?'正在继续…':resumeInfo.durable_chunks>0?`继续剩余转写（保留 ${resumeInfo.durable_chunks} 段）`:resumeInfo.audio_available?'复用音轨重新识别':'重新检查转写'}</button></div>}{job.warnings?.map(w=><div className="notice" key={w}>{w}</div>)}
-   <AnalysisWorkspace key={job.id} ref={workspace} analysisAvailable={job.state==='completed'&&segments.length>0} analysisTools={job.state==='completed'&&segments.length>0&&<><button className="select" onClick={()=>setAnalysisMode(showWorkflow?'manual':'workflow')}>{showWorkflow?'手动问答':'自动阶段'}</button>{showWorkflow&&<button className="select" disabled={!!completionIntent||!analysisDestination?.configured||!analysisDestination.text_upload_approved} onClick={()=>{setCompletionIntent({projectId:job.id,id:crypto.randomUUID()});setAnalysisMode('manual');}}>生成总述与知识图</button>}</>}>
-    <section className="reading-column" aria-label="媒体与原文">
-     {!textSource&&<div className="player"><div className="player-label"><span><Icon name="video"/>{job.input_preparation?.strategy?.mode==='mp4-audio-duration-wrap32-zero-origin-v1'?'完整恢复副本':'原始内容'}</span><small>{readingLayout?.approximate?'字幕时间为近似值':'本地播放'}</small></div><video ref={media} src={source} crossOrigin="anonymous" controls preload="metadata" onLoadedMetadata={e=>{if(Number.isFinite(e.currentTarget.duration))setDuration(e.currentTarget.duration);}} onError={()=>setMediaError(true)} onTimeUpdate={e=>setTime(e.currentTarget.currentTime)} key={job.id+'-'+(job.input_preparation?.preparation_id||'original')}><track key={job.id+'-'+readingLayout?.status} kind="subtitles" src={job.exports?.includes('vtt')?fileUrl(`/api/jobs/${job.id}/export/vtt${readingLayout?.status==='ready'?'?layout=reading':''}`):undefined} srcLang="zh" label={readingLayout?.approximate?'中文（近似时间）':'中文'} default/></video>{mediaError?<p className="media-warning" role="status">暂时无法播放媒体。请检查文件，或继续阅读原文。</p>:<p>点击原文或引用时间，回到那一句。</p>}</div>}
-     <div className="transcript">{locatedSource>=0&&!textSource&&Number.isFinite(segments[locatedSource]?.start)&&<button className="select replay-source" onClick={()=>seek(segments[locatedSource].start,{play:true})}>回听定位片段 · {clock(segments[locatedSource].start)}</button>}<div className="transcript-toolbar"><h2>{displayCorrections?'已接受纠错 · 展示层':readingLayout?.status==='ready'?'原文 · 按句阅读':'原始转写'}</h2>{segments.length>0&&<label className="transcript-search"><Icon name="search"/><input aria-label="搜索转写原文" placeholder="在原文中搜索…" value={transcriptQuery} onChange={e=>setTranscriptQuery(e.target.value)}/></label>}{workflowValue.corrections?.view?.length>0&&<button className="select" onClick={()=>setDisplayCorrections(value=>!value)}>{displayCorrections?'恢复原文视图':'查看已接受纠错'}</button>}</div>{readingLayout?.approximate&&<small role="status">字幕时间按原段时长比例近似分配。</small>}{active&&<p className="notice">已保存的原文 {stableProgress?.stable_char_count??0} 字{workflowValue.progress?.finishing?' · 等待正式全文。':''}</p>}{stableProgress?.analysis_source_status==="unavailable"&&<p className="notice" role="status">来源段暂不可用于分析，已确认文字仍可阅读。</p>}<div className="transcript-lines">{segments.length?readingRows.map(s=><button id={s.anchor_id} key={s.row_id} title={sourceLocatorLabel(s.parent,referenceIndex)} className={`cue${time>=s.start&&time<s.end?' current':''}${s.parent_index===locatedSource?' located':''}`} onClick={()=>seek(Number.isFinite(s.start)?s.start:s.parent.segment_id,{play:true})}><time>{Number.isFinite(s.start)?clock(s.start):`片段 ${s.parent_index+1}`}</time><p>{displayCorrections?<CorrectionParts segment={s.parent} view={workflowValue.corrections?.view}/>:s.text}</p></button>):(job.transcript?.text||stableProgress?.text)?<p className="plain-text">{job.transcript?.text||stableProgress.text}</p>:<div className="empty-result">{active?'等待可用原文…':'尚无可用原文，请检查任务状态。'}</div>}{segments.length>600&&!previewAll&&!transcriptQuery&&<button className="select" onClick={()=>setPreviewAll(true)}>当前预览600条 · 显示全部 {segments.length} 条（全文分析不受预览限制）</button>}{segments.length>0&&!segments.some(s=>s.text.includes(transcriptQuery))&&<p className="empty-search">没有找到匹配的原文。</p>}</div></div>
-     {(job.summary?.points?.length>0||['queued','running','cancelling'].includes(job.summary_status))&&<details className="legacy-summary"><summary>历史摘要</summary>{['queued','running','cancelling'].includes(job.summary_status)&&<button className="select" onClick={cancelSummary}>取消旧摘要</button>}{job.summary?.points?.length>0&&<UnderstandingView result={job.summary} seek={seek} scope="unknown" label="历史摘要"/>}</details>}
-    </section>
-    <section className="conversation-column" aria-label="基于原文的分析">{showWorkflow?<WorkflowPanel key={job.id} job={job} value={workflowValue} destination={analysisDestination} seek={seek}/>:job.state==='completed'&&segments.length>0?<AnalysisPanel key={job.id} completionIntent={completionIntent?.projectId===job.id?completionIntent:null} onCompletionConsumed={id=>setCompletionIntent(current=>current?.id===id?null:current)} projectId={job.id} request={request} authorizedFetch={authorizedFetch} seek={seek} onAnalysisStart={()=>workspace.current?.readAnalysis()}/>:<div className="analysis-placeholder"><h2>与 AI 对话</h2><p>完成带可靠时间段的转写后，即可总结、分析与核对内容。</p></div>}</section>
-   </AnalysisWorkspace>
-  </>}
-  </div></main>{welcome&&<ProductWelcome onClose={()=>setWelcome(false)}/>} {terms&&<ProductTerms onClose={()=>setTerms(false)}/>}</div></SourceReferencesProvider>;
+
+   {stableProgress?.text&&<section className="partial-source"><h2>已保存原文 · 尚未完成</h2><p className="plain-text">{stableProgress.text}</p></section>}
+   <button className="select" onClick={()=>{setToolsVisited(true);setPanel('questions');}}>查看预分析与历史</button>
+  </section>}
+  </main>
+  {job&&toolsVisited&&<aside className="question-drawer" hidden={panel!=='questions'} inert={panel!=='questions'?true:undefined} aria-label="问答与历史分析"><header><h2>问答与历史分析</h2><button onClick={()=>{setPanel(null);readerHost.current?.resume();}}>收起 ×</button></header><nav><button aria-pressed={analysisMode==='manual'} onClick={()=>setAnalysisMode('manual')}>问答 / 摘要</button><button aria-pressed={analysisMode!=='manual'} onClick={()=>setAnalysisMode('workflow')}>预分析 / 纠错记录</button></nav>
+   {continuous&&<div hidden={analysisMode!=='manual'}><AnalysisPanel key={job.id} projectId={job.id} request={request} authorizedFetch={authorizedFetch} seek={seek}/></div>}
+   <div hidden={analysisMode==='manual'&&continuous}><WorkflowPanel key={job.id} job={job} value={workflowValue} destination={analysisDestination} seek={seek}/>{workflowValue.corrections?.view?.length>0&&<details className="accepted-corrections"><summary>已接受纠错的展示文本（原始来源不变）</summary>{segments.map(segment=><p key={segment.segment_id}><CorrectionParts segment={segment} view={workflowValue.corrections.view}/></p>)}</details>}</div>
+   {['queued','running','cancelling'].includes(job.summary_status)&&<button onClick={cancelSummary}>取消历史摘要任务</button>}
+   {job.summary?.points?.length>0&&<details><summary>已保存的历史摘要</summary><UnderstandingView result={job.summary} seek={seek} scope="unknown" label="历史摘要"/></details>}
+  </aside>}
+  {job&&playTarget&&<EvidencePlayer sourceRevision={readerRevision} job={job} target={playTarget} src={source} track={job.exports?.includes('vtt')?fileUrl(`/api/jobs/${job.id}/export/vtt${readingLayout?.status==='ready'?'?layout=reading':''}`):undefined} onClose={()=>{setPlayTarget(null);readerHost.current?.resume();}}/>}
+  {continuous&&panel==='files'&&<button className="file-drawer-backdrop" aria-label="收起文件与设置" onClick={()=>{setPanel(null);readerHost.current?.resume();}}/>}
+  {terms&&<ProductTerms onClose={()=>setTerms(false)}/>}</div></SourceReferencesProvider>;
 }
 createRoot(document.getElementById('root')).render(<App/>);

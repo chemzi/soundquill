@@ -42,7 +42,8 @@ def test_real_ffmpeg_discovers_sidecar_and_embedded_without_asr(media,tmp_path):
     candidate=discover(embedded,lambda name:name)['candidates'][0]
     assert candidate['usable'] and candidate['language']=='zho' and candidate['segments']==2
 
-def test_actual_import_routes_require_confirmation_and_never_launch_asr(analysis,media,monkeypatch):
+@pytest.mark.parametrize('selection',['legacy-confirmed','use-subtitle'])
+def test_actual_import_routes_require_selection_and_never_launch_asr(analysis,media,monkeypatch,selection):
     module,service,client,*_=analysis
     media.with_suffix('.srt').write_text(SRT,encoding='utf-8')
     def forbidden(*args,**kwargs):raise AssertionError('ASR/model may not run on subtitle path')
@@ -55,10 +56,13 @@ def test_actual_import_routes_require_confirmation_and_never_launch_asr(analysis
     choice={'id':candidate['id'],'sha256':candidate['sha256'],'media_identity':preview['media_identity']}
     payload={'path':str(media),'subtitle':choice}
     assert client.post('/api/jobs/import-media',json=payload).status_code==400
-    choice['confirmed']=True
+    if selection=='legacy-confirmed':choice['confirmed']=True
+    else:choice['selection']=selection
     response=client.post('/api/jobs/import-media',json=payload)
     assert response.status_code==200,response.text
     job=response.json();assert job['state']=='completed' and job['input_source']['kind']=='media-subtitle'
+    assert job['input_source']['content_confirmed_by_user']==(selection=='legacy-confirmed')
+    assert job['input_source']['selected_by_user'] is True
     assert job['provider']=='imported-source' and 'asr_attempt_id' not in job
     assert client.get(f'/api/jobs/{job["id"]}/media').status_code==200
     assert client.get(f'/api/jobs/{job["id"]}/export/srt').text.replace('\r\n','\n').strip()==SRT.strip()

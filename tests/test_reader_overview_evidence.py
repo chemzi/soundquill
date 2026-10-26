@@ -20,7 +20,7 @@ def test_overview_only_accepts_sentences_actually_sent_not_full_source_ids():
     source=source_document(sample());unit=source['units'][0]
     reports=[dict(sourceId=unit['id'],sentences=unit['sentences'][:1])]
     wire=json.loads(prompt('overview',source,reports=reports)[-1]['content'])
-    assert wire['reports']==reports
+    assert wire['reports']==[{'sourceId':r['sourceId'],'sentences':[{k:s[k] for k in ('id','text')} for s in r['sentences']]} for r in reports]
     assert validate(overview_value(source,unit['sentences'][0]['id']),'overview',source,reports=reports)
     with pytest.raises(ContractError) as caught:
         validate(overview_value(source,unit['sentences'][1]['id']),'overview',source,reports=reports)

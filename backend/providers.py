@@ -299,7 +299,7 @@ class OpenAICompatibleProvider:
                 payload={'model':self.model,'messages':messages,'stream':True,'response_format':{'type':'json_object'}}
                 # Documented DeepSeek V4 control only; never send vendor options to
                 # arbitrary compatible endpoints. Model selection stays unchanged.
-                if urlsplit(self.base_url).hostname=='api.deepseek.com' and self.model.startswith('deepseek-v4'):
+                if urlsplit(self.base_url).hostname=='api.deepseek.com' and (self.model.startswith('deepseek-v4') or self.model in ('deepseek-flash','deepseek-pro')):
                     payload['thinking']={'type':'enabled' if getattr(self,'deep_thinking',False) else 'disabled'}
                 if self.max_output_tokens is not None:payload['max_tokens']=self.max_output_tokens
                 diagnostics['request']={'max_tokens_sent':'max_tokens' in payload,'max_tokens':payload.get('max_tokens')}

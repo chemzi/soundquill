@@ -7,8 +7,15 @@ os.environ['SOUNDQUILL_DATA_DIR']=str(evidence/'data')
 os.environ['SOUNDQUILL_CONFIG_PATH']=str(evidence/'unconfigured-runtime.json')
 os.environ['SOUNDQUILL_ASR_TRIAL']='20261017'
 # Bind first; never attach to or stop someone else's application.
-sock=socket.socket();sock.bind(('127.0.0.1',1420));sock.listen(128)
+port=int(sys.argv[2]) if len(sys.argv)>2 else 1420
+sock=socket.socket();sock.bind(('127.0.0.1',port));sock.listen(128)
 from backend import app as module
+# Only this owned fixture server accepts its explicitly selected loopback origin.
+module.ORIGINS.add('http://127.0.0.1:'+str(port))
+if len(sys.argv)>3:
+    from fastapi.staticfiles import StaticFiles
+    module.app.router.routes[:]=[r for r in module.app.router.routes if getattr(r,'name',None)!='frontend']
+    module.app.mount('/',StaticFiles(directory=Path(sys.argv[3]).resolve(),html=True),name='frontend')
 from reader_fixture import FixtureProvider
 class BrowserProvider(FixtureProvider):
     def generate(self,messages,cancel):
@@ -36,6 +43,6 @@ if not (evidence/'project-id.txt').exists():
     job=module.import_transcript(dict(format='plain',name='应用验收 · 合成讲稿.txt',text='\n\n'.join(paragraphs)))
     (evidence/'project-id.txt').write_text(job['id'])
 import uvicorn
-server=uvicorn.Server(uvicorn.Config(module.app,host='127.0.0.1',port=1420,log_level='warning',access_log=False))
-print('Owned application QA server: http://127.0.0.1:1420 ; synthetic provider; private user data not read.',flush=True)
+server=uvicorn.Server(uvicorn.Config(module.app,host='127.0.0.1',port=port,log_level='warning',access_log=False))
+print(f'Owned application QA server: http://127.0.0.1:{port} ; synthetic provider; private user data not read.',flush=True)
 server.run(sockets=[sock])

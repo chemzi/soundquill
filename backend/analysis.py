@@ -23,6 +23,7 @@ from .revalidation import recovery_key,revalidate_received,revalidate_received_c
 from .analysis_budget import DEFAULTS,budgets
 from .workflow_errors import failure_details
 from .analysis_preferences import merge_resource_overrides,describe_resource_limits
+from .request_gate import RequestGate,gated
 from .understanding_schema import normalize_detail_level
 from . import citation_diagnostics as diagnostics
 
@@ -42,7 +43,8 @@ class AnalysisService:
     def __init__(self,data,lookup,folder,gpu_lock):
         self.data,self.lookup,self.folder,self.gpu_lock=data,lookup,folder,gpu_lock
         self.lock=threading.RLock();self.runs={};self.provider_factory=self.default_provider
-        self.reader_slots=threading.BoundedSemaphore(2)
+        self.reader_slots=threading.BoundedSemaphore(8)
+        self.request_gate=RequestGate(4)
         self.api_config={}
         self.preferences={};self.preferences_root=None;self.approved_destination=None
         self.authorization_generation=0
@@ -61,6 +63,13 @@ class AnalysisService:
         provider=OpenAICompatibleProvider(**self.api_config)
         provider.deep_thinking=self.preferences.get('deep_thinking',False)
         return provider
+    def build_provider(self):
+        config=self.configuration();generation=config['authorization_generation'];fingerprint=config.get('destination_fingerprint')
+        provider=self.provider_factory();requires_consent=getattr(provider,'requires_text_consent',False)
+        def authorized():
+            current=self.configuration()
+            return (not requires_consent or current.get('text_upload_approved')) and current.get('authorization_generation')==generation and current.get('destination_fingerprint')==fingerprint
+        return gated(provider,self.request_gate,authorized)
     def configuration(self):
         with self.lock:
             self.load_preferences()
@@ -70,6 +79,8 @@ class AnalysisService:
             value.update(provider='openai-compatible',configured=bool(self.api_config.get('api_key')),auth_source='session-memory',persistent=False,preferences_persistent=True)
             from .reader_policy import preferences
             value.update(preferences(self.preferences))
+            self.request_gate.configure(value['reader_concurrency'],value['adaptive_concurrency'])
+            value['reader_dispatch']=self.request_gate.snapshot()
             if value.get('base_url') and value.get('model'):value['destination_fingerprint']=hashlib.sha256((value['base_url'].rstrip('/')+'\n'+value['model']).encode()).hexdigest()
             value['text_upload_approved']=bool(value.get('configured') and self.approved_destination==value.get('destination_fingerprint'))
             value['authorization_generation']=self.authorization_generation
@@ -287,7 +298,7 @@ class AnalysisService:
             from .reader_policy import require_budget
             require_budget(job['transcript'],payload)
             plan=self.plan(job,question,template,history,detail_level);coverage=plan.coverage
-            try:provider=self.provider_factory()
+            try:provider=self.build_provider()
             except (RuntimeError,ValueError) as error:raise HTTPException(409,str(error))
             try:provider.check_ready()
             except (SummaryUnavailable,RuntimeError,ValueError) as error:
@@ -300,7 +311,7 @@ class AnalysisService:
             identifier=uuid.uuid4().hex
             document=dict(project_id=project,session_id=session,turn_id=identifier,generation_id=identifier,request_id=request_id,question=question,template_snapshot=template.copy(),transcript_digest=digest,analysis_plan_digest=plan.digest,detail_level=detail_level,pipeline_version=plan.pipeline_version,model=provider.model,model_digest=getattr(provider,'model_digest',None),destination=getattr(provider,'base_url',None),state='queued',stage='waiting_gpu',coverage=coverage,result=None,error=None)
             diagnostics.save_snapshot(document,job['transcript'])
-            run=dict(document=document,provider=provider,plan=plan,cancel=threading.Event(),seq=0,began=time.monotonic())
+            run=dict(document=document,provider=provider,plan=plan,cancel=threading.Event(),seq=0,began=time.monotonic(),attempt=job.get('asr_attempt_id'))
             run['thread']=threading.Thread(target=self.work,args=(run,),daemon=True)
             try:
                 with self.db() as con:con.execute('INSERT INTO chat_turns VALUES (?,?,?,?,?,?)',(identifier,project,session,request_id,encode(original),encode(document)))
@@ -314,36 +325,49 @@ class AnalysisService:
             return self.public_document(project,document)
     def work(self,run):
         acquired=False
+        owner=self
+        class Cancellation:
+            def is_set(self):
+                if run['cancel'].is_set():return True
+                try:
+                    job=owner.lookup(run['document']['project_id'])
+                    current=job.get('state')=='completed' and job.get('asr_attempt_id')==run['attempt'] and hashlib.sha256(encode(job.get('transcript')).encode()).hexdigest()==run['document']['transcript_digest'] and run['provider'].authorized()
+                except (HTTPException,KeyError,ValueError):current=False
+                if not current:run['cancel'].set()
+                return not current
+        cancellation=Cancellation()
         try:
             while not self.gpu_lock.acquire(timeout=.1):
-                if run['cancel'].is_set():raise InterruptedError()
+                if cancellation.is_set():raise InterruptedError()
             acquired=True
             with self.lock:
-                if run['cancel'].is_set():raise InterruptedError()
+                if cancellation.is_set():raise InterruptedError()
                 run['document'].update(state='running',stage='generating');self.persist(run)
                 self.emit(run,'stage',stage_name='generating',completed_units=0,total_units=None)
             def delta(value,call_index):
                 with self.lock:
-                    if run['cancel'].is_set():raise InterruptedError()
+                    if cancellation.is_set():raise InterruptedError()
                     self.emit(run,'delta',text=value,provisional=True,validated=False,format='json-draft',call_index=call_index)
             def stage(name,completed,total,**fields):
                 with self.lock:
-                    if run['cancel'].is_set():raise InterruptedError()
+                    if cancellation.is_set():raise InterruptedError()
                     run['document'].update(stage=name,progress=dict(completed_units=completed,total_units=total,**fields));self.persist(run)
                     self.emit(run,'stage',stage_name=name,completed_units=completed,total_units=total,**fields)
             def checkpoint(value):
                 with self.lock:
+                    if cancellation.is_set():raise InterruptedError()
                     run['document']['partial_result']=value
                     self.persist(run)
             def diagnostic(value):
                 with self.lock:
+                    if cancellation.is_set():raise InterruptedError()
                     diagnostics.retain_call(run['document'],value,run['plan'].coverage['max_api_calls'])
                     self.persist(run)
-            result=run['plan'].execute(run['provider'],run['cancel'],stage,delta,checkpoint,diagnostic,
+            result=run['plan'].execute(run['provider'],cancellation,stage,delta,checkpoint,diagnostic,
                 {'generation_id':run['document']['generation_id'],'context':'manual',
                  'source_snapshot_digest':run['document'].get('analysis_source_snapshot_digest')})
             with self.lock:
-                if run['cancel'].is_set():raise InterruptedError()
+                if cancellation.is_set():raise InterruptedError()
                 self.emit(run,'stage',stage_name='validating',completed_units=0,total_units=1)
                 self.emit(run,'stage',stage_name='saving',completed_units=1,total_units=1)
                 run['document'].update(state='completed',stage='completed',result=result,partial_result=None)

@@ -5,7 +5,7 @@ import {transformWithOxc} from 'vite';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {loadedLimits,settingsLimits,recommendedLimits,resourceFields} from '../src/analysis-settings-limits.js';
-import {saveAnalysisSettings,settingsMessages} from '../src/api-settings-state.js';
+import {saveAnalysisSettings,settingsMessages,externalStatusMessage} from '../src/api-settings-state.js';
 import {roleQuestion} from '../src/analysis-actions.js';
 import {bindAnalysisConsent} from '../src/analysis-consent.js';
 import {phaseFailure,workflowStates} from '../src/workflow-failure.js';
@@ -29,7 +29,7 @@ function harness(code,name,dependencies,props){
  const useRef=initial=>{const index=cursor++;if(!(index in slots))slots[index]={current:initial};return slots[index];};
  const useEffect=(effect,deps)=>{const index=cursor++,before=slots[index];if(!before||!deps||deps.some((value,i)=>!Object.is(value,before.deps?.[i]))){slots[index]={deps};effects.push(effect);}};
  const mockReact={createElement:(type,attributes,...children)=>({type,props:{...attributes,children}}),Fragment:Symbol('fragment'),useLayoutEffect:useEffect};
- const deps={React:mockReact,useState,useRef,useEffect,useMemo:factory=>factory(),useLayoutEffect:useEffect,window:fakeWindow,KnowledgePane:empty,workflowKnowledgeKey,phaseResult,SourceReferenceText:({text})=>sourceReferenceText(text),useSourceLocatorLabel:()=>sourceLocatorLabel,useKnowledgePane:()=>null,...dependencies};
+ const deps={React:mockReact,useState,useRef,useEffect,useMemo:factory=>factory(),useLayoutEffect:useEffect,window:fakeWindow,KnowledgePane:empty,workflowKnowledgeKey,phaseResult,externalStatusMessage,SourceReferenceText:({text})=>sourceReferenceText(text),useSourceLocatorLabel:()=>sourceLocatorLabel,useKnowledgePane:()=>null,...dependencies};
  const Component=Function(...Object.keys(deps),code+`;return ${name};`)(...Object.values(deps));
  const render=()=>{cursor=0;return Component(props);};
  function all(value){if(Array.isArray(value))return value.flatMap(all);if(!value||typeof value!=='object')return [];return [value,...all(value.props?.children)];}
@@ -152,9 +152,11 @@ test('a user completion intent waits for loaded session and is consumed once for
  const other=harness(analysisCode,'AnalysisPanel',analysisDependencies,{...props,projectId:'other'});const before=calls.length;await other.mount();await other.settle();assert.equal(calls.slice(before).filter(c=>c.options?.method==='POST').length,0);
 });
 
-test('switching projects clears an unconsumed completion intent before an old record is opened again',async()=>{
+test('unified reader navigation has no hidden legacy workspace or cross-project completion intent',async()=>{
  const source=await readFile(new URL('../src/main.jsx',import.meta.url),'utf8'),body=/function invalidateView\(\)\{([^}]+)\}/.exec(source)?.[1];assert.ok(body);
- let intent={projectId:'A',id:'clicked-before-loading'},epoch={current:0};const invalidate=Function('viewEpoch','setViewGeneration','setCompletionIntent',body).bind(null,epoch,()=>{},value=>{intent=value;});invalidate();assert.equal(intent,null);assert.equal(epoch.current,1);
- const calls=[],props={projectId:'A',completionIntent:intent,request:async(path,options)=>{calls.push({path,options});if(path==='/api/templates')return [{id:'summary',version:3}];if(path==='/api/settings/analysis')return destination;if(path.endsWith('/chat/sessions'))return [{id:'s'}];if(path.endsWith('/turns'))return [];throw Error('no generation expected');},authorizedFetch(){throw Error('no stream expected');},seek(){}};
- const h=harness(analysisCode,'AnalysisPanel',analysisDependencies,props);await h.mount();await h.settle();assert.equal(calls.filter(c=>c.options?.method==='POST').length,0);
+ const epoch={current:0};Function('viewEpoch','setViewGeneration',body)(epoch,()=>{});assert.equal(epoch.current,1);
+ assert.equal((source.match(/<ReaderApp /g)||[]).length,1);assert.doesNotMatch(source,/AnalysisWorkspace|readerTools|completionIntent=/);
+ const calls=[],request=async(path,options)=>{calls.push({path,options});if(path==='/api/templates')return [{id:'summary',version:3}];if(path==='/api/settings/analysis')return destination;if(path.endsWith('/chat/sessions'))return [{id:'s'}];if(path.endsWith('/turns'))return [];throw Error('no generation expected');};
+ for(const projectId of ['A','B']){const h=harness(analysisCode,'AnalysisPanel',analysisDependencies,{projectId,request,authorizedFetch(){throw Error('no stream expected');},seek(){}});await h.mount();await h.settle();}
+ assert.equal(calls.filter(c=>c.options?.method==='POST').length,0);
 });

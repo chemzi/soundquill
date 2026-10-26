@@ -6,12 +6,14 @@ from .asr_checkpoint import atomic_json, read_json
 from .reader_contract import source_document, validate, prompt, digest, require, VERSION, PROMPT_VERSION, PIPELINE_VERSION
 from .reader_diagnostics import issue, safe_usage, failure_code, safe_timing
 from .reader_policy import budget
+from .request_gate import RequestGate,gated
 
 ACTIVE={'queued','running','validating','repairing','slow'}
 class ReaderService:
     def __init__(self,analysis):
         self.analysis=analysis;self.lock=threading.RLock();self.runs={};self.owners={};self.cooldowns={}
-        self.pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='reader')
+        if not hasattr(analysis,'request_gate'):analysis.request_gate=RequestGate(2)
+        self.pool=ThreadPoolExecutor(max_workers=8,thread_name_prefix='reader')
     def source(self,project):
         job=self.analysis.project(project)
         try:return source_document(job['transcript'],[project,job.get('asr_attempt_id')])
@@ -38,7 +40,7 @@ class ReaderService:
                     overview.pop('value',None)
                     overview.update(status='invalid',code='overview_history_invalid',issues=[issue(error)],readValidation='local-evidence-v1',message='已保存总括未通过当前引用范围校验；原始历史保留，其他已完成层仍可读。可显式重试总括。')
                     if doc.get('status')=='completed':doc['status']='partial'
-            return dict(source=source,analysis=doc or None,budget=budget(source))
+            return dict(source=source,analysis=doc or None,budget=budget(source),dispatch=self.analysis.request_gate.snapshot())
     def ensure(self,project):
         """Automatic admission is persistent and at-most-once per source, including failure/cancel."""
         with self.lock:
@@ -97,7 +99,8 @@ class ReaderService:
                 authorized=(config.get('configured') and config.get('text_upload_approved')
                     and config.get('destination_fingerprint')==run['fingerprint']
                     and config.get('authorization_generation')==run['authorization_generation'])
-                valid_source=self.source(run['doc']['projectId'])['revision']==run['doc']['sourceRevision']
+                project=run['doc']['projectId'];job=self.analysis.project(project)
+                valid_source=digest([[project,job.get('asr_attempt_id')],job['transcript']])==run['doc']['sourceRevision']
             except Exception:
                 self.stop(run,'validation_unavailable');return False
             if not authorized or not valid_source:
@@ -115,7 +118,7 @@ class ReaderService:
     def start(self,project,payload):
         source=self.source(project);config=self.analysis.configuration()
         concurrency=payload.get('concurrency',config.get('reader_concurrency',2))
-        if type(concurrency) is not int or concurrency not in (1,2):raise HTTPException(422,'阅读分析并发只能为 1 或 2。')
+        if type(concurrency) is not int or concurrency not in (1,2,4,8):raise HTTPException(422,'阅读分析并发请选择1、2、4或8。')
         if not config.get('configured') or not config.get('text_upload_approved') or payload.get('allow_text_upload') is not True or payload.get('destination_fingerprint')!=config.get('destination_fingerprint') or payload.get('sourceRevision')!=source['revision']:
             raise HTTPException(409,'请确认当前项目来源与已配置模型的文字发送范围；未发送。')
         with self.lock:
@@ -145,7 +148,8 @@ class ReaderService:
             # All source-based branches are ready immediately. Only bundle depends on outline.
             queue=[(stage,unit,None) for unit in source['units'] for stage in ('concise','outline')]
             queue.insert(min(2,len(queue)),('overview',None,None))
-            run=dict(doc=doc,source=source,cancel=threading.Event(),factory=self.analysis.provider_factory,fingerprint=config['destination_fingerprint'],authorization_generation=config.get('authorization_generation'),timeout=config.get('request_timeout_seconds',120),began=time.monotonic(),observations={},queue=queue,active=0,concurrency=concurrency,rate_limited=False)
+            gate=self.analysis.request_gate;gate.configure(config.get('reader_concurrency',concurrency),config.get('adaptive_concurrency',True))
+            run=dict(doc=doc,source=source,cancel=threading.Event(),factory=getattr(self.analysis,'build_provider',self.analysis.provider_factory),gate=gate,fingerprint=config['destination_fingerprint'],authorization_generation=config.get('authorization_generation'),timeout=config.get('request_timeout_seconds',120),began=time.monotonic(),observations={},queue=queue,active=0,concurrency=concurrency,rate_limited=False)
             self.runs[project]=run;self.save(run)
             self.dispatch(run)
             return copy.deepcopy(doc)
@@ -207,7 +211,7 @@ class ReaderService:
                     if Cancellation().is_set():return None
                 acquired=True
                 if Cancellation().is_set():return None
-            provider=run['factory']();provider.check_ready()
+            provider=gated(run['factory'](),run['gate'],lambda:self.eligible(run));provider.check_ready()
             if getattr(provider,'fingerprint',None)!=run['fingerprint']:raise ValueError('模型目的地已变化，请重新确认。')
             errors=None
             for attempt in range(2):

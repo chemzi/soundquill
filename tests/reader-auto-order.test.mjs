@@ -20,3 +20,18 @@ test('automatic budget confirmation is only shown for the server long-text resul
  const run=factory(request,{id:'p'},{current:true},{current:0},{current:0},{current:null},{current:null},()=>{},()=>{},()=>{},x=>shown.push(x));
  await run();await run();assert.deepEqual(shown,[{budget:{characters:100001}}]);
 });
+
+test('a valid location requested before reader ready is consumed once after readiness',()=>{
+ const body=code.slice(code.indexOf(' function deliverLocation()'),code.indexOf(' useImperativeHandle('));
+ const pending={current:{sourceRevision:'r',sourceId:'u',sentenceId:'s'}},latest={current:{source:{revision:'r'}}},sent=[];let ready=false;
+ const deliver=Function('pendingLocation','latest','post',body+';return deliverLocation;')(pending,latest,value=>{if(!ready)return false;sent.push(value);return true;});
+ assert.equal(deliver(),false);assert.equal(pending.current.sentenceId,'s');ready=true;
+ assert.equal(deliver(),true);assert.equal(pending.current,null);assert.equal(deliver(),false);assert.equal(sent.length,1);assert.equal(sent[0].sentenceId,'s');
+});
+
+test('a queued location cannot be delivered into a newer source revision',()=>{
+ const body=code.slice(code.indexOf(' function deliverLocation()'),code.indexOf(' useImperativeHandle('));
+ const pending={current:{sourceRevision:'old',sourceId:'u',sentenceId:'s'}},latest={current:{source:{revision:'new'}}};
+ const deliver=Function('pendingLocation','latest','post',body+';return deliverLocation;')(pending,latest,()=>assert.fail('stale location must not be posted'));
+ assert.equal(deliver(),false);assert.equal(pending.current,null);
+});

@@ -318,10 +318,19 @@ class AnalysisWorkflow:
             acquired=True
             with self.lock:
                 doc=self._current(identifier,phase,run);entry=doc['phases'][phase];transcript=copy.deepcopy(entry['source_snapshot'])
-                provider=self.analysis.provider_factory();provider.check_ready()
+                provider=self.analysis.build_provider();provider.check_ready()
                 if getattr(provider,'fingerprint',None)!=doc['destination_fingerprint']:raise InterruptedError()
                 entry['state']='running';self.save(doc,'analysis_started',phase=phase,generation_id=run['generation'],provisional_scope=phase=='opening')
                 limits=budgets(self.analysis.configuration())
+            owner=self
+            class PhaseCancellation:
+                def is_set(self):
+                    if run['cancel'].is_set() or owner.closing:return True
+                    with owner.lock:
+                        try:owner._current(identifier,phase,run)
+                        except InterruptedError:return True
+                    return False
+            cancellation=PhaseCancellation()
             def delta(text,*unused):
                 with self.lock:
                     current=self._current(identifier,phase,run);entry=current['phases'][phase]
@@ -339,7 +348,7 @@ class AnalysisWorkflow:
                     '没有把握可空列表；人名数字无证据不可强改，证据仅来自提供的原始来源，不编引文。')
                 messages=[{'role':'system','content':instruction},{'role':'user','content':json.dumps({'sources':sources},ensure_ascii=False)}]
                 execution_step='provider_response'
-                output=provider.generate_stream(messages,run['cancel'],delta)
+                output=provider.generate_stream(messages,cancellation,delta)
                 execution_step='report_validation'
                 result=validate_proposals(output,transcript)
             else:
@@ -369,7 +378,7 @@ class AnalysisWorkflow:
                         current=self._current(identifier,phase,run);entry=current['phases'][phase]
                         diagnostics.retain_call(entry,value,plan.coverage['max_api_calls'])
                         self.save(current)
-                result=plan.execute(provider,run['cancel'],stage,delta,checkpoint,diagnostic,
+                result=plan.execute(provider,cancellation,stage,delta,checkpoint,diagnostic,
                     {'generation_id':run['generation'],'context':phase,'source_snapshot_digest':entry.get('source_snapshot_digest')})
                 result.update(analysis_scope=phase,source_complete=phase=='full',provisional_scope=phase=='opening')
             with self.lock:

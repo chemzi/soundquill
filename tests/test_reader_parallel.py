@@ -70,7 +70,7 @@ def test_independent_concise_contract_preserves_local_identity_and_conditions(tm
     service,_=make_service(tmp_path);source=service.source('p');unit=source['units'][0]
     messages=prompt('concise',source,unit,source_basis=True)
     wire=json.loads(messages[-1]['content']);assert wire['skeleton'] is None
-    assert wire['source']['sentences']==unit['sentences'] and 'full' not in wire['source']
+    assert wire['source']['sentences']==[{k:s[k] for k in ('id','text')} for s in unit['sentences']] and 'full' not in wire['source']
     FixtureProvider.mode='valid';FixtureProvider.gate=None
     value=FixtureProvider().generate(messages,threading.Event())
     assert validate(value,'concise',source,unit,source_basis=True)['conditionIds']

@@ -33,4 +33,7 @@ def failure_code(error):
 
 def safe_timing(provider):
     raw=getattr(provider,'last_response_diagnostics',None) or {}
-    return {key:raw[key] for key in ('first_content_seconds','json_parse_seconds') if type(raw.get(key)) in (int,float) and 0<=raw[key]<86400}
+    fields=('first_content_seconds','json_parse_seconds','gate_wait_seconds','effective_concurrency','provider_started_unix','provider_finished_unix')
+    result={key:raw[key] for key in fields if type(raw.get(key)) in (int,float) and 0<=raw[key]<(1e12 if key.endswith('_unix') else 86400)}
+    if type(raw.get('http_status')) is int and 100<=raw['http_status']<=599:result['http_status']=raw['http_status']
+    return result

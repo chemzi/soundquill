@@ -18,7 +18,7 @@ def test_stage_specific_contract_and_no_duplicated_source():
     data=json.loads(first[-1]['content'])
     assert '此阶段没有已有骨架' in data['stageRules']
     assert 'full' not in data['source']
-    assert data['source']['sentences']==unit['sentences']
+    assert data['source']['sentences']==[{k:s[k] for k in ('id','text')} for s in unit['sentences']]
     assert 'conditionIds须完整返回骨架' not in first[0]['content']
     skeleton=validate(FixtureProvider().generate(first,threading.Event()),'outline',source,unit)
     concise=json.loads(prompt('concise',source,unit,skeleton)[-1]['content'])

@@ -1,14 +1,17 @@
 """User-visible automatic analysis policy, independent of token/price estimates."""
 LIMIT=100000
-DEFAULTS={'auto_start':True,'preanalysis':True,'deep_thinking':False,'reader_concurrency':2}
+DEFAULTS={'auto_start':True,'preanalysis':True,'deep_thinking':False,'reader_concurrency':4,'adaptive_concurrency':True}
 
 def preferences(existing,payload=None):
     value={k:existing.get(k,v) for k,v in DEFAULTS.items()}
+    # The legacy UI only offered a fixed two-slot default. The user's requested
+    # concurrency redesign migrates that default; subsequent explicit choices persist.
+    if 'adaptive_concurrency' not in existing and existing.get('reader_concurrency',2)==2:value['reader_concurrency']=4
     for key,default in DEFAULTS.items():
         if payload is not None and key in payload:
             candidate=payload[key]
             if key=='reader_concurrency':
-                if type(candidate) is not int or candidate not in (1,2):raise ValueError('并发数只能为1或2。')
+                if type(candidate) is not int or candidate not in (1,2,4,8):raise ValueError('并发数请选择1、2、4或8。')
             elif type(candidate) is not bool:raise ValueError('自动分析选项必须为布尔值。')
             value[key]=candidate
     return value

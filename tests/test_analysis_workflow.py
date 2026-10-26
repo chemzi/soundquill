@@ -60,6 +60,21 @@ def settled(w,identifier,phase='full'):
         time.sleep(.01)
     pytest.fail('mock workflow did not settle')
 
+def test_source_attempt_changes_while_queued_at_http_gate_never_send(workflow,monkeypatch):
+    w,module,identifier,current,calls,payload,complete,*_=workflow
+    config={**w.analysis.configuration(),'reader_concurrency':1,'adaptive_concurrency':False}
+    monkeypatch.setattr(w.analysis,'configuration',lambda:dict(config))
+    gate=w.analysis.request_gate;gate.configure(1,False);complete('甲'*1100+'。')
+    with gate.lease(threading.Event()):
+        w.arm(identifier,payload());run=w.runs[(identifier,'full')]
+        deadline=time.monotonic()+2
+        while not gate.snapshot()['waiting'] and time.monotonic()<deadline:time.sleep(.01)
+        assert gate.snapshot()['waiting']==1 and calls==[]
+        item=module.lookup(identifier);item['asr_attempt_id']='b'*32;module.save(item)
+    run['thread'].join(2)
+    assert not run['thread'].is_alive() and calls==[]
+    assert w.load(identifier)['state']=='superseded'
+
 def test_999_no_opening_1000_complete_boundary_once_despite_duplicate_events(workflow):
     w,_,identifier,current,calls,payload,*_=workflow;intent=payload();w.arm(identifier,intent)
     assert current[0]['stable_char_count']==999 and calls==[]
