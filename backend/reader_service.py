@@ -4,7 +4,8 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import HTTPException
 from .asr_checkpoint import atomic_json, read_json
 from .reader_contract import source_document, validate, prompt, digest, require, VERSION, PROMPT_VERSION, PIPELINE_VERSION
-from .reader_diagnostics import issue, safe_usage, failure_code
+from .reader_diagnostics import issue, safe_usage, failure_code, safe_timing
+from .reader_policy import budget
 
 ACTIVE={'queued','running','validating','repairing','slow'}
 class ReaderService:
@@ -37,7 +38,19 @@ class ReaderService:
                     overview.pop('value',None)
                     overview.update(status='invalid',code='overview_history_invalid',issues=[issue(error)],readValidation='local-evidence-v1',message='已保存总括未通过当前引用范围校验；原始历史保留，其他已完成层仍可读。可显式重试总括。')
                     if doc.get('status')=='completed':doc['status']='partial'
-            return dict(source=source,analysis=doc or None)
+            return dict(source=source,analysis=doc or None,budget=budget(source))
+    def ensure(self,project):
+        """Automatic admission is persistent and at-most-once per source, including failure/cancel."""
+        with self.lock:
+            current=self.get(project);config=self.analysis.configuration()
+            if current['analysis']:return dict(current,automatic='existing')
+            if not config.get('auto_start',True):return dict(current,automatic='disabled')
+            if not config.get('configured') or not config.get('text_upload_approved'):return dict(current,automatic='configure')
+            if current['budget']['confirmationRequired']:return dict(current,automatic='budget_required')
+            doc=self.start(project,dict(sourceRevision=current['source']['revision'],allow_text_upload=True,
+                destination_fingerprint=config['destination_fingerprint'],concurrency=config.get('reader_concurrency',2),
+                request_id='auto:'+current['source']['revision']))
+            return dict(current,analysis=doc,automatic='started')
     def overview_input(self,source,doc):
         version=doc.get('pipelineVersion')
         require(version in (None,PIPELINE_VERSION),'pipeline_mismatch','$.pipelineVersion')
@@ -101,17 +114,25 @@ class ReaderService:
             self.save(run);return True
     def start(self,project,payload):
         source=self.source(project);config=self.analysis.configuration()
-        concurrency=payload.get('concurrency',2)
+        concurrency=payload.get('concurrency',config.get('reader_concurrency',2))
         if type(concurrency) is not int or concurrency not in (1,2):raise HTTPException(422,'阅读分析并发只能为 1 或 2。')
         if not config.get('configured') or not config.get('text_upload_approved') or payload.get('allow_text_upload') is not True or payload.get('destination_fingerprint')!=config.get('destination_fingerprint') or payload.get('sourceRevision')!=source['revision']:
             raise HTTPException(409,'请确认当前项目来源与已配置模型的文字发送范围；未发送。')
         with self.lock:
+            policy=budget(source)
+            if policy['confirmationRequired'] and payload.get('budget_approved') is not True:
+                raise HTTPException(428,dict(code='budget_required',budget=policy))
+            prior=self.runs.get(project)
+            saved=prior['doc'] if prior else (read_json(self.path(project)) or {})
+            request_id=payload.get('request_id')
+            if request_id is not None and (not isinstance(request_id,str) or not 0<len(request_id)<=100):raise HTTPException(422,'请求标识无效。')
+            if request_id and saved.get('sourceRevision')==source['revision'] and saved.get('requestId')==request_id:return copy.deepcopy(saved)
             remaining=self.cooldowns.get(config['destination_fingerprint'],0)-time.monotonic()
             if remaining>0:raise HTTPException(429,'服务限流，请在 '+str(int(remaining)+1)+' 秒后重试；未发送新请求。')
             old=self.runs.get(project)
             if old and self.current(old) and old['doc']['status']=='running':raise HTTPException(409,'当前已有分层阅读任务，请先取消或等待。')
             if old:old['cancel'].set()
-            cache_key=digest([source['revision'],config['destination_fingerprint'],VERSION,PROMPT_VERSION,PIPELINE_VERSION])
+            cache_key=digest([source['revision'],config['destination_fingerprint'],VERSION,PROMPT_VERSION,PIPELINE_VERSION,config.get('deep_thinking',False)])
             previous=read_json(self.path(project)) or {}
             tasks=copy.deepcopy(previous.get('tasks',{})) if previous.get('cacheKey')==cache_key else {}
             for unit in source['units']:
@@ -119,7 +140,7 @@ class ReaderService:
                     key=unit['id']+'/'+stage
                     if tasks.get(key,{}).get('status')!='ready':tasks[key]={'status':'queued'}
             if tasks.get('document/overview',{}).get('status')!='ready':tasks['document/overview']={'status':'queued'}
-            doc=dict(projectId=project,sourceRevision=source['revision'],batchId=uuid.uuid4().hex,cacheKey=cache_key,model=config.get('model'),destination=config.get('base_url'),schema=VERSION,promptVersion=PROMPT_VERSION,pipelineVersion=PIPELINE_VERSION,concurrency=concurrency,status='running',seq=0,tasks=tasks)
+            doc=dict(projectId=project,sourceRevision=source['revision'],requestId=request_id,batchId=uuid.uuid4().hex,cacheKey=cache_key,model=config.get('model'),destination=config.get('base_url'),schema=VERSION,promptVersion=PROMPT_VERSION,pipelineVersion=PIPELINE_VERSION,generationOptions={'deepThinking':config.get('deep_thinking',False)},concurrency=concurrency,status='running',seq=0,tasks=tasks)
             for key,state in tasks.items():state.update(batchId=doc['batchId'],sourceRevision=source['revision'],scope=key.split('/')[0])
             # All source-based branches are ready immediately. Only bundle depends on outline.
             queue=[(stage,unit,None) for unit in source['units'] for stage in ('concise','outline')]
@@ -156,7 +177,7 @@ class ReaderService:
                     return value
                 except (ValueError,TypeError,KeyError):pass
         if not self.emit(run,key,'running',skeletonRevision=skeleton['revision'] if skeleton else None,waitBeforeStageSeconds=round(time.monotonic()-run['began'],3)):return None
-        provider=None;stop=threading.Event();expired=threading.Event();began=time.monotonic();finished=threading.Event()
+        provider=None;acquired=False;slots=getattr(self.analysis,'reader_slots',None);stop=threading.Event();expired=threading.Event();began=time.monotonic();finished=threading.Event()
         attempts=[];token=None
         service=self
         class Cancellation:
@@ -181,6 +202,11 @@ class ReaderService:
         timer=threading.Timer(run['timeout'],timeout);timer.daemon=True;timer.start()
         slow=threading.Timer(8,waiting);slow.daemon=True;slow.start()
         try:
+            if slots:
+                while not slots.acquire(timeout=.1):
+                    if Cancellation().is_set():return None
+                acquired=True
+                if Cancellation().is_set():return None
             provider=run['factory']();provider.check_ready()
             if getattr(provider,'fingerprint',None)!=run['fingerprint']:raise ValueError('模型目的地已变化，请重新确认。')
             errors=None
@@ -209,7 +235,7 @@ class ReaderService:
                         row.update(outcome='failed',error={'code':failure_code(e),'path':'$'})
                         raise
                 finally:
-                    row.update(providerSeconds=round(time.monotonic()-request_began,3),usage=safe_usage(provider))
+                    row.update(providerSeconds=round(time.monotonic()-request_began,3),usage=safe_usage(provider),providerTiming=safe_timing(provider))
                 if Cancellation().is_set():return None
                 if not publish('validating',attemptDiagnostics=copy.deepcopy(attempts)):return None
                 validation_began=time.monotonic();normalizations=[]
@@ -242,7 +268,14 @@ class ReaderService:
         finally:
             if stop.is_set() or run['cancel'].is_set():self.observe_finish(token,'timeout' if expired.is_set() else 'cancelled')
             finished.set();timer.cancel();slow.cancel()
-            if provider:provider.close()
+            try:
+                if provider:
+                    try:provider.close()
+                    except Exception:
+                        with self.lock:
+                            if self.eligible(run):self.emit(run,key,run['doc']['tasks'][key]['status'],cleanupIssue='provider_close_failed')
+            finally:
+                if acquired:slots.release()
     def dispatch(self,run):
         """Called under lock. Never wait on a dependency inside a pool worker."""
         if not self.eligible(run):return
@@ -282,6 +315,8 @@ def install_reader(app,analysis):
     def read(project:str):return service.get(project)
     @app.post('/api/jobs/{project}/reader/start')
     def start(project:str,payload:dict):return service.start(project,payload)
+    @app.post('/api/jobs/{project}/reader/ensure')
+    def ensure(project:str):return service.ensure(project)
     @app.post('/api/jobs/{project}/reader/cancel')
     def cancel(project:str):return service.cancel(project)
     return service

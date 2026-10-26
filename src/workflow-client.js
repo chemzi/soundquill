@@ -60,12 +60,12 @@ export function reduceWorkflowEvent(doc,event){
  // Terminal events are wake-ups only. A formal answer comes from the saved GET document.
  return next;
 }
-export function workflowIntent(job,configuration,{requestId,correction=false,resume=false,template='summary',detailLevel='medium'}={}){
+export function workflowIntent(job,configuration,{requestId,correction=false,resume=false,template='summary',detailLevel='medium',budgetApproved=false}={}){
  if(!configuration?.configured||configuration.text_upload_approved!==true||!configuration.destination_fingerprint)throw Error('请先配置分析服务并同意发送文字。');
  if(!requestId)throw Error('缺少本次用户操作标识。');
  if(!['short','medium','long'].includes(detailLevel))throw Error('请选择短、中或长分析档位。');
  return {request_id:requestId,attempt_id:job.asr_attempt_id??null,destination_fingerprint:configuration.destination_fingerprint,
-   allow_text_upload:true,full_template_id:template,correction_enabled:correction===true,detail_level:detailLevel,...(resume?{resume_uncalled_phases:true}:{})};
+   allow_text_upload:true,budget_approved:budgetApproved,full_template_id:template,correction_enabled:correction===true,detail_level:detailLevel,...(resume?{resume_uncalled_phases:true}:{})};
 }
 const post=value=>({method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(value)});
 export async function armWorkflow(request,job,configuration,options){
@@ -141,10 +141,10 @@ export function createWorkflowClient({job,request,authorizedFetch,onChange=()=>{
   finally{clearTimeout(timeout);streaming=false;if(alive&&!controller.signal.aborted)refresh().catch(report);}
  }
  function resumeReads(){clearTimeout(pollTimer);readsStopped=false;failures=0;return poll();}
- function arm(configuration,{correction=false,resume=false,requestId,template='summary',detailLevel='medium'}={}){
+ function arm(configuration,{correction=false,resume=false,requestId,template='summary',detailLevel='medium',budgetApproved=false}={}){
   if(arming)return arming;
   // Keep an uncertain request ID until the authoritative GET confirms arming.
-  const intent=pendingArm||{requestId:requestId||`${job.id}-${Date.now()}-${++actionCounter}`,correction,resume,template,detailLevel};pendingArm=intent;
+  const intent=pendingArm||{requestId:requestId||`${job.id}-${Date.now()}-${++actionCounter}`,correction,resume,template,detailLevel,budgetApproved};pendingArm=intent;
   arming=(async()=>{await refresh();if(state.workflow?.armed&&!intent.resume){pendingArm=null;return state.workflow;}
    const value=await armWorkflow(request,job,configuration,intent);if(alive){mutation++;pendingArm=null;state.workflow=value;changed();await resumeReads();}return value;
   })().catch(error=>{report(error);throw error;}).finally(()=>{arming=null;});return arming;

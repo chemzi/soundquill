@@ -30,3 +30,7 @@ def failure_code(error):
         'rate_limited', 'authentication_failed', 'output_truncated',
         'input_budget_exceeded', 'output_budget_exceeded', 'api_http_error',
     } else 'provider_failed'
+
+def safe_timing(provider):
+    raw=getattr(provider,'last_response_diagnostics',None) or {}
+    return {key:raw[key] for key in ('first_content_seconds','json_parse_seconds') if type(raw.get(key)) in (int,float) and 0<=raw[key]<86400}

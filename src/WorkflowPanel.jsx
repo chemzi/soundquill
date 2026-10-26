@@ -24,7 +24,7 @@ export default function WorkflowPanel({job,value,destination,seek}){
  const [detailLevel,setDetailLevel]=useState('medium');
  const [knowledgeOwner,setKnowledgeOwner]=useState(null);
  const lock=useRef(false),log=useRef(null),following=useRef(true),lastResult=useRef(null);
- const doc=value.workflow,valid=currentWorkflow(job,doc),canResume=['superseded','interrupted'].includes(doc?.state)&&!doc?.phases?.full?.reserved;
+ const doc=value.workflow,valid=currentWorkflow(job,doc),canResume=['superseded','interrupted','budget_required'].includes(doc?.state)&&!doc?.phases?.full?.reserved;
  const canArm=!doc?.armed||canResume;
  const defaultKnowledgeKey=valid?workflowKnowledgeKey(doc,phaseResult(job,doc,'full')?'full':'opening'):'pending';
  const activeKnowledgeKey=knowledgeOwner&&valid&&['full','opening'].some(phase=>knowledgeOwner===workflowKnowledgeKey(doc,phase)||knowledgeOwner.startsWith(`${workflowKnowledgeKey(doc,phase)}:partial:`))?knowledgeOwner:defaultKnowledgeKey;
@@ -49,8 +49,8 @@ export default function WorkflowPanel({job,value,destination,seek}){
   {unseen&&<button className="select latest-answer" onClick={()=>{log.current.scrollTop=0;following.current=true;setKnowledgeOwner(null);setUnseen(false);}}>结果已更新 · 回到最新分析</button>}
   </KnowledgePane>
   <div className="workflow-controls">
-   <p role="status">{doc?.armed?workflowStates[doc.state]||'自动阶段状态待核':'自动分析未开启'}</p>
-   {canArm&&['queued','running','completed'].includes(job.state)&&<><WorkflowDestination destination={destination}/><SummaryLengthControl value={detailLevel} onChange={setDetailLevel} disabled={busy}/>{!ready&&<p>请先在“分析服务”配置 API 并同意文字发送。</p>}<label><input type="checkbox" checked={correction} disabled={!ready||busy} onChange={e=>setCorrection(e.target.checked)}/>全文完成后提出纠错建议（额外请求，仍需逐条确认）</label><button className="select" disabled={!ready||busy} onClick={()=>action(()=>value.arm(destination,{correction,resume:canResume,template:'summary',detailLevel}))}>{canResume?'绑定当前任务的未调用阶段':'开启本任务自动分析'}</button></>}
+   <p role="status">{doc?.armed?(doc.state==='budget_required'?'正文超过十万字，等待预算确认':workflowStates[doc.state])||'自动阶段状态待核':'自动分析未开启'}</p>
+   {canArm&&['queued','running','completed'].includes(job.state)&&<><WorkflowDestination destination={destination}/><SummaryLengthControl value={detailLevel} onChange={setDetailLevel} disabled={busy}/>{!ready&&<p>请先在“分析服务”配置 API 并同意文字发送。</p>}<label><input type="checkbox" checked={correction} disabled={!ready||busy} onChange={e=>setCorrection(e.target.checked)}/>全文完成后提出纠错建议（额外请求，仍需逐条确认）</label><button className="select" disabled={!ready||busy} onClick={()=>action(()=>{const count=(job.transcript?.segments||[]).reduce((n,s)=>n+[...s.text].filter(c=>!(/\s/u).test(c)).length,0);if(count>100000&&!window.confirm(`正文 ${count} 个非空白字符，超过十万字。价格未知，是否继续分析？`))return;return value.arm(destination,{correction,resume:canResume,template:'summary',detailLevel,budgetApproved:count>100000});})}>{canResume?'绑定当前任务的未调用阶段':'开启本任务自动分析'}</button></>}
    {valid&&doc.state==='armed'&&<button className="select" disabled={busy} onClick={()=>action(value.cancel)}>停止自动分析（不停止转写）</button>}
    <details><summary>流程与连接诊断</summary><p>{job.input_source?.kind==='text'?'已有字幕或文本直接分析，不经过音频提取或 ASR。':'稳定原文按已确认的 ASR 块累积，开篇仅概括开头部分。'} 稳定原文 {value.progress?.stable_char_count??0} 字。</p><button className="text-action" disabled={busy} onClick={()=>action(value.refresh)}>重新读取状态（不重发分析）</button></details>
   </div>

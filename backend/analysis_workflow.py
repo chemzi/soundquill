@@ -40,7 +40,7 @@ class AnalysisWorkflow:
         self.data,self.lookup,self.folder,self.analysis=data,lookup,folder,analysis
         self.lock=threading.RLock();self.runs={};self.watchers={};self.watch=watch;self.closing=False
         self.opening_events={}
-        self.slots=threading.BoundedSemaphore(2)
+        self.slots=getattr(analysis,'reader_slots',threading.BoundedSemaphore(2))
         self.snapshot_reader=lambda job:snapshot(job,self.folder(job))
     @contextmanager
     def db(self):
@@ -142,6 +142,9 @@ class AnalysisWorkflow:
         with self.lock:
             if self.closing:raise HTTPException(503,'工作台正在退出。')
             job=self.job(identifier)
+            if job.get('state')=='completed' and payload.get('opening_only') is not True:
+                from .reader_policy import require_budget
+                require_budget(job['transcript'],payload)
             if job.get('state') not in ('queued','running','completed'):raise HTTPException(409,'任务已停止，不能自动分析。')
             request=payload.get('request_id');fingerprint=payload.get('destination_fingerprint')
             if not isinstance(request,str) or not 0<len(request)<=100 or payload.get('allow_text_upload') is not True or not self.authorized(fingerprint):raise HTTPException(409,'请明确授权当前项目开篇、全文和可选纠错向已配置目的地发送文字。')
@@ -150,8 +153,13 @@ class AnalysisWorkflow:
             except ValueError:raise HTTPException(400,'请选择短、中或长分析档位。') from None
             intent={'request_id':request,'destination_fingerprint':fingerprint,'attempt_id':payload.get('attempt_id'),
                     'full_template_id':template,'correction_enabled':payload.get('correction_enabled') is True,'detail_level':detail_level}
+            if payload.get('opening_only') is True:intent['opening_only']=True
+            if payload.get('budget_approved') is True:intent['budget_approved']=True
             previous=self.load(identifier)
             if previous:
+                if previous['state']=='budget_required' and intent.get('budget_approved') and intent['attempt_id']==job.get('asr_attempt_id') and fingerprint==previous['destination_fingerprint']:
+                    previous['request']['budget_approved']=True;previous['state']='armed';previous['phases']['full']['state']='pending'
+                    self.save(previous,'budget_approved');self._watch(identifier);self.tick(identifier);return self.public(self.load(identifier))
                 if {**previous['request'],'detail_level':previous['request'].get('detail_level','medium')}==intent:return self.public(previous)
                 if intent['attempt_id']!=job.get('asr_attempt_id'):raise HTTPException(409,'转写attempt已变化，请刷新。')
                 # An ASR resume may rebind the uncalled phases, but never calls opening again.
@@ -169,7 +177,15 @@ class AnalysisWorkflow:
                 'full_template_snapshot':template_snapshot,'pipeline_version':6,
                 'destination_fingerprint':fingerprint,'state':'armed','armed':True,'stable_char_count':0,'full_has_priority':True,
                 'phases':{phase:{'state':'pending','reserved':False,'result':None,'draft':None} for phase in ('opening','full','correction')}}
+            if intent.get('opening_only'):doc['authorization_generation']=self.analysis.configuration().get('authorization_generation')
             self.save(doc,'workflow_armed');self._watch(identifier);self.tick(identifier);return self.public(self.load(identifier))
+    def ensure_opening(self,identifier):
+        with self.lock:
+            previous=self.load(identifier)
+            if previous:return self.public(previous)
+            config=self.analysis.configuration();job=self.job(identifier)
+            if job.get('state') not in ('queued','running') or not config.get('auto_start',True) or not config.get('preanalysis',True) or not self.authorized(config.get('destination_fingerprint')):return {'armed':False}
+            return self.arm(identifier,dict(request_id='auto-opening:'+identifier,attempt_id=job.get('asr_attempt_id'),destination_fingerprint=config['destination_fingerprint'],allow_text_upload=True,opening_only=True))
     def _watch(self,identifier):
         if not self.watch or identifier in self.watchers:return
         stop=threading.Event()
@@ -214,6 +230,9 @@ class AnalysisWorkflow:
                 doc['attempt_id']=attempt;self.save(doc,'attempt_bound')
             if attempt!=doc['attempt_id']:self._stop(doc,'superseded','attempt_changed');return
             if not self.authorized(doc['destination_fingerprint']):self._stop(doc,'cancelled','destination_changed');return
+            if doc.get('request',{}).get('opening_only'):
+                config=self.analysis.configuration()
+                if config.get('authorization_generation')!=doc.get('authorization_generation') or not config.get('preanalysis',True) or not config.get('auto_start',True):self._stop(doc,'cancelled','configuration_changed');return
             if job.get('state') in ('failed','cancelled','cancelling'):self._stop(doc,'cancelled','asr_stopped');return
             value=self.snapshot_reader(job)
             if value.get('cancelled'):self._stop(doc,'cancelled','asr_cancel_requested');return
@@ -223,6 +242,18 @@ class AnalysisWorkflow:
                 doc.update(source_revision=value['revision'],stable_char_count=value['stable_char_count'])
                 self.save(doc,'stable_transcript',revision=value['revision'],stable_char_count=value['stable_char_count'],mode=value['mode'],complete=value['complete'])
             if value.get('complete') and value.get('transcript'):
+                if doc['request'].get('opening_only'):
+                    # Complete-source analysis belongs exclusively to ReaderService.
+                    active=self.runs.get((identifier,'opening'))
+                    if active:active['cancel'].set()
+                    for phase in ('full','correction'):doc['phases'][phase].update(state='skipped',skip_reason='reader_handles_full')
+                    if doc['phases']['opening']['state'] in ('pending','queued','running'):doc['phases']['opening'].update(state='skipped',result=None,draft=None)
+                    doc['state']='completed';self.save(doc,'workflow_completed');return
+                from .reader_policy import transcript_budget
+                policy=transcript_budget(value['transcript'])
+                if policy['confirmationRequired'] and not doc['request'].get('budget_approved'):
+                    doc['state']='budget_required';doc['budget']=policy;doc['phases']['full']['state']='budget_required'
+                    self.save(doc,'budget_required');return
                 opening=doc['phases']['opening'];active=self.runs.get((identifier,'opening'))
                 if active:active['cancel'].set()
                 if opening['state'] in ('pending','queued','running','completed'):
@@ -266,6 +297,8 @@ class AnalysisWorkflow:
         doc=self.load(identifier)
         if not doc or self.closing or run['cancel'].is_set() or doc['state']!='armed' or doc['attempt_id']!=run['attempt'] or doc['phases'][phase].get('generation_id')!=run['generation']:raise InterruptedError()
         job=self.job(identifier)
+        if doc['request'].get('opening_only') and (self.analysis.configuration().get('authorization_generation')!=doc.get('authorization_generation') or not self.analysis.configuration().get('preanalysis',True)):
+            self._stop(doc,'cancelled','configuration_changed');raise InterruptedError()
         cancellation=read_json(self.folder(job)/'asr_cancel.json')
         if isinstance(cancellation,dict) and cancellation.get('attempt_id')==run['attempt']:
             self._stop(doc,'cancelled','asr_cancel_requested');raise InterruptedError()
@@ -354,10 +387,18 @@ class AnalysisWorkflow:
                     if run['cancel'].is_set():error=InterruptedError()
                     self.record_failure(doc,phase,error,execution_step)
         finally:
-            if provider:provider.close()
-            if acquired:self.slots.release()
-            with self.lock:
-                if self.runs.get((identifier,phase)) is run:self.runs.pop((identifier,phase),None)
+            try:
+                if provider:
+                    try:provider.close()
+                    except Exception:
+                        with self.lock:
+                            doc=self.load(identifier)
+                            if doc and doc['phases'][phase].get('generation_id')==run['generation']:
+                                doc['phases'][phase]['cleanup_issue']='provider_close_failed';self.save(doc,'provider_cleanup_failed')
+            finally:
+                if acquired:self.slots.release()
+                with self.lock:
+                    if self.runs.get((identifier,phase)) is run:self.runs.pop((identifier,phase),None)
     def events(self,identifier,after):
         self.job(identifier)
         with self.db() as con:return [json.loads(r[0]) for r in con.execute('SELECT document FROM workflow_events WHERE job=? AND seq>? ORDER BY seq LIMIT 256',(identifier,after))]
@@ -418,6 +459,8 @@ def install_workflow(app,data,lookup,folder,analysis):
     def transcript_progress(identifier:str):return service.progress(identifier)
     @app.post('/api/jobs/{identifier}/analysis-workflow')
     def arm(identifier:str,payload:dict):return service.arm(identifier,payload)
+    @app.post('/api/jobs/{identifier}/analysis-workflow/ensure-opening')
+    def ensure_opening(identifier:str):return service.ensure_opening(identifier)
     @app.get('/api/jobs/{identifier}/analysis-workflow')
     def status(identifier:str):return service.read(identifier)
     @app.get('/api/jobs/{identifier}/analysis-workflow/phases/{phase}/diagnostics/points/{point_index}')

@@ -119,7 +119,7 @@ class OpenAICompatibleProvider:
             'http_status':None,'received_bytes':0,'answer_bytes':0,'usage':None,
             'request':{'max_tokens_sent':False,'max_tokens':None}}
         self.last_response_diagnostics=diagnostics
-        state={'parts':[],'output_bytes':0,'received_bytes':0,'model_stopped':False,'diagnostics':diagnostics}
+        state={'parts':[],'output_bytes':0,'received_bytes':0,'model_stopped':False,'diagnostics':diagnostics,'started':time.monotonic()}
         def publish(value):
             # Bound NDJSON event size even when a quarantined JSON string is huge.
             for begin in range(0,len(value),8192):
@@ -144,11 +144,13 @@ class OpenAICompatibleProvider:
             except httpx.HTTPError as error:
                 diagnostics['transport_end']='idle_timeout' if isinstance(error,httpx.TimeoutException) else 'connection_error'
                 raise AnalysisAPIError('API连接中断或无数据等待超时；可查看已保留部分，不会自动重试。','connection_failed',True) from None
+            parse_started=time.monotonic()
             try:output=json.loads(content,object_pairs_hook=self._pairs)
             except json.JSONDecodeError:
                 diagnostics['json_parse_status']='invalid'
                 raise AnalysisAPIError('API回答不是完整有效JSON；保留安全草稿供查看。','invalid_output_json') from None
             diagnostics['json_parse_status']='complete'
+            diagnostics['json_parse_seconds']=round(time.monotonic()-parse_started,6)
             if self._reflected(content) or self._reflected(output):raise AnalysisAPIError('API输出包含会话密钥，已拒绝保留或发布。','credential_reflection')
             if cancel.is_set():raise InterruptedError()
             state['draft_guard'].finish()
@@ -240,6 +242,7 @@ class OpenAICompatibleProvider:
                 delta=change.get('content') or ''
                 if not isinstance(delta,str):raise AnalysisAPIError('API流格式无效。','invalid_sse')
                 if delta:
+                    if 'first_content_seconds' not in diagnostics:diagnostics['first_content_seconds']=round(time.monotonic()-state['started'],6)
                     count=len(delta.encode('utf-8'))
                     if state['output_bytes']+count>self.max_output_bytes:
                         remaining=self.max_output_bytes-state['output_bytes']
@@ -294,6 +297,10 @@ class OpenAICompatibleProvider:
         try:
             async with self.client:
                 payload={'model':self.model,'messages':messages,'stream':True,'response_format':{'type':'json_object'}}
+                # Documented DeepSeek V4 control only; never send vendor options to
+                # arbitrary compatible endpoints. Model selection stays unchanged.
+                if urlsplit(self.base_url).hostname=='api.deepseek.com' and self.model.startswith('deepseek-v4'):
+                    payload['thinking']={'type':'enabled' if getattr(self,'deep_thinking',False) else 'disabled'}
                 if self.max_output_tokens is not None:payload['max_tokens']=self.max_output_tokens
                 diagnostics['request']={'max_tokens_sent':'max_tokens' in payload,'max_tokens':payload.get('max_tokens')}
                 diagnostics['transport_end']='reading'

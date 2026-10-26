@@ -3,7 +3,7 @@ function sendHost(action,fields={}){parent.postMessage({channel,action,...fields
 const states={queued:'排队',running:'处理中',slow:'仍在等待，全文可读',validating:'核对来源和结构',repairing:'修复本项一次',ready:'已就绪',invalid:'来源或结构未通过',failed:'请求失败',timeout:'请求超时',cancelled:'已取消',blocked:'等待前置结果',interrupted:'上次分析中断',deferred:'服务限流，稍后重试'};
 let appliedTasks=new Map(),pendingTasks=new Map(),documentState=null,sourceBatch=null,lastSequence=-1;
 const panel=document.createElement('aside');panel.id='analysis-panel';panel.hidden=true;
-panel.innerHTML='<header><b>分层阅读分析</b><button id="analysis-close" aria-label="收起进度">×</button></header><p id="analysis-summary" role="status">完整来源已就绪。</p><p class="analysis-note">只发送本项目文字到已配置并同意的模型。阅读与切层不会发起生成。</p><div class="analysis-actions"><button id="analysis-start">生成 / 重试未成功项</button><button id="analysis-cancel">取消未完成项</button><button id="analysis-apply">应用当前段更新</button></div><div id="analysis-list"></div>';
+panel.innerHTML='<header><b>分层阅读分析</b><button id="analysis-close" aria-label="收起进度">×</button></header><p id="analysis-summary" role="status">完整来源已就绪。</p><p class="analysis-note">资料就绪后默认自动分析；失败或取消后点击开始分析重试。切层不重复生成。</p><div class="analysis-actions"><button id="analysis-start">开始分析</button><button id="analysis-cancel">取消未完成项</button><button id="analysis-apply">应用当前段更新</button></div><div id="analysis-list"></div>';
 document.body.append(panel);
 const launcher=document.createElement('button');launcher.id='open-analysis';launcher.textContent='分析';document.querySelector('.bar .tools').prepend(launcher);launcher.onclick=()=>panel.hidden=!panel.hidden;
 $('analysis-close').onclick=()=>panel.hidden=true;

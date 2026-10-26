@@ -42,6 +42,7 @@ class AnalysisService:
     def __init__(self,data,lookup,folder,gpu_lock):
         self.data,self.lookup,self.folder,self.gpu_lock=data,lookup,folder,gpu_lock
         self.lock=threading.RLock();self.runs={};self.provider_factory=self.default_provider
+        self.reader_slots=threading.BoundedSemaphore(2)
         self.api_config={}
         self.preferences={};self.preferences_root=None;self.approved_destination=None
         self.authorization_generation=0
@@ -57,7 +58,9 @@ class AnalysisService:
     def default_provider(self):
         self.load_preferences()
         if not self.api_config.get('api_key'):raise SummaryUnavailable('请先配置用户选择的云API地址、模型和本次会话密钥。')
-        return OpenAICompatibleProvider(**self.api_config)
+        provider=OpenAICompatibleProvider(**self.api_config)
+        provider.deep_thinking=self.preferences.get('deep_thinking',False)
+        return provider
     def configuration(self):
         with self.lock:
             self.load_preferences()
@@ -65,6 +68,8 @@ class AnalysisService:
             described['effective_limits']=budgets({**self.preferences,**self.api_config})
             value={**self.preferences,**{k:v for k,v in self.api_config.items() if k!='api_key'},**described['effective_limits'],**described}
             value.update(provider='openai-compatible',configured=bool(self.api_config.get('api_key')),auth_source='session-memory',persistent=False,preferences_persistent=True)
+            from .reader_policy import preferences
+            value.update(preferences(self.preferences))
             if value.get('base_url') and value.get('model'):value['destination_fingerprint']=hashlib.sha256((value['base_url'].rstrip('/')+'\n'+value['model']).encode()).hexdigest()
             value['text_upload_approved']=bool(value.get('configured') and self.approved_destination==value.get('destination_fingerprint'))
             value['authorization_generation']=self.authorization_generation
@@ -77,6 +82,8 @@ class AnalysisService:
             normalized,was_completion_url=normalize_base_url(payload.get('base_url'),payload.get('model'))
             same_destination=normalized==self.api_config.get('base_url') and payload.get('model','').strip()==self.api_config.get('model')
             key=payload.get('api_key') or (self.api_config.get('api_key') if same_destination else None)
+            from .reader_policy import preferences
+            behavior=preferences(self.preferences,payload)
             overrides=merge_resource_overrides(self.preferences,payload);limits=budgets(overrides)
         provider=OpenAICompatibleProvider(normalized,payload.get('model'),key,**limits)
         try:provider.check_ready()
@@ -84,9 +91,9 @@ class AnalysisService:
         finally:provider.close()
         with self.lock:
             self.api_config=dict(base_url=provider.base_url,model=provider.model,api_key=key,**limits)
-            self.preferences=dict(base_url=provider.base_url,model=provider.model,**overrides)
+            self.preferences=dict(base_url=provider.base_url,model=provider.model,**overrides,**behavior)
             with self.db() as con:con.execute('INSERT OR REPLACE INTO analysis_settings VALUES (1,?)',(encode(self.preferences),))
-            if payload.get('allow_text_upload') is True:self.approved_destination=provider.fingerprint
+            if payload.get('allow_text_upload',True) is True:self.approved_destination=provider.fingerprint
             elif payload.get('allow_text_upload') is False or not same_destination:self.approved_destination=None
             # A later approval cannot revive requests admitted before revocation/configuration changes.
             self.authorization_generation+=1
@@ -276,7 +283,10 @@ class AnalysisService:
             if any(turn['state'] in ACTIVE for turn in history):raise HTTPException(409,'此会话已有分析任务。')
             template=self.template(original['template_id'])
             if original['template_version'] is not None and original['template_version']!=template['version']:raise HTTPException(409,'模板版本已变化，请刷新。')
-            job=self.project(project);plan=self.plan(job,question,template,history,detail_level);coverage=plan.coverage
+            job=self.project(project)
+            from .reader_policy import require_budget
+            require_budget(job['transcript'],payload)
+            plan=self.plan(job,question,template,history,detail_level);coverage=plan.coverage
             try:provider=self.provider_factory()
             except (RuntimeError,ValueError) as error:raise HTTPException(409,str(error))
             try:provider.check_ready()
@@ -392,7 +402,8 @@ def install_analysis(app,data,lookup,folder,gpu_lock):
             template=service.template(payload.get('template_id','summary'))
             if payload.get('template_version') is not None and payload['template_version']!=template['version']:raise HTTPException(409,'模板版本已变化，请刷新后预览。')
             plan=service.plan(job,text(payload.get('question'),'问题',4000),template,service.turns(project,session),payload.get('detail_level','medium'))
-            return dict(coverage=plan.coverage,analysis_plan_digest=plan.digest,transcript_digest=hashlib.sha256(encode(job['transcript']).encode()).hexdigest(),destination=service.configuration(),sends=['all project transcript text in bounded chunks','question','template','bounded completed chat history','verified intermediate reports and original quotes'],media_uploaded=False)
+            from .reader_policy import transcript_budget
+            return dict(coverage=plan.coverage,budget=transcript_budget(job['transcript']),analysis_plan_digest=plan.digest,transcript_digest=hashlib.sha256(encode(job['transcript']).encode()).hexdigest(),destination=service.configuration(),sends=['all project transcript text in bounded chunks','question','template','bounded completed chat history','verified intermediate reports and original quotes'],media_uploaded=False)
     app.get('/api/templates')(service.templates)
     app.post('/api/templates')(service.create_template)
     @app.patch('/api/templates/{identifier}')

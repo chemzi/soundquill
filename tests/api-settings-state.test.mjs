@@ -10,7 +10,7 @@ test('only local acknowledgement ends saving; one POST and no model request',asy
  assert.equal(calls[0].path,'/api/settings/analysis');assert.equal(calls[0].options.method,'POST');
  release({configured:true,completion_url:'https://example.invalid/v1/chat/completions'});
  assert.equal((await result).configured,true);assert.deepEqual(states,['saving','saved']);
- assert.match(settingsMessages.saved,/不会因此请求外部 API/);
+ assert.match(settingsMessages.saved,/自动分析开启/);
 });
 
 test('external status is explicit and bound to saved destination and generation',()=>{
