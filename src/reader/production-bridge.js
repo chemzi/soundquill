@@ -77,7 +77,11 @@ window.addEventListener('message',event=>{if(event.source!==parent||event.origin
   (button||$('nav-'+current))?.focus({preventScroll:true});
  }
 });
-document.addEventListener('click',e=>{if(e.target.closest('[data-host-question]'))sendHost('tools');});
+document.addEventListener('click',e=>{
+ if(e.target.closest('[data-host-question]')){closeDrawer(true);sendHost('tools');}
+ else if(e.target.closest('[data-host-files]')){closeDrawer(true);sendHost('files');}
+ else if(e.target.closest('[data-host-analysis]')){closeDrawer(true);launcher.onclick();}
+});
 const returnTools=document.createElement('button');returnTools.id='host-questions';returnTools.textContent='问答';returnTools.onclick=()=>sendHost('tools');document.querySelector('.bar .tools').append(returnTools);
 const files=document.createElement('button');files.id='host-files';files.textContent='文件';files.onclick=()=>sendHost('files');document.querySelector('.bar .tools').prepend(files);
 availability();sendHost('ready');

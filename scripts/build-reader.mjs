@@ -2,7 +2,7 @@
 // inline script, remote assets, fixture data or model requests in the document view.
 import {readFile,writeFile} from 'node:fs/promises';
 const root=new URL('../',import.meta.url),dir=new URL('src/reader/',root);
-const names=['reader-runtime.js','reading-motion.js','view-motion.js','production-bridge.js'];
+const names=['reader-runtime.js','reading-motion.js','view-motion.js','reading-reflow.js','production-bridge.js'];
 const code=(await Promise.all(names.map(n=>readFile(new URL(n,dir),'utf8')))).join('\n');
 const entry=`import './reader.css';
 import * as SQReading from './reading-projection.js';

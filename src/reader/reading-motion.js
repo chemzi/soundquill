@@ -1,7 +1,7 @@
 // Reading view: paragraph morphs do not assert word alignment across rewrites.
 let motionEpoch=0,motionFrame=null,motionItems=[],motionDuration=420;
 let settledReadingPosition=null;
-function rememberReadingPosition(){settledReadingPosition=captureMorphPosition();}
+function rememberReadingPosition(preserveCharacter=false){settledReadingPosition=captureMorphPosition();if(!preserveCharacter)rememberReflowPosition();}
 const reducedMotion=matchMedia('(prefers-reduced-motion: reduce)');
 function captureMorphPosition(){
  const unit=$(current),part=unit?.querySelector('.reading-level:not([hidden]):not(.morph-ghost) [data-reader-part]');
@@ -63,7 +63,7 @@ function refreshMapQuote(){
  const note=$('map-source-note');if(note.hidden)return;
  const t=topics.map(t=>topic(t.id)).find(t=>t.claims.some(c=>c.id===note.dataset.claimId)),c=t?.claims.find(c=>c.id===note.dataset.claimId);
  if(!c){note.hidden=true;note.replaceChildren();return;}
- const html=`<button class="close-map-note" aria-label="关闭原句">×</button><small>来源原句 · ${t.time} · 本地来源</small><h3>${esc(c.title)}</h3>${SQReading.evidenceHTML(c.evidence,'map-quote')}<p>引文相符，不代表观点已被外部核实。</p><button data-source="${t.id}" data-claim="${c.id}">对照完整原段 ↗</button>`;
+ const html=`<button class="close-map-note" aria-label="关闭原句">×</button><small>来源原句 · ${t.time} · 本地来源</small><h3>${esc(c.title)}</h3>${evidenceWithActions(c.evidence,'map-quote')}<p>引文相符，不代表观点已被外部核实。</p><button data-source="${t.id}" data-claim="${c.id}">对照完整原段 ↗</button>`;
  if(note.innerHTML!==html)note.innerHTML=html;
 }
 document.addEventListener('click',e=>{const b=e.target.closest('[data-map-quote]');if(b){const t=topics.map(t=>topic(t.id)).find(t=>t.claims.some(c=>c.id===b.dataset.mapQuote)),c=t?.claims.find(c=>c.id===b.dataset.mapQuote);if(!c)return;current=t.id;selectedClaim=c.id;mapCursor=b.id;sync();$('map-source-note').dataset.claimId=c.id;$('map-source-note').hidden=false;refreshMapQuote();}else if(e.target.closest('.close-map-note')||e.target.closest('[data-source]'))$('map-source-note').hidden=true;});
