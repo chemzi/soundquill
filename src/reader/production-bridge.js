@@ -1,5 +1,5 @@
 // This document is an application view. Only the host calls the existing authenticated API.
-function sendHost(action,fields={}){if(['listen','files','tools'].includes(action)){const el=document.activeElement;lastReturnTarget={element:el,id:el?.id,sentenceId:el?.dataset.playSentence,sourceId:fields.sourceId};}parent.postMessage({channel,action,...fields},hostOrigin);}
+function sendHost(action,fields={}){if(['listen','files','tools'].includes(action)){const el=document.activeElement;lastReturnTarget={element:el,id:el?.id,sentenceId:el?.dataset.playSentence,sourceId:fields.sourceId};}parent.postMessage({channel,action,...fields,...frameIdentity},hostOrigin);}
 let lastReturnTarget=null;
 const states={queued:'排队',running:'处理中',slow:'仍在等待，全文可读',validating:'核对来源和结构',repairing:'修复本项一次',ready:'已就绪',invalid:'来源或结构未通过',failed:'请求失败',timeout:'本项超时',cancelled:'已取消',blocked:'依赖阻塞，本项未发送',interrupted:'上次分析中断',deferred:'服务限流，稍后重试'};
 let appliedTasks=new Map(),pendingTasks=new Map(),documentState=null,dispatchState=null,sourceBatch=null,lastSequence=-1,automaticMode=null;
@@ -69,7 +69,7 @@ function receiveAnalysis(doc,initial=false,dispatch=null){
  }
  applyPending(initial);availability();
 }
-window.addEventListener('message',event=>{if(event.source!==parent||event.origin!==hostOrigin||event.data?.channel!==channel)return;
+window.addEventListener('message',event=>{if(event.source!==parent||event.origin!==hostOrigin||event.data?.channel!==channel||event.data?.sourceRevision!==frameIdentity.sourceRevision||event.data?.frameAttempt!==frameIdentity.frameAttempt||event.data?.initId!==frameIdentity.initId)return;
  if(event.data.action==='state')receiveAnalysis(event.data.analysis,event.data.initial===true,event.data.dispatch);
  if(event.data.action==='policy'){automaticMode=event.data.mode;availability();}
  if(event.data.action==='error'){$('analysis-summary').textContent=event.data.message;panel.hidden=false;}
