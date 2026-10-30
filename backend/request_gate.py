@@ -59,16 +59,27 @@ class GatedProvider:
     """Wrap every generate/stream call, including old map/merge and repairs."""
     def __init__(self,provider,gate,authorized=lambda:True):
         self.provider=provider;self.dispatch_gate=gate;self.authorized=authorized
+        self.call_timing={};self.on_lifecycle=None
+    def notify(self,event):
+        if self.on_lifecycle:
+            try:self.on_lifecycle(event,dict(self.call_timing))
+            except Exception:self.call_timing['observer_failed']=True
     def __getattr__(self,name):return getattr(self.provider,name)
     def _call(self,method,messages,cancel,*args):
         owner=self
         class Cancellation:
             def is_set(self):return cancel.is_set() or not owner.authorized()
         stop=Cancellation();began=time.monotonic();admitted=False
+        self.call_timing={'phase':'waiting_gate','gate_wait_started_unix':time.time()}
         try:
             with self.dispatch_gate.lease(stop):
                 admitted=True;wait=time.monotonic()-began;started=time.time()
+                self.call_timing.update(phase='requesting',gate_wait_seconds=round(wait,6),effective_concurrency=self.dispatch_gate.snapshot()['effective'],provider_started_unix=started)
+                self.notify('gate_acquired')
                 try:
+                    # An observer may perform disk I/O; revocation during it must
+                    # still prevent entry to even a non-cooperative provider.
+                    if stop.is_set():raise InterruptedError()
                     value=method(messages,stop,*args)
                     if stop.is_set():raise InterruptedError()
                     self.dispatch_gate.succeeded();return value
@@ -78,12 +89,19 @@ class GatedProvider:
                     if getattr(error,'code',None) in ('rate_limit','rate_limited') and not stop.is_set():self.dispatch_gate.rate_limit(getattr(error,'retry_after_s',None))
                     raise
                 finally:
+                    self.call_timing.update(phase='provider_ended',provider_finished_unix=time.time())
                     raw=getattr(self.provider,'last_response_diagnostics',None)
                     if isinstance(raw,dict):raw.update(gate_wait_seconds=round(wait,6),effective_concurrency=self.dispatch_gate.snapshot()['effective'],provider_started_unix=started,provider_finished_unix=time.time())
+                    self.notify('provider_ended')
         finally:
+            if admitted:
+                self.call_timing.update(phase='released',gate_released_unix=time.time())
+                self.notify('gate_released')
             if not admitted:
                 # Never inherit token/HTTP diagnostics from a previous successful call.
                 self.provider.last_response_diagnostics={'http_status':None,'transport_end':'not_admitted','gate_wait_seconds':round(time.monotonic()-began,6)}
+                self.call_timing.update(phase='not_admitted',gate_wait_seconds=round(time.monotonic()-began,6))
+                self.notify('not_admitted')
     def generate(self,messages,cancel):return self._call(self.provider.generate,messages,cancel)
     def generate_stream(self,messages,cancel,on_delta):return self._call(self.provider.generate_stream,messages,cancel,on_delta)
 

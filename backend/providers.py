@@ -16,6 +16,11 @@ USAGE_FIELDS={'prompt_tokens','completion_tokens','total_tokens','input_tokens',
 USAGE_DETAILS={'prompt_tokens_details':{'cached_tokens','audio_tokens'},
                'completion_tokens_details':{'reasoning_tokens','audio_tokens','accepted_prediction_tokens','rejected_prediction_tokens'}}
 
+def timeout_kind(error):
+    for cls,name in ((httpx.ConnectTimeout,'connect_timeout'),(httpx.ReadTimeout,'read_timeout'),(httpx.WriteTimeout,'write_timeout'),(httpx.PoolTimeout,'pool_timeout')):
+        if isinstance(error,cls):return name
+    return 'idle_timeout' if isinstance(error,httpx.TimeoutException) else 'connection_error'
+
 class AnalysisAPIError(SummaryUnavailable):
     def __init__(self,message,code,retryable=False,retry_after_s=None,http_status=None):
         super().__init__(message);self.code=code;self.retryable=retryable;self.retry_after_s=retry_after_s;self.http_status=http_status
@@ -142,7 +147,7 @@ class OpenAICompatibleProvider:
                 if status in (401,403):raise AnalysisAPIError(f'API认证或权限失败（HTTP {status}），请重新输入用户配置。','authentication',http_status=status) from None
                 raise AnalysisAPIError(f'API响应失败（HTTP {status}），未自动重试。','http_error',status>=500,http_status=status) from None
             except httpx.HTTPError as error:
-                diagnostics['transport_end']='idle_timeout' if isinstance(error,httpx.TimeoutException) else 'connection_error'
+                diagnostics['transport_end']=timeout_kind(error)
                 raise AnalysisAPIError('API连接中断或无数据等待超时；可查看已保留部分，不会自动重试。','connection_failed',True) from None
             parse_started=time.monotonic()
             try:output=json.loads(content,object_pairs_hook=self._pairs)
@@ -190,9 +195,12 @@ class OpenAICompatibleProvider:
             state['diagnostics']['transport_end']='request_timeout'
             raise AnalysisAPIError('分析请求达到所选总时限；保留安全部分，不会自动重试。','request_timeout',True)
         finally:
+            state['diagnostics']['transport_cleanup_started_unix']=time.time()
+            if cancel.is_set():state['diagnostics']['cancel_observed_unix']=time.time()
             for task in (request,cancelled):
                 if not task.done():task.cancel()
             await asyncio.gather(request,cancelled,return_exceptions=True)
+            state['diagnostics']['transport_cleanup_finished_unix']=time.time()
     async def _read_bytes(self,messages,cancel,deadline,state):
         if self.client.is_closed:self.client=self._new_client()
         diagnostics=state['diagnostics']
@@ -329,11 +337,14 @@ class OpenAICompatibleProvider:
                             if state['model_stopped']:break
                             raise AnalysisAPIError('分析请求达到所选总时限。','request_timeout',True) from None
                         except httpx.HTTPError as error:
-                            diagnostics['transport_end']='idle_timeout' if isinstance(error,httpx.TimeoutException) else 'connection_error'
+                            diagnostics['transport_end']=timeout_kind(error)
                             if state['model_stopped']:break
                             raise
                         if cancel.is_set():raise InterruptedError()
                         state['received_bytes']+=len(chunk)
+                        if chunk:
+                            diagnostics.setdefault('first_byte_seconds',round(time.monotonic()-state['started'],6))
+                            diagnostics['last_data_seconds']=round(time.monotonic()-state['started'],6)
                         allowed=max(0,self.stream_budget_bytes-accepted_bytes)
                         pending+=chunk[:allowed];accepted_bytes+=min(len(chunk),allowed)
                         try:consume()

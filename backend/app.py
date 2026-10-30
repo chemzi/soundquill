@@ -10,6 +10,8 @@ import time
 import uuid
 import sys
 import shutil
+import logging
+from datetime import datetime,timezone
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import quote
@@ -31,6 +33,7 @@ from .media_integrity import prepare_audio,playback_media,AudioIntegrityError
 from .audio_proxy import AudioProxyService
 from .asr_options import boundary_policy,worker_boundary_args
 from .file_records import native_source,copy_native_source,source_file_info
+from .project_reads import ProjectReads
 
 audio_proxy_service = AudioProxyService(binary)
 
@@ -91,9 +94,19 @@ async def lifespan(app):
         thread = job.get('thread')
         if thread:
             await asyncio.to_thread(thread.join, 15)
+    project_reads.close()
     app.state.session_capability = None
 
 app = FastAPI(title='SoundQuill', version='1.3.0', lifespan=lifespan)
+
+@app.exception_handler(sqlite3.OperationalError)
+async def database_error(request, error):
+    from fastapi.responses import JSONResponse
+    full=getattr(error,'sqlite_errorcode',None)==getattr(sqlite3,'SQLITE_FULL',13) or str(error)=='database or disk is full'
+    logging.getLogger('soundquill.storage').error('local_database_error code=%s route=%s utc=%s','storage_full' if full else 'database_unavailable',getattr(request.scope.get('route'),'path','local'),datetime.now(timezone.utc).isoformat())
+    return JSONResponse({'code':'storage_full' if full else 'database_unavailable',
+        'detail':'本地存储空间不足，未能保存；原始文件和此前已保存结果保留。' if full else '本地数据库暂不可用；已有内容保留。',
+        'retryable':False},status_code=507 if full else 503)
 DATA.mkdir(parents=True,exist_ok=True)
 jobs = {}
 jobs_registry_lock = threading.RLock()
@@ -433,15 +446,23 @@ def db():
     con.execute('CREATE TABLE IF NOT EXISTS deleted_file_records (id TEXT PRIMARY KEY)')
     return con
 
+def public_job(job):
+    public=job.copy()
+    for key in ('cancel_event','process','folder','lock','thread'):public.pop(key,None)
+    if job.get('state')=='failed' and job.get('asr_attempt_id'):
+        public['asr_failed_terminal_attempts']={**job.get('asr_failed_terminal_attempts',{}),job['asr_attempt_id']:True}
+    return public
+
+project_reads=ProjectReads(lambda:DATA,lambda:jobs,asr_gate_lock,public_job)
+
 def save(job):
     with asr_gate_lock:
-        public = {k:v for k,v in job.items() if k not in ('cancel_event','process','folder','lock','thread')}
-        if job.get('state')=='failed' and job.get('asr_attempt_id'):
-            public['asr_failed_terminal_attempts']={**job.get('asr_failed_terminal_attempts',{}),job['asr_attempt_id']:True}
+        public=public_job(job)
         with db() as con:
             saved=con.execute('INSERT OR REPLACE INTO jobs SELECT ?,? WHERE NOT EXISTS (SELECT 1 FROM deleted_file_records WHERE id=?)',
                 (job['id'],json.dumps(public,ensure_ascii=False),job['id']))
             if not saved.rowcount:raise HTTPException(404,'此任务记录已移除。')
+        project_reads.published(job)
         if 'asr_failed_terminal_attempts' in public:job['asr_failed_terminal_attempts']=public['asr_failed_terminal_attempts']
         return public
 
@@ -1020,9 +1041,10 @@ def import_transcript(payload:dict):
         input_source={'kind':'text','format':kind,'sha256':transcript['original_input_sha256'],'segment_count':len(transcript['segments'])}))
 
 def lookup(identifier):
-    if identifier in jobs:
-        job = jobs[identifier]
-        public = save(job)
+    with asr_gate_lock:
+        public=project_reads.lookup(identifier)
+        job=jobs.get(identifier)
+    if job:
         progress = job['folder']/'asr_progress.json'
         if progress.exists():
             try:
@@ -1032,12 +1054,7 @@ def lookup(identifier):
                 elif job['state']=='completed' and not job.get('asr_attempt_id'):
                     public['progress']=value  # Read-only compatibility for r6 history.
             except (OSError,ValueError): pass
-        return public
-    with db() as con:
-        row = con.execute('SELECT metadata FROM jobs WHERE id=?',(identifier,)).fetchone()
-    if not row:
-        raise HTTPException(404,'任务不存在。')
-    return json.loads(row[0])
+    return public
 
 @app.get('/api/jobs/{identifier}')
 def get_job(identifier: str):
@@ -1260,6 +1277,7 @@ def set_storage_settings(payload:dict):
 
 from .analysis import install_analysis
 analysis_service=install_analysis(app,lambda:DATA,lookup,project_folder,gpu_lock)
+analysis_service.source_identity=project_reads.identity
 from .analysis_workflow import install_workflow
 workflow_service=install_workflow(app,lambda:DATA,lookup,project_folder,analysis_service)
 from .reader_service import install_reader

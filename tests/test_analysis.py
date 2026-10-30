@@ -9,6 +9,11 @@ ORIGIN='http://127.0.0.1:8765'
 @pytest.fixture
 def analysis(tmp_path,monkeypatch):
     module=importlib.import_module('backend.app');service=module.analysis_service
+    from backend.request_gate import RequestGate
+    # Each tmp_path/TestClient represents an independent application session.
+    # Do not carry a previous test's shared 429 cooldown into this database.
+    assert service.request_gate.snapshot()['active']==0
+    monkeypatch.setattr(service,'request_gate',RequestGate(4))
     monkeypatch.setattr(module,'DATA',tmp_path);monkeypatch.setattr(module,'jobs',{})
     monkeypatch.setattr(service,'runs',{})
     config=tmp_path/'runtime.json';config.write_text(json.dumps({'asr_python':sys.executable,'nano_model':str(tmp_path),'nano_code':str(tmp_path)}));monkeypatch.setenv('SOUNDQUILL_CONFIG_PATH',str(config))

@@ -1,5 +1,6 @@
 """Persistent reader jobs on the existing configured provider and consent boundary."""
-import copy, json, threading, time, uuid
+import copy, json, threading, time, uuid, sqlite3
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import HTTPException
 from .asr_checkpoint import atomic_json, read_json
@@ -11,15 +12,54 @@ from .request_gate import RequestGate,gated
 ACTIVE={'queued','running','validating','repairing','slow'}
 class ReaderService:
     def __init__(self,analysis):
-        self.analysis=analysis;self.lock=threading.RLock();self.runs={};self.owners={};self.cooldowns={}
+        self.analysis=analysis;self.lock=threading.RLock();self.runs={};self.owners={};self.cooldowns={};self.source_cache={}
         if not hasattr(analysis,'request_gate'):analysis.request_gate=RequestGate(2)
         self.pool=ThreadPoolExecutor(max_workers=8,thread_name_prefix='reader')
     def source(self,project):
         job=self.analysis.project(project)
-        try:return source_document(job['transcript'],[project,job.get('asr_attempt_id')])
+        try:
+            identity=getattr(self.analysis,'source_identity',lambda _:None)(project)
+            with self.lock:
+                cached=self.source_cache.get(project)
+                if identity and cached and cached['revision']==identity:return cached
+                source=source_document(job['transcript'],[project,job.get('asr_attempt_id')])
+                if identity:
+                    if source['revision']!=identity:raise ValueError('source changed while reading')
+                    if len(self.source_cache)>=8:self.source_cache.pop(next(iter(self.source_cache)))
+                    self.source_cache[project]=source
+                return source
         except (KeyError,ValueError,TypeError) as e:raise HTTPException(409,'完整来源暂不可用于分层分析；原始记录保留。') from e
     def path(self,project):return self.analysis.folder(self.analysis.lookup(project))/'reader-v1.json'
-    def save(self,run):atomic_json(self.path(run['doc']['projectId']),run['doc'])
+    def save(self,run):
+        try:atomic_json(self.path(run['doc']['projectId']),run['doc'])
+        except (OSError,sqlite3.Error):
+            # A failed checkpoint must not keep sending paid follow-ups or report durable completion.
+            run['cancel'].set();run['doc'].update(status='partial',stopReason='storage_unavailable',persistenceError='storage_unavailable')
+            for state in run['doc']['tasks'].values():
+                if state['status'] in ACTIVE:state.update(status='cancelled',message='保存失败，已暂停后续请求；此前已保存结果保留。')
+            raise
+    def audit(self,run,key,event,**fields):
+        """Small batch-scoped lifecycle log. Never log prompts, source or model response text."""
+        try:
+            folder=run['folder']
+            if not folder.is_dir():return
+            directory=folder/'reader-diagnostics';directory.mkdir(exist_ok=True)
+            path=directory/(run['doc']['batchId']+'.jsonl')
+            row=dict(batchId=run['doc']['batchId'],sourceRevision=run['doc']['sourceRevision'],scope=key,event=event,unix=time.time(),offsetSeconds=round(time.monotonic()-run['began'],6),**fields)
+            line=json.dumps(row,ensure_ascii=False,allow_nan=False)+'\n'
+            with self.lock:
+                if len(line.encode('utf-8'))>32768 or path.exists() and path.stat().st_size>=1048576:return
+                with path.open('a',encoding='utf-8') as target:target.write(line)
+        except (OSError,ValueError):run['auditUnavailable']=True
+    def finalize_diagnostics(self,run,key,attempts):
+        if not attempts:return
+        with self.lock:
+            if self.runs.get(run['doc']['projectId']) is not run:return
+            state=run['doc']['tasks'][key]
+            if state.get('batchId')!=run['doc']['batchId']:return
+            state['attemptDiagnostics']=copy.deepcopy(attempts);run['doc']['seq']+=1
+            try:self.save(run)
+            except (OSError,sqlite3.Error,HTTPException):pass
     def get(self,project):
         source=self.source(project)
         with self.lock:
@@ -89,7 +129,10 @@ class ReaderService:
         doc['status']='cancelled';doc['seq']+=1;doc['stopReason']=reason
         for state in active:
             state.update(status='cancelled',message='已停止发布；已完成结果保留。')
-        self.save(run)
+        try:self.save(run)
+        except HTTPException as error:
+            if error.status_code!=404:raise
+        except (OSError,sqlite3.Error):pass  # Cancellation remains effective even if its marker cannot be saved.
     def eligible(self,run):
         """Revalidate live consent, source and run identity before requests, cache use and writes."""
         with self.lock:
@@ -99,8 +142,11 @@ class ReaderService:
                 authorized=(config.get('configured') and config.get('text_upload_approved')
                     and config.get('destination_fingerprint')==run['fingerprint']
                     and config.get('authorization_generation')==run['authorization_generation'])
-                project=run['doc']['projectId'];job=self.analysis.project(project)
-                valid_source=digest([[project,job.get('asr_attempt_id')],job['transcript']])==run['doc']['sourceRevision']
+                project=run['doc']['projectId'];identity=getattr(self.analysis,'source_identity',None)
+                if identity:valid_source=identity(project)==run['doc']['sourceRevision']
+                else:
+                    job=self.analysis.project(project)
+                    valid_source=digest([[project,job.get('asr_attempt_id')],job['transcript']])==run['doc']['sourceRevision']
             except Exception:
                 self.stop(run,'validation_unavailable');return False
             if not authorized or not valid_source:
@@ -149,7 +195,7 @@ class ReaderService:
             queue=[(stage,unit,None) for unit in source['units'] for stage in ('concise','outline')]
             queue.insert(min(2,len(queue)),('overview',None,None))
             gate=self.analysis.request_gate;gate.configure(config.get('reader_concurrency',concurrency),config.get('adaptive_concurrency',True))
-            run=dict(doc=doc,source=source,cancel=threading.Event(),factory=getattr(self.analysis,'build_provider',self.analysis.provider_factory),gate=gate,fingerprint=config['destination_fingerprint'],authorization_generation=config.get('authorization_generation'),timeout=config.get('request_timeout_seconds',120),began=time.monotonic(),observations={},queue=queue,active=0,concurrency=concurrency,rate_limited=False)
+            run=dict(doc=doc,source=source,folder=self.path(project).parent,cancel=threading.Event(),factory=getattr(self.analysis,'build_provider',self.analysis.provider_factory),gate=gate,fingerprint=config['destination_fingerprint'],authorization_generation=config.get('authorization_generation'),timeout=config.get('request_timeout_seconds',120),began=time.monotonic(),observations={},queue=queue,active=0,concurrency=concurrency,rate_limited=False)
             self.runs[project]=run;self.save(run)
             self.dispatch(run)
             return copy.deepcopy(doc)
@@ -182,7 +228,7 @@ class ReaderService:
                 except (ValueError,TypeError,KeyError):pass
         if not self.emit(run,key,'running',skeletonRevision=skeleton['revision'] if skeleton else None,waitBeforeStageSeconds=round(time.monotonic()-run['began'],3)):return None
         provider=None;acquired=False;slots=getattr(self.analysis,'reader_slots',None);stop=threading.Event();expired=threading.Event();began=time.monotonic();finished=threading.Event()
-        attempts=[];token=None
+        attempts=[];token=None;phase='waiting_worker'
         service=self
         class Cancellation:
             def is_set(self):return stop.is_set() or not service.eligible(run)
@@ -198,7 +244,11 @@ class ReaderService:
                 if snapshot:
                     snapshot[-1]['outcome']='timeout'
                     snapshot[-1].setdefault('providerSeconds',round(time.monotonic()-request_began,3))
-                self.emit(run,key,'timeout',message='模型请求超时；可以继续阅读。连接真正结束前仍占并发槽。',elapsedSeconds=round(time.monotonic()-began,3),attemptDiagnostics=snapshot)
+                    snapshot[-1]['providerTiming']=safe_timing(provider)
+                timing=safe_timing(provider);timeout_phase=timing.get('phase',phase) if phase=='waiting_gate' else phase
+                waiting=timeout_phase in ('waiting_worker','waiting_gate','preparing')
+                self.audit(run,key,'timeout',phase=timeout_phase,cancelRequestedUnix=time.time(),providerTiming=timing)
+                self.emit(run,key,'timeout',code='queue_timeout' if waiting else 'validation_timeout' if timeout_phase=='validating' else 'request_timeout',timeoutPhase=timeout_phase,message='排队或准备超过本项时限；本次尝试未发出。' if waiting else '本项处理超时；可以继续阅读。连接真正结束前仍占并发槽。',elapsedSeconds=round(time.monotonic()-began,3),attemptDiagnostics=snapshot)
                 self.observe_finish(token,'timeout')
         def waiting():
             with self.lock:
@@ -212,10 +262,12 @@ class ReaderService:
                 acquired=True
                 if Cancellation().is_set():return None
             provider=gated(run['factory'](),run['gate'],lambda:self.eligible(run));provider.check_ready()
+            provider.on_lifecycle=lambda event,timing:self.audit(run,key,event,attempt=len(attempts),providerTiming=safe_timing(provider),gate=run['gate'].snapshot())
             if getattr(provider,'fingerprint',None)!=run['fingerprint']:raise ValueError('模型目的地已变化，请重新确认。')
             errors=None
             for attempt in range(2):
                 if Cancellation().is_set():return None
+                phase='preparing'
                 if attempt and not publish('repairing',message='仅修复本项格式或来源错误一次。'):return None
                 messages=prompt(stage,run['source'],unit,skeleton,reports,errors,source_basis=True)
                 message_bytes=len(json.dumps(messages,ensure_ascii=False).encode('utf-8'))
@@ -229,19 +281,22 @@ class ReaderService:
                     request_began=time.monotonic()
                     token=self.observe_begin(run);run['observations'][key]=token
                     run['admissionSequence']=run.get('admissionSequence',0)+1
-                    row=dict(attempt=attempt+1,outcome='requesting',admissionSequence=run['admissionSequence'],requestStartOffsetSeconds=round(time.monotonic()-run['began'],3),requestMessageBytes=message_bytes);attempts.append(row)
+                    row=dict(batchId=run['doc']['batchId'],attempt=attempt+1,outcome='requesting',admissionSequence=run['admissionSequence'],requestStartOffsetSeconds=round(time.monotonic()-run['began'],3),requestMessageBytes=message_bytes);attempts.append(row)
                 if Cancellation().is_set():return None
+                phase='waiting_gate';self.audit(run,key,'attempt_queued',attempt=attempt+1)
                 try:value=provider.generate(messages,Cancellation())
                 except Exception as e:
                     # Only complete stopped JSON with a safe wrapper is eligible for normalization.
                     if getattr(e,'code',None)=='invalid_output_json' and getattr(e,'last_response_diagnostics',{}).get('model_finish_reason')=='stop':value=getattr(e,'partial',{}).get('text','')
                     else:
-                        row.update(outcome='failed',error={'code':failure_code(e),'path':'$'})
+                        row.update(outcome='timeout' if expired.is_set() else 'failed',error={'code':'request_timeout' if expired.is_set() else failure_code(e),'path':'$'})
                         raise
                 finally:
                     row.update(providerSeconds=round(time.monotonic()-request_began,3),usage=safe_usage(provider),providerTiming=safe_timing(provider))
+                    self.audit(run,key,'request_finalized',attempt=attempt+1,outcome=row['outcome'],providerTiming=row['providerTiming'],usage=row['usage'])
                 if Cancellation().is_set():return None
                 if not publish('validating',attemptDiagnostics=copy.deepcopy(attempts)):return None
+                phase='validating'
                 validation_began=time.monotonic();normalizations=[]
                 try:value=validate(value,stage,run['source'],unit,skeleton,normalizations=normalizations,reports=reports,source_basis=True)
                 except (ValueError,TypeError,KeyError) as e:
@@ -280,6 +335,9 @@ class ReaderService:
                             if self.eligible(run):self.emit(run,key,run['doc']['tasks'][key]['status'],cleanupIssue='provider_close_failed')
             finally:
                 if acquired:slots.release()
+                if expired.is_set() and attempts:attempts[-1]['outcome']='timeout'
+                self.finalize_diagnostics(run,key,attempts)
+                self.audit(run,key,'stage_settled',stageSeconds=round(time.monotonic()-began,6),status=run['doc']['tasks'][key]['status'])
     def dispatch(self,run):
         """Called under lock. Never wait on a dependency inside a pool worker."""
         if not self.eligible(run):return
@@ -303,11 +361,16 @@ class ReaderService:
             if stage=='outline':
                 with self.lock:
                     if value:run['queue'].append(('bundle',unit,value))
-                    elif self.eligible(run):self.emit(run,unit['id']+'/bundle','blocked',message='要点骨架未通过；精简正文与全篇定调独立处理，全文可读。')
+                    elif self.eligible(run):
+                        dependency=unit['id']+'/outline';reason=run['doc']['tasks'][dependency]['status']
+                        self.emit(run,unit['id']+'/bundle','blocked',code='dependency_'+reason,dependency=dependency,requestSent=False,message='前置要点骨架'+('超时' if reason=='timeout' else '未就绪')+'；本项未发送，其他已完成内容保留。')
+                        self.audit(run,unit['id']+'/bundle','dependency_blocked',dependency=dependency,reason=reason,requestSent=False)
         finally:
             with self.lock:
                 run['active']-=1;self.owners[run['doc']['projectId']]-=1
                 self.dispatch(run)
+                if not run['active'] and not run['queue']:
+                    self.audit(run,'document','batch_settled',status=run['doc']['status'],taskCounts=dict(Counter(t['status'] for t in run['doc']['tasks'].values())))
     def shutdown(self):
         with self.lock:
             for project in list(self.runs):self.cancel(project)

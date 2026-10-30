@@ -4,6 +4,7 @@ import React,{useState,useEffect,useRef} from 'react';
 import {createRoot} from 'react-dom/client';
 import {invoke,isTauri} from '@tauri-apps/api/core';
 import './style.css';
+import {responseJSON} from './http-response.js';
 import './fluent.css';
 import AnalysisPanel from './AnalysisPanel';
 import EvidencePlayer from './EvidencePlayer.jsx';
@@ -42,7 +43,7 @@ async function ensureDesktop(){if(!isTauri())return;const status=await invoke('b
 async function readHealth(){await ensureDesktop();const response=await fetch(API+'/api/health',{cache:'no-store'});if(!response.ok)throw Error('本地后端健康检查失败。');const health=await response.json();if(isTauri()&&health.desktop_instance!==desktopInstance)throw Error('本地端口不属于当前桌面实例，已拒绝连接。');return health;}
 function connectSession(){if(!sessionPromise)sessionPromise=(async()=>{const capability=await bootstrapLocalSession(readHealth,options=>fetch(API+'/api/session',options));window.dispatchEvent(new CustomEvent('soundquill-session',{detail:capability}));return capability;})().catch(error=>{sessionPromise=null;throw error;});return sessionPromise;}
 async function authorizedFetch(path,options={},retry=true){await ensureDesktop();const capability=await connectSession();const headers=new Headers(options.headers);headers.set('X-SoundQuill-Session',capability);const response=await fetch(API+path,{...options,headers,cache:'no-store'});if(response.status===401&&retry){sessionPromise=null;return authorizedFetch(path,options,false);}return response;}
-async function request(path,options){if(path==='/api/health')return readHealth();const res=await authorizedFetch(path,options);const data=await res.json();if(!res.ok)throw Error(typeof data.detail==='string'?data.detail:'请求未成功，请重试。');return data;}
+async function request(path,options){if(path==='/api/health')return readHealth();return responseJSON(await authorizedFetch(path,options));}
 function clock(s){return `${Math.floor(s/60).toString().padStart(2,'0')}:${Math.floor(s%60).toString().padStart(2,'0')}`;}
 function App(){
  const [panel,setPanel]=useState(null),[toolsVisited,setToolsVisited]=useState(false),[playTarget,setPlayTarget]=useState(null);

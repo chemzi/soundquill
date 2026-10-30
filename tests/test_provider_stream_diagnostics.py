@@ -136,7 +136,7 @@ def test_single_missing_index_compatibility_and_multiple_missing_indices_rejecte
 
 
 @pytest.mark.parametrize('error,end',[(httpx.ReadError('synthetic'),'connection_error'),
-    (httpx.ReadTimeout('synthetic'),'idle_timeout'),(RuntimeError('synthetic'),'tail_error')])
+    (httpx.ReadTimeout('synthetic'),'read_timeout'),(RuntimeError('synthetic'),'tail_error')])
 def test_tail_errors_do_not_erase_stop_or_complete_answer(error,end):
     value,_=provider(Chunks([event(RAW,'stop')],error))
     try:

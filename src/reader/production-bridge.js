@@ -1,7 +1,7 @@
 // This document is an application view. Only the host calls the existing authenticated API.
 function sendHost(action,fields={}){if(['listen','files','tools'].includes(action)){const el=document.activeElement;lastReturnTarget={element:el,id:el?.id,sentenceId:el?.dataset.playSentence,sourceId:fields.sourceId};}parent.postMessage({channel,action,...fields},hostOrigin);}
 let lastReturnTarget=null;
-const states={queued:'排队',running:'处理中',slow:'仍在等待，全文可读',validating:'核对来源和结构',repairing:'修复本项一次',ready:'已就绪',invalid:'来源或结构未通过',failed:'请求失败',timeout:'请求超时',cancelled:'已取消',blocked:'等待前置结果',interrupted:'上次分析中断',deferred:'服务限流，稍后重试'};
+const states={queued:'排队',running:'处理中',slow:'仍在等待，全文可读',validating:'核对来源和结构',repairing:'修复本项一次',ready:'已就绪',invalid:'来源或结构未通过',failed:'请求失败',timeout:'本项超时',cancelled:'已取消',blocked:'依赖阻塞，本项未发送',interrupted:'上次分析中断',deferred:'服务限流，稍后重试'};
 let appliedTasks=new Map(),pendingTasks=new Map(),documentState=null,dispatchState=null,sourceBatch=null,lastSequence=-1,automaticMode=null;
 const panel=document.createElement('aside');panel.id='analysis-panel';panel.hidden=true;
 panel.innerHTML='<header><b>分层阅读分析</b><button id="analysis-close" aria-label="收起进度">×</button></header><p id="analysis-summary" role="status">完整来源已就绪。</p><p class="analysis-note">资料就绪后默认自动分析；失败或取消后点击开始分析重试。切层不重复生成。</p><div class="analysis-actions"><button id="analysis-start">开始分析</button><button id="analysis-cancel">取消未完成项</button><button id="analysis-apply">应用当前段更新</button></div><div id="analysis-list"></div>';
@@ -31,7 +31,9 @@ function availability(){
  launcher.textContent=documentState?.status==='running'?`分析中 · ${ready}/${tasks.length}`:retry?'重试未完成':!documentState?(automaticMode==='configure'?'配置分析服务':'开始分析'):'分析状态';
  launcher.onclick=()=>{if(!documentState&&automaticMode==='configure')sendHost('files');else if(!documentState||retry)sendHost('start');else panel.hidden=!panel.hidden;};
  launcher.title=gateText||'全文先读，其他层逐步显示';
- $('analysis-summary').textContent=documentState?`全文可读 · ${ready}/${tasks.length} 项已就绪 · ${pendingTasks.size} 项待应用${gateText}`:'全文已在本地。其他层尚未生成。';
+ const timeoutCount=tasks.filter(t=>t.status==='timeout').length,blockedCount=tasks.filter(t=>t.status==='blocked').length;
+ const failures=(timeoutCount?` · ${timeoutCount} 项超时`:'')+(blockedCount?` · ${blockedCount} 项依赖阻塞（未发送）`:'');
+ $('analysis-summary').textContent=documentState?`全文可读 · ${ready}/${tasks.length} 项已就绪${failures} · ${pendingTasks.size} 项待应用${gateText}${documentState.persistenceError?' · 保存失败，后续请求已暂停；当前新结果未确认落盘':''}`:'全文已在本地。其他层尚未生成。';
  $('analysis-list').textContent=Object.entries(documentState?.tasks||{}).filter(([,v])=>v.status!=='ready').map(([key,v])=>{const i=sourceUnits.findIndex(u=>key.startsWith(u.id+'/'));return `${i<0?'全篇定调':'来源 '+(i+1)} / ${key.split('/')[1]}：${states[v.status]||'状态未知'}${v.message?' · '+v.message:''}`;}).join('\n');
 }
 const productionSync=sync;sync=function(){productionSync();availability();};

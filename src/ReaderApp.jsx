@@ -3,45 +3,45 @@ import {readerEvidence,segmentEvidence} from './reader-evidence.js';
 import './reader-host.css';
 
 export default forwardRef(function ReaderApp({job,request,onTools,onFiles,onListen,onSourceRevision},ref){
- const [source,setSource]=useState(null),[error,setError]=useState(''),[loading,setLoading]=useState(true),[consent,setConsent]=useState(null),[starting,setStarting]=useState(false);
- const autoChecked=useRef(null),startLock=useRef(false),retryId=useRef(null);
+ const [source,setSource]=useState(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[loading,setLoading]=useState(true),[consent,setConsent]=useState(null),[starting,setStarting]=useState(false);
+ const autoChecked=useRef(null),startLock=useRef(false),retryId=useRef(null),operationSeq=useRef(0);
  const frame=useRef(null),latest=useRef(null),ready=useRef(false),readyRevision=useRef(null),pendingLocation=useRef(null),active=useRef(true),readSeq=useRef(0),accepted=useRef(0);
  const channel=useMemo(()=>crypto.randomUUID(),[job.id,job.asr_attempt_id]);
  useEffect(()=>{if(source)onSourceRevision?.(source.revision);},[source?.revision,onSourceRevision]);
  const post=message=>{if(!ready.current||readyRevision.current!==latest.current?.source?.revision||!frame.current?.contentWindow)return false;frame.current.contentWindow.postMessage({channel,...message},location.origin);return true;};
  function deliverLocation(){const target=pendingLocation.current;if(!target)return false;if(target.sourceRevision!==latest.current?.source?.revision){pendingLocation.current=null;return false;}if(!post({action:'locate',...target}))return false;pendingLocation.current=null;return true;}
  useImperativeHandle(ref,()=>({locateSegment(segmentId){const value=segmentEvidence(latest.current?.source,segmentId);if(!value)return false;pendingLocation.current=value;deliverLocation();return true;},resume(){post({action:'resume-reading'});}}));
- async function refresh(initial=false){const seq=++readSeq.current;const value=await request(`/api/jobs/${job.id}/reader`);if(!active.current||seq<accepted.current)return;accepted.current=seq;
-  latest.current=value;setSource(previous=>previous?.revision===value.source.revision?previous:value.source);post({action:'state',analysis:value.analysis,dispatch:value.dispatch,initial});setLoading(false);
+ async function refresh(initial=false){const seq=++readSeq.current;try{const value=await request(`/api/jobs/${job.id}/reader`);if(!active.current||seq!==readSeq.current)return;accepted.current=seq;
+  setReadError('');latest.current=value;setSource(previous=>previous?.revision===value.source.revision?previous:value.source);post({action:'state',analysis:value.analysis,dispatch:value.dispatch,initial});setLoading(false);
   if(!value.analysis&&autoChecked.current?.revision!==value.source.revision){autoChecked.current={revision:value.source.revision,mode:'pending'};
    const ensured=await request(`/api/jobs/${job.id}/reader/ensure`,{method:'POST'});
-   if(!active.current||seq!==accepted.current||ensured.source.revision!==latest.current?.source?.revision)return;
+    if(!active.current||seq!==readSeq.current||ensured.source.revision!==latest.current?.source?.revision)return;
    autoChecked.current.mode=ensured.automatic;post({action:'policy',mode:ensured.automatic});
    if(ensured.automatic==='budget_required')setConsent({budget:ensured.budget});
    if(ensured.analysis){latest.current=ensured;post({action:'state',analysis:ensured.analysis,dispatch:ensured.dispatch,initial:true});}
-  }
+  }}catch(e){if(active.current&&seq===readSeq.current){setReadError(e.message);setLoading(false);}}
  }
  useEffect(()=>{active.current=true;let timer;const tick=async()=>{try{await refresh(!latest.current);}catch(e){if(active.current){setError(e.message);setLoading(false);}}finally{if(active.current)timer=setTimeout(tick,1200);}};tick();
-  const configured=()=>{autoChecked.current=null;retryId.current=null;refresh().catch(e=>setError(e.message));};window.addEventListener('soundquill-api-configured',configured);
-  return()=>{active.current=false;clearTimeout(timer);window.removeEventListener('soundquill-api-configured',configured);};},[job.id,job.asr_attempt_id]);
+   const configured=()=>{autoChecked.current=null;retryId.current=null;refresh();};window.addEventListener('soundquill-api-configured',configured);
+   return()=>{active.current=false;readSeq.current++;operationSeq.current++;clearTimeout(timer);window.removeEventListener('soundquill-api-configured',configured);};},[job.id,job.asr_attempt_id]);
  async function prepare(){if(startLock.current)return;const policy=latest.current?.budget;if(policy?.confirmationRequired){setConsent({budget:policy});return;}await start(false);}
- async function start(approved=false){if(startLock.current||!source)return;startLock.current=true;setStarting(true);setError('');
+ async function start(approved=false){if(startLock.current||!source)return;const op=++operationSeq.current;startLock.current=true;setStarting(true);setError('');
   try{const config=await request('/api/settings/analysis');if(!config.configured||!config.text_upload_approved)throw Error('请在文件 → 分析服务保存 API 设置。');
    retryId.current??=crypto.randomUUID();
    await request(`/api/jobs/${job.id}/reader/start`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({sourceRevision:source.revision,allow_text_upload:true,destination_fingerprint:config.destination_fingerprint,concurrency:config.reader_concurrency??4,request_id:retryId.current,budget_approved:approved})});
-   retryId.current=null;setConsent(null);await refresh();
-  }catch(e){setError(e.message);}finally{startLock.current=false;setStarting(false);}}
+   if(!active.current||op!==operationSeq.current)return;retryId.current=null;setConsent(null);await refresh();
+  }catch(e){if(active.current&&op===operationSeq.current)setError(e.message);}finally{startLock.current=false;if(active.current&&op===operationSeq.current)setStarting(false);}}
  useEffect(()=>{const listener=async event=>{if(event.source!==frame.current?.contentWindow||event.origin!==location.origin||event.data?.channel!==channel)return;
   const action=event.data.action;
   if(action==='ready'){ready.current=true;readyRevision.current=latest.current?.source?.revision;post({action:'state',analysis:latest.current?.analysis,dispatch:latest.current?.dispatch,initial:true});post({action:'policy',mode:autoChecked.current?.mode});deliverLocation();}
   else if(action==='start')await prepare();
-  else if(action==='cancel')try{await request(`/api/jobs/${job.id}/reader/cancel`,{method:'POST'});await refresh();}catch(e){post({action:'error',message:e.message});}
+   else if(action==='cancel'){const op=++operationSeq.current;try{await request(`/api/jobs/${job.id}/reader/cancel`,{method:'POST'});if(active.current&&op===operationSeq.current)await refresh();}catch(e){if(active.current&&op===operationSeq.current)setError(e.message);}}
   else if(action==='tools')onTools();
   else if(action==='files')onFiles();
   else if(action==='listen'){const target=readerEvidence(latest.current?.source,event.data.sourceId,event.data.sentenceId);if(target&&job.input_source?.kind!=='text'&&Number.isFinite(target.start))onListen({...target,projectId:job.id,attemptId:job.asr_attempt_id??null});}
  };window.addEventListener('message',listener);return()=>window.removeEventListener('message',listener);},[channel,source,starting,onTools,onFiles,onListen]);
  return <section className="reader-app" aria-label="连续阅读文档">
-  {loading&&<p role="status">正在读取本地原文…</p>}{error&&<p className="reader-host-error" role="alert">{error}<button onClick={onFiles}>分析服务与文件</button><button onClick={()=>setError('')}>收起提示</button></p>}
+  {loading&&<p role="status">正在读取本地原文…</p>}{(readError||error)&&<div className="reader-host-error" role="alert">{readError&&<p>{readError}</p>}{error&&<p>{error}</p>}<button onClick={onFiles}>分析服务与文件</button><button onClick={()=>{setReadError('');setError('');}}>收起提示</button></div>}
   {source&&<iframe key={source.revision} ref={frame} title="听见连续阅读" src="./reader.html" onLoad={()=>{ready.current=false;frame.current?.contentWindow?.postMessage({channel,action:'initialize-reader',source:{...source,canPlay:job.input_source?.kind!=='text'},title:job.name},location.origin);}}/>}
   {consent&&<div className="reader-consent" role="dialog" aria-modal="true" aria-label="长文分析预算"><h2>这份资料超过十万字</h2><p>正文 {consent.budget.characters.toLocaleString()} 个非空白字符（含标点），不含字幕序号与时码；不是 token 数。</p><p>正常最多 {consent.budget.normalRequests} 次请求，含有限修复最多 {consent.budget.maxRequests} 次。价格未知，以你配置的服务实际计费为准。全文已在本地可读。</p><button disabled={starting} onClick={()=>start(true)}>{starting?'正在提交…':'确认预算，开始分析'}</button><button disabled={starting} onClick={()=>setConsent(null)}>先读全文</button></div>}
  </section>;
