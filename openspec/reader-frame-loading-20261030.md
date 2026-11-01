@@ -1,7 +1,8 @@
 # Local reader-frame initialization and recovery
 
-This is a source/offline candidate after b3a1118. The running 1420 service, user
-projects, analysis tasks, provider configuration and credentials are untouched.
+The base implementation is a798cd4, deployed on 1420 on 2026-10-30. The
+2026-11-01 diagnostic addition below is source/offline only and not enabled.
+User projects, analysis tasks, provider configuration and credentials are untouched.
 The earlier persistent Chrome blank has no established underlying root cause;
 these changes provide bounded feedback and local recovery, not a causal claim.
 
@@ -45,3 +46,65 @@ does not alter that separate product decision or use it for browser acceptance.
 Deployment still requires explicit scope review, idle/data/rollback checks and a
 coordinated host/reader asset switch, followed by runtime browser checks. No real
 LLM quality/latency or resolution of the original intermittent blank is claimed.
+
+## 2026-11-01: approved bounded diagnostic addition
+
+Scope: preserve the pre-timeout stage, latest fixed error code and a bounded local
+timeline. No render repair, new request, timeout/retry change, model call, server
+start or deployment. Existing document-maintenance edits remain untouched.
+
+The real Chrome observation used the existing original video once. It naturally
+timed out with an empty reader, then one visible local recovery restored the
+matching document, four source units and directory 04/4. The completed panel was
+actually visible with 13 ready, active 0 and waiting 0. Those are saved task states,
+not a new semantic-quality result. The supported read-only tool did not expose
+Performance; no alternate injection was attempted. Observation timestamps include
+tool overhead and cannot establish precise load or recovery latency. Evidence:
+`../../evidence/reader-observation-20261101/ui-observation.json` and its local-only
+private screenshots. The first-load cause remains unknown.
+
+Diagnostic contract:
+
+- Keep the existing `phase: ready` protocol for compatibility, label it as a valid
+  initialization acknowledgement, and always report actual presentation as
+  `unknown`. Do not infer paint, source visibility or pixel readiness from an ACK.
+- Record document loading, document load, initialize sent, valid ready, timeout,
+  fixed frame/initialization errors and local recovery. Store only fixed codes,
+  local attempt/load counters, phase and monotonic elapsed milliseconds. Never
+  retain a source payload, filename, URL, exception string, credential or response.
+- Preserve the stage before changing phase to timeout. Recovery increments the
+  attempt counter; its preceding error keeps the original attempt/load numbers.
+  Only matching identity can record initialize sent or acknowledge ready/error.
+  Ignore stale callbacks/messages and duplicate send markers without appending.
+- Retain at most 24 events in memory for the current source session. Snapshot
+  copies cannot mutate retained data. Dispose/source change clears diagnostics;
+  reads and successful ACKs do not erase the latest error within that session.
+- Expose a native, collapsed local-record details element only after an error.
+  Keep it available after recovery, with the current phase, original error attempt
+  and explicit unverified-presentation label. It performs no network operation and
+  is not a new analysis/retry entry point. Do not send diagnostics or persist them.
+
+Engineering-standard draft for this narrow change (no repository-wide standard
+file currently exists): preserve existing identity/permission gates and timeout
+semantics; keep diagnostics local, bounded and payload-free; test stage retention,
+recovery/source isolation and existing reading handlers; distinguish harness
+checks from real browser evidence. A separate ENGINEERING_STANDARD.md is not
+created or adopted by this change.
+
+Validation: 23 targeted Node tests passed, 0 failed, using
+`node --experimental-test-isolation=none --test tests/reader-frame-session.test.mjs`.
+This includes six new diagnostic cases and the existing lifecycle/host/entry
+regressions. The production Web build passed (97 modules, port 1420/ASR trial
+parameters); it writes only the independent source build, not the running tree.
+No lint/typecheck script exists; no backend change, full Python rerun or new tool
+installation was needed. The first log-path setup command failed before a usable
+test result was captured; the corrected command and both records are retained in
+`../../evidence/reader-frame-diagnostics-20261101/`.
+
+The same independent reviewer found no blocker in the final five-file change.
+New diagnostic UI pixels, narrow-window and keyboard behavior are not verified;
+component harness assertions are not a browser acceptance claim. The real
+timeout/recovery evidence above applies to the running a798cd4 baseline, not to
+this undeployed diagnostic addition. Historical root cause, HTML/module timing,
+precise latency and actual paint remain unverified. No online model request,
+runtime restart, settings/data change, deployment or publication was performed.

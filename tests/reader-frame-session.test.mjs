@@ -2,17 +2,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {transformWithOxc} from 'vite';
-import {createReaderFrameSession,READER_FRAME_TIMEOUT_MS} from '../src/reader-frame-session.js';
+import {createReaderFrameSession,READER_FRAME_TIMEOUT_MS,READER_FRAME_TRACE_LIMIT} from '../src/reader-frame-session.js';
 
 export function fakeClock(){
  let now=0,next=0;const tasks=new Map(),all=new Map();
  return {setTimeout(fn,ms){const id=++next;tasks.set(id,{fn,at:now+ms});all.set(id,fn);return id;},clearTimeout(id){tasks.delete(id);},
   advance(ms){now+=ms;for(const [id,value] of [...tasks])if(value.at<=now){tasks.delete(id);value.fn();}},
-  pending:()=>tasks.size,callbacks:()=>[...all.values()]};
+  pending:()=>tasks.size,callbacks:()=>[...all.values()],now:()=>now};
 }
 function harness(revision='r1'){
  const clock=fakeClock(),changes=[];let ids=0;
- const session=createReaderFrameSession({revision,onChange:s=>changes.push(s),setTimer:clock.setTimeout,clearTimer:clock.clearTimeout,newId:()=>`id-${++ids}`});
+ const session=createReaderFrameSession({revision,onChange:s=>changes.push(s),setTimer:clock.setTimeout,clearTimer:clock.clearTimeout,newId:()=>`id-${++ids}`,now:clock.now});
  return {session,clock,changes};
 }
 test('timeout includes a document that never fires load',()=>{
@@ -51,6 +51,40 @@ test('dispose clears pending work and ignores queued callbacks and late messages
  assert.equal(s.accept('ready',id),false);assert.equal(s.recover(),false);assert.equal(s.loaded(id.frameAttempt),null);
 });
 
+test('diagnostics preserve the timed-out stage, not just a generic failure',()=>{
+ const {session:s,clock}=harness();s.begin();clock.advance(READER_FRAME_TIMEOUT_MS);
+ const loading=s.snapshot();assert.deepEqual(loading.lastError,{event:'timeout',stage:'loading',attemptNo:1,initNo:0,elapsedMs:15000});
+ assert.equal(loading.events.at(-1).stage,'loading');assert.equal(loading.presentation,'unknown');
+ s.recover();const id=s.loaded(s.snapshot().attemptId);assert.equal(s.sent(id),true);clock.advance(READER_FRAME_TIMEOUT_MS);
+ assert.deepEqual(s.snapshot().lastError,{event:'timeout',stage:'initializing',attemptNo:2,initNo:1,elapsedMs:30000});
+ assert.equal(s.snapshot().events.at(-1).stage,'initializing');
+});
+
+test('load, initialize send and handshake are separate milestones; ACK never claims paint',()=>{
+ const {session:s,clock}=harness();s.begin();clock.advance(7);const id=s.loaded(s.snapshot().attemptId);
+ clock.advance(3);assert.equal(s.sent(id),true);assert.equal(s.sent(id),false);clock.advance(5);s.accept('ready',id);
+ assert.deepEqual(s.snapshot().events.map(({event,elapsedMs})=>[event,elapsedMs]),[['document_loading',0],['document_load',7],['initialize_sent',10],['handshake_ready',15]]);
+ assert.equal(s.snapshot().phase,'ready');assert.equal(s.snapshot().presentation,'unknown');assert.equal(s.snapshot().lastError,null);
+});
+
+test('recovery retains the last error under its original attempt; stale input cannot append to the new attempt',()=>{
+ const {session:s,clock}=harness();s.begin();const old=s.loaded(s.snapshot().attemptId);s.sent(old);const oldTimer=clock.callbacks().at(-1);
+ clock.advance(READER_FRAME_TIMEOUT_MS);const error=s.snapshot().lastError;s.recover();const id=s.loaded(s.snapshot().attemptId);s.sent(id);
+ const before=s.snapshot();assert.equal(s.sent(old),false);assert.equal(s.accept('reader-error',old),false);assert.equal(s.fail(old.frameAttempt),false);oldTimer();
+ assert.deepEqual(s.snapshot(),before);s.accept('ready',id);assert.deepEqual(s.snapshot().lastError,error);
+ assert.equal(s.snapshot().attemptNo,2);assert.equal(s.snapshot().initNo,1);assert.equal(s.snapshot().presentation,'unknown');
+});
+
+test('diagnostic retention is bounded and payload-free; snapshots cannot mutate retained records',()=>{
+ const {session:s}=harness();s.begin();
+ for(let n=0;n<10;n++){const id=s.loaded(s.snapshot().attemptId);s.sent({...id,text:'PRIVATE-SOURCE',filename:'PRIVATE-FILE',key:'PRIVATE-KEY'});s.accept('reader-error',{...id,message:'PRIVATE-RESPONSE'});s.recover();}
+ const value=s.snapshot();assert.equal(value.events.length,READER_FRAME_TRACE_LIMIT);assert.doesNotMatch(JSON.stringify(value),/PRIVATE-/);
+ value.events[0].event='modified';value.lastError.stage='modified';value.events.push({});
+ assert.equal(s.snapshot().events.length,READER_FRAME_TRACE_LIMIT);assert.notEqual(s.snapshot().events[0].event,'modified');assert.equal(s.snapshot().lastError.stage,'initializing');
+ s.dispose();assert.deepEqual(s.snapshot().events,[]);assert.equal(s.snapshot().lastError,null);
+ const fresh=harness('next-source').session;fresh.begin();assert.equal(fresh.snapshot().attemptNo,1);assert.equal(fresh.snapshot().lastError,null);assert.equal(fresh.snapshot().events.length,1);
+});
+
 // Exercise the actual component handlers and conditional notice tree. This is
 // an offline hook harness, not a claim about browser pixels or load performance.
 const componentSource=await readFile(new URL('../src/ReaderApp.jsx',import.meta.url),'utf8');
@@ -67,7 +101,7 @@ function componentHarness({withoutAnalysis=false}={}){
  const fakeWindow={addEventListener(name,fn){if(name==='message')listeners.add(fn);},removeEventListener(name,fn){if(name==='message')listeners.delete(fn);}};
  const React={createElement:(type,attributes,...children)=>({type,props:{...attributes,children}})};
  const deps={React,useState,useRef,useEffect,useMemo,useImperativeHandle:(target,factory)=>{target.current=factory();},forwardRef:fn=>fn,
-  createReaderFrameSession:options=>createReaderFrameSession({...options,setTimer:clock.setTimeout,clearTimer:clock.clearTimeout,newId:()=>`frame-${++id}`}),
+  createReaderFrameSession:options=>createReaderFrameSession({...options,setTimer:clock.setTimeout,clearTimer:clock.clearTimeout,newId:()=>`frame-${++id}`,now:clock.now}),
   readerEvidence:()=>null,segmentEvidence:source=>({sourceRevision:source.revision,sourceId:'u',sentenceId:'s'}),crypto:{randomUUID:()=>`channel-${++id}`},
   location:{origin:'http://127.0.0.1:1420'},window:fakeWindow,setTimeout:clock.setTimeout,clearTimeout:clock.clearTimeout};
  const Component=Function(...Object.keys(deps),componentCode+';return ReaderApp;')(...Object.values(deps));
@@ -102,6 +136,23 @@ test('actual visible timeout recovery remounts only the iframe and makes no new 
  const before=h.calls.length;button.props.onClick();button.props.onClick();await h.settle();assert.equal(h.calls.length,before);assert.notEqual(h.iframe().props.key,firstKey);assert.equal(h.button('恢复阅读'),undefined);
  const recoveredKey=h.iframe().props.key;const init=await h.load();assert.equal(h.iframe().props.key,recoveredKey);await h.emit({...init,action:'ready'});
  assert.equal(h.notices().length,0);assert.ok(h.calls.every(x=>!x.options?.method||x.options.method==='GET'));assert.equal(h.messages.findLast(x=>x.message.action==='state').message.analysis.batchId,'saved-batch');h.unmount();
+});
+
+test('host exposes collapsed, stage-specific local diagnostics after timeout and retains them after ACK',async()=>{
+ const h=componentHarness();await h.settle();h.clock.advance(READER_FRAME_TIMEOUT_MS);await h.settle();
+ const detail=()=>h.all(h.tree()).find(x=>x.type==='details');
+ assert.ok(detail());assert.equal(detail().props.open,undefined);assert.match(h.text(detail()),/尝试 1/);assert.match(h.text(detail()),/等待阅读页面 load/);
+ assert.match(h.text(detail()),/正文实际呈现：未自动验证/);
+ const calls=h.calls.length;h.button('恢复阅读').props.onClick();await h.settle();const init=await h.load();await h.emit({...init,action:'ready'});
+ assert.equal(h.calls.length,calls);assert.equal(h.notices().length,0);assert.match(h.text(detail()),/本地加载记录 · 尝试 2/);
+ assert.match(h.text(detail()),/最近错误：尝试 1 \/ 初始化 0/);assert.match(h.text(detail()),/已发送初始化/);assert.match(h.text(detail()),/收到有效就绪握手/);
+ assert.match(h.text(detail()),/正文实际呈现：未自动验证/);h.unmount();
+});
+
+test('new source clears the old local diagnostic display instead of relabelling its errors',async()=>{
+ const h=componentHarness();await h.settle();const init=await h.load();await h.emit({...init,action:'reader-error',message:'PRIVATE-EXCEPTION'});
+ const detail=()=>h.all(h.tree()).find(x=>x.type==='details');assert.ok(detail());assert.match(h.text(detail()),/初始化报告错误/);assert.doesNotMatch(h.text(detail()),/PRIVATE-/);
+ h.holder.value=sourceValue('r2');h.clock.advance(1200);await h.settle();assert.equal(detail(),undefined);h.unmount();
 });
 test('old frame/window/origin/channel cannot acknowledge a recovered frame; queued source location delivers once',async()=>{
  const h=componentHarness();await h.settle();const old=await h.load(),oldWindow=h.window();h.imperative.current.locateSegment('s');

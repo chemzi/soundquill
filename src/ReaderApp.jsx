@@ -3,6 +3,9 @@ import {readerEvidence,segmentEvidence} from './reader-evidence.js';
 import {createReaderFrameSession} from './reader-frame-session.js';
 import './reader-host.css';
 
+const framePhases={idle:'尚未开始',loading:'等待阅读页面 load',initializing:'等待初始化握手',ready:'初始化握手已确认',timeout:'已超时',error:'页面或初始化出错'};
+const frameEvents={document_loading:'开始加载页面',document_load:'收到页面 load',initialize_sent:'已发送初始化',handshake_ready:'收到有效就绪握手',timeout:'等待超时',frame_error:'页面报告错误',initialization_error:'初始化报告错误',recovery_requested:'请求本地恢复'};
+
 export default forwardRef(function ReaderApp({job,request,onTools,onFiles,onListen,onSourceRevision},ref){
  const [source,setSource]=useState(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[loading,setLoading]=useState(true),[consent,setConsent]=useState(null),[starting,setStarting]=useState(false);
  const autoChecked=useRef(null),startLock=useRef(false),retryId=useRef(null),operationSeq=useRef(0);
@@ -22,7 +25,8 @@ export default forwardRef(function ReaderApp({job,request,onTools,onFiles,onList
   if(event.currentTarget!==frame.current||source?.revision!==latest.current?.source?.revision)return;
   const identity=frameSession.current?.loaded(attemptId);if(!identity)return;
   ready.current=false;readyRevision.current=null;
-  frame.current.contentWindow?.postMessage({channel,action:'initialize-reader',...identity,source:{...source,canPlay:job.input_source?.kind!=='text'},title:job.name},location.origin);
+  const target=frame.current.contentWindow;
+  if(target){target.postMessage({channel,action:'initialize-reader',...identity,source:{...source,canPlay:job.input_source?.kind!=='text'},title:job.name},location.origin);frameSession.current?.sent(identity);}
  }
  function recoverFrame(){if(frameSession.current?.recover()){ready.current=false;readyRevision.current=null;}}
  function deliverLocation(){const target=pendingLocation.current;if(!target)return false;if(target.sourceRevision!==latest.current?.source?.revision){pendingLocation.current=null;return false;}if(!post({action:'locate',...target}))return false;pendingLocation.current=null;return true;}
@@ -64,7 +68,8 @@ export default forwardRef(function ReaderApp({job,request,onTools,onFiles,onList
  return <section className="reader-app" aria-label="连续阅读文档" aria-busy={loading||!!framePending}>
   <div className="reader-host-notices">
    {(loading||framePending)&&<p className="reader-frame-status" role="status">{loading?'正在读取本地原文…':frameState.phase==='initializing'?'正在准备阅读内容…':'正在打开阅读页面…'}</p>}
-   {frameIssue&&<div className="reader-frame-status reader-frame-issue" role="alert"><p>{frameState.phase==='timeout'?'阅读页面加载超时。':'阅读页面未能初始化。'}已保存内容保留。</p><p>恢复只重新加载本地阅读页面，不会开始或重试模型分析。</p><button onClick={recoverFrame}>恢复阅读</button></div>}
+   {frameIssue&&<div className="reader-frame-status reader-frame-issue" role="alert"><p>{frameState.phase==='timeout'?'阅读页面加载超时。':frameState.lastError?.stage==='loading'?'阅读页面未能加载。':'阅读页面未能初始化。'}已保存内容保留。</p><p>恢复只重新加载本地阅读页面，不会开始或重试模型分析。</p><button onClick={recoverFrame}>恢复阅读</button></div>}
+   {currentFrame&&frameState.lastError&&<details className="reader-frame-diagnostics"><summary>本地加载记录 · 尝试 {frameState.attemptNo}</summary><p>当前阶段：{framePhases[frameState.phase]}。正文实际呈现：未自动验证。</p><p>最近错误：尝试 {frameState.lastError.attemptNo} / 初始化 {frameState.lastError.initNo}，{frameEvents[frameState.lastError.event]}（{framePhases[frameState.lastError.stage]}）。</p><ol>{frameState.events.map((event,index)=><li key={index}>{(event.elapsedMs/1000).toFixed(3)}s · 尝试 {event.attemptNo} / 初始化 {event.initNo}：{frameEvents[event.event]}</li>)}</ol><p>仅保留本次资料的最近 {frameState.events.length} 条本地内存记录；不含正文、文件名或服务凭据。握手不等于正文已绘制。</p></details>}
    {(readError||error)&&<div className="reader-host-error" role="alert">{readError&&<p>{readError}</p>}{error&&<p>{error}</p>}<button onClick={onFiles}>分析服务与文件</button><button onClick={()=>{setReadError('');setError('');}}>收起提示</button></div>}
   </div>
   {currentFrame&&frameState.attemptId&&<iframe key={frameState.attemptId} ref={frame} title="听见连续阅读" src="./reader.html" onLoad={event=>loadFrame(event,frameState.attemptId)} onError={()=>frameSession.current?.fail(frameState.attemptId)}/>}
