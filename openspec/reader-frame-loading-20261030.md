@@ -108,3 +108,46 @@ timeout/recovery evidence above applies to the running a798cd4 baseline, not to
 this undeployed diagnostic addition. Historical root cause, HTML/module timing,
 precise latency and actual paint remain unverified. No online model request,
 runtime restart, settings/data change, deployment or publication was performed.
+
+## 2026-11-02: isolated browser verification
+
+The current dcaeb28 implementation was built for loopback1540 into an independent
+output directory. `tests/reader-frame-browser-fixture.mjs` serves only a synthetic
+source and an in-memory saved analysis. It has no provider/database/user data,
+rejects generation/mutations and never forwards requests to1420. Do not use the
+production build: the fixture requires a `fixture-build.json` marker with
+`{"apiPort":1540}` after the1540 build.
+
+Run with `node tests/reader-frame-browser-fixture.mjs --mode load|init --web-root
+<isolated-build> --evidence <existing-evidence-folder>/counts.json`. Build first
+with `VITE_SOUNDQUILL_DEV_PORT=1540`, `VITE_SOUNDQUILL_ASR_TRIAL=1` and an independent
+Vite `--outDir`; no installation or production server is needed. Stop the owned
+fixture through `POST /__qa/stop`, which saves counters and closes its connections.
+
+- `load` deliberately holds the first reader HTML response. Chrome displayed the
+  timeout notice and a collapsed native diagnostic details element. Keyboard
+  expansion showed attempt1/init0, pre-timeout stage loading. One local recovery
+  produced attempt2 and visibly rendered the synthetic source; its latest error
+  still belonged to attempt1. The details could be collapsed again.
+- `init` sends the first HTML without its single module entry. Chrome showed
+  preparing-content, then timed out while waiting for initialization: attempt1/
+  init1, with distinct document-load and initialize-sent events. One local recovery
+  served the untouched normal HTML, displayed attempt2 and the synthetic source,
+  and retained the original initialization timeout. Native keyboard expansion/
+  collapse worked. Both cases explicitly kept actual presentation unverified in
+  diagnostic text; visible body screenshots supply the separate pixel evidence.
+- Each scenario made exactly2 frame GETs. Reader-start, ensure, rejected mutations
+  and real provider requests were0. Ordinary reader polling is not a model-call
+  count. Both owned fixture processes exited after their stop endpoint was used.
+- Existing23 tests already cover attempt identity,24-event bound, repeated
+  recovery and stale-message/timer isolation. They were not rerun or counted anew.
+  The added fixture passed Node syntax checking, the1540 build passed97 modules,
+  and the two actual browser scenarios provide the incremental validation.
+
+Evidence is local under `../../evidence/diagnostics-browser-20261102/`: per-mode
+AX summaries, inspected screenshots and counters. One early waitFor deadline and
+one optional clipped-screenshot timeout are tool failures, not product failures;
+full screenshots were saved. Closing the test tab returned `Not allowed`: it was
+not retried or bypassed, and the tab must not be claimed closed. No production
+project was faulted;1420 was neither restarted nor reconfigured. These are
+simulated faults, not a reproduction or repair of the historical natural blank.

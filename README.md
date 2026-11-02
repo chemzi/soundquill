@@ -25,6 +25,7 @@
 
 - 2026-10-30 记录支持实际 Chrome 的来源阅读、目录、精简层、导图、完成状态面板有限通过；源码/运行包及 served 资源一致。见 [启用证据](../evidence/deployment-frame-a798cd4-20261030/final-handoff.json)。
 - [2026-11-02 启用及验收](../evidence/deployment-diagnostics-dcaeb28-20261102/final-handoff.json)：原视频首次打开、精简层/目录、切换长文再返回可读，5份资料及结果不变。本版未出现自然超时，因此诊断面板/恢复未实测。a798cd4 曾自然超时并一次恢复成功；不混为本版通过，原根因仍未知。在线质量/速度/取消、完整回听和复杂锚点仍缺。
+- 后续[隔离浏览器验证](openspec/reader-frame-loading-20261030.md#2026-11-02-isolated-browser-verification)：用合成夹具分别模拟页面加载/初始化握手超时，诊断记录键盘展开、原错误阶段和尝试编号、一次恢复及可见正文均通过。没有向真实资料注入故障，不代表自然空白根因已找到。运行实现未变。
 - 两篇历史长文结构最终完成，但精简约保留 76%/72%，备用篇重要引用支持失败；不能宣称语义质量整体通过。见 [质量评估](../evidence/longform-review/quality-assessment.json)。
 - 旧冻结包名中的 `NOT-DEPLOYED` 是打包时状态；后续启用记录决定该版实际运行状态。本次 Git 同步不改运行包或历史证据。
 
