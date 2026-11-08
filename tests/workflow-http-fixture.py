@@ -23,7 +23,7 @@ def lookup(identifier):
 class SyntheticAnalysis:
  def configuration(self):return dict(configuration)
  def template(self,identifier):return {'id':identifier,'body':'分析合成来源','name':'分析师','version':1}
- def provider_factory(self):return Provider()
+ def build_provider(self):return Provider()
 class Provider:
  fingerprint='synthetic-destination'
  def check_ready(self):pass

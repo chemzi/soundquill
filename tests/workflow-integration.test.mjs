@@ -80,13 +80,13 @@ test('a closed event stream without a saved completed result never becomes compl
 test('real workflow HTTP routes + frontend client: 999→1000→opening→full→reversible correction and cancel',async()=>{
  assert.ok(process.env.SOUNDQUILL_TEST_PYTHON,'set the existing Python runtime; no dependency install');
  const child=spawn(process.env.SOUNDQUILL_TEST_PYTHON,['-B','tests/workflow-http-fixture.py'],{cwd:process.cwd(),stdio:['pipe','pipe','pipe'],windowsHide:true});
- const lines=createInterface({input:child.stdout});let stderr='',client,second;child.stderr.on('data',b=>{stderr+=b;});
+ const lines=createInterface({input:child.stdout});let stderr='',client,second,beforeSend;child.stderr.on('data',b=>{stderr+=b;});
  try{
   const address=await Promise.race([new Promise((resolve,reject)=>{lines.once('line',line=>{try{resolve(JSON.parse(line).url);}catch(error){reject(error);}});child.once('error',reject);child.once('exit',code=>reject(Error(`fixture exit ${code}: ${stderr}`)));}),new Promise((_,reject)=>setTimeout(()=>reject(Error('fixture startup timeout')),8000).unref())]);
   const fetcher=(path,options={})=>fetch(address+path,{...options,headers:{...options.headers,'X-SoundQuill-Session':'synthetic-test-capability'}});
   const request=async(path,options={})=>{const r=await fetcher(path,options),body=await r.json();if(!r.ok)throw Error(body.detail);return body;};
   const qa=(id,step)=>request(`/__qa/${id}/${step}`,{method:'POST'});
-  const wait=async(predicate)=>{const deadline=Date.now()+5000;while(Date.now()<deadline){if(await predicate())return;await new Promise(r=>setTimeout(r,20));}throw Error('synthetic state timeout');};
+  const wait=async(predicate)=>{const deadline=Date.now()+5000;while(Date.now()<deadline){if(await predicate())return;await new Promise(r=>setTimeout(r,20));}throw Error('synthetic state timeout: '+JSON.stringify({phases:client?.read()?.workflow?.phases,fixture:await request('/__qa/evidence')}));};
   const current=await qa('integration','create');const config=await request('/api/settings/analysis');client=createWorkflowClient({job:current,request,authorizedFetch:fetcher,pollMs:25});
   await client.refresh();assert.equal(client.read().progress.stable_char_count,999);
   await Promise.all([client.arm(config,{correction:true}),client.arm(config,{correction:true})]);assert.deepEqual((await request('/__qa/evidence')).calls,[]);
@@ -106,12 +106,17 @@ test('real workflow HTTP routes + frontend client: 999→1000→opening→full�
   const proof=await request('/__qa/evidence');assert.deepEqual(proof.calls,['opening','full','correction']);assert.equal(proof.arm_posts,1);assert.equal(proof.real_provider_requests,0);assert.equal(proof.real_asr,false);assert.match(proof.originals.integration.text,/罗马生态/);
   assert.ok(!proof.originals.integration.text.includes('罗马生菜'));
   client.dispose();
+  // Before-send cancellation: below the admission threshold, so no provider call can exist.
+  const beforeSendJob=await qa('cancel-before-send','create');beforeSend=createWorkflowClient({job:beforeSendJob,request,authorizedFetch:fetcher,pollMs:25});
+  await beforeSend.arm(config);await beforeSend.cancel();await qa('cancel-before-send','1000');await qa('cancel-before-send','complete');await beforeSend.refresh();
+  assert.equal(beforeSend.read().workflow.state,'cancelled');assert.equal(beforeSend.read().workflow.phases.full.reserved,false);
+  assert.deepEqual((await request('/__qa/evidence')).calls,['opening','full','correction']);beforeSend.dispose();
   const cancelJob=await qa('cancel-case','create');second=createWorkflowClient({job:cancelJob,request,authorizedFetch:fetcher,pollMs:25});await second.arm(config);await qa('cancel-case','1000');
-  await wait(async()=>{await second.refresh();return second.read().workflow.phases.opening.state==='running';});await second.cancel();await qa('cancel-case','complete');await qa('cancel-case','release-opening');
+  await wait(async()=>{await second.refresh();return second.read().workflow.phases.opening.state==='running'&&(await request('/__qa/evidence')).calls.length===4;});await second.cancel();await qa('cancel-case','complete');await qa('cancel-case','release-opening');
   await second.refresh();assert.equal(second.read().workflow.state,'cancelled');assert.equal(second.read().workflow.phases.full.reserved,false);assert.deepEqual((await request('/__qa/evidence')).calls,['opening','full','correction','opening']);
-  if(process.env.SOUNDQUILL_TEST_EVIDENCE)await writeFile(process.env.SOUNDQUILL_TEST_EVIDENCE,JSON.stringify({browserUsed:false,headlessUsed:false,realProviderRequests:0,realASR:false,normalPhases:proof.calls,normalArmPosts:proof.arm_posts,unicodeCorrectionOffset:p.start_char,originalUnchanged:true,acceptedAndReverted:true,cancelPreventsFull:true,actualStageEventsRead:true,syntheticHttpFixture:true},null,2));
+  if(process.env.SOUNDQUILL_TEST_EVIDENCE)await writeFile(process.env.SOUNDQUILL_TEST_EVIDENCE,JSON.stringify({browserUsed:false,headlessUsed:false,realProviderRequests:0,realASR:false,normalPhases:proof.calls,normalArmPosts:proof.arm_posts,unicodeCorrectionOffset:p.start_char,originalUnchanged:true,acceptedAndReverted:true,cancelPreventsFull:true,beforeSendCancelMakesNoProviderCall:true,inFlightCancelConfirmedProviderEntry:true,actualStageEventsRead:true,syntheticHttpFixture:true},null,2));
  }finally{
-  client?.dispose();second?.dispose();child.stdin.end('\n');lines.close();
+  client?.dispose();second?.dispose();beforeSend?.dispose();child.stdin.end('\n');lines.close();
   if(child.exitCode===null)await Promise.race([new Promise(resolve=>child.once('exit',resolve)),new Promise((_,reject)=>setTimeout(()=>reject(Error('synthetic fixture did not stop')),7000).unref())]);
   assert.equal(child.exitCode,0,stderr);
  }
