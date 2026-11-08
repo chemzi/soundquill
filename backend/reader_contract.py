@@ -209,6 +209,14 @@ def prompt(stage,source,unit=None,skeleton=None,reports=None,errors=None,source_
         fidelity='归属须精确：作者观点、所引人物观点、人物早晚观点须区分；转述时检查人称，不把引用者改成说话人',
         scope='source是当前来源单元，不能将局部/落款称作全文；只有overview覆盖全文',
         evidence='为标题与解释的每个实质判断选择直接支持的句子；不能只引引出下文的提示语，跨句观点须选全必要句。证据不足时缩小判断，不以相邻默认支持。')
+    if stage=='bundle':
+        style['keyExcerpts']={
+            'purpose':'关键句是值得回看或引用的完整原话，不是导图要点、摘要或凑数金句。',
+            'selection':'优先选择表达具体结论、定义、决定、行动要求或关键证据的原话；寒暄、提问引子、过渡语、重复和没有实质信息的句子不选。无合适内容返回空数组。',
+            'context':'选句应能独立理解；遇到这、它、上述等指代、问答或跨句论证，连同必要的相邻原句选择。保留影响含义的条件、否定、例外、数字、期限和说话人归属；不能只取结论删掉限制。无法在本单元补齐则放弃该片段。',
+            'ordering':'excerptSentenceIds按source句表顺序返回；同一完整意思选择连续句，不拼接远处句子冒充连续原话。不要照抄claims的引用集合，不要求每个要点都有关键句。',
+            'budget':'通常每个来源单元0至3个独立片段，每片段只保留理解所需原句；短单元可为0。数量是编辑目标，不为达标截断语义或遗漏关键限定。'
+        }
     if stage=='concise':style['conciseTargetChars']=round(len(unit['full'])*.4) if len(unit['full'])>200 else len(unit['full'])
     style['concise']='长单元目标为原文约30%至45%，保留主要论证、关键证据、否定和条件；删掉重复讲述、冗长对话及次要例子。不要把逐段换词或简繁转换当精简；目标字数不是允许删关键限定的硬配额。'
     content=dict(stage=stage,contract=contract,jsonSchema=schema,stageRules=rules[stage],constraints=constraints,editorialTargets=style,skeleton=skeleton,source=source_context,reports=wire_reports,repairErrors=errors)

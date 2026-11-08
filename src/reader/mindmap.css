@@ -1,0 +1,44 @@
+/* Mindmap is a reading surface, not a fit-to-screen poster. Preserve full titles. */
+#map-tree{counter-reset:topic;max-width:1200px!important;margin:0 auto!important}
+#map-tree .map-branch{padding:0!important;margin:0 0 40px!important;border:0}
+#map-tree .map-branch:before,#map-tree .map-sub:before{display:none}
+#map-tree .map-group{position:static;transform:none;width:auto!important;display:flex;flex-wrap:wrap;align-items:baseline;gap:12px;font-size:14px!important;padding:12px 0;margin:0 0 16px;border-bottom:1px solid #d8dfd5;color:#536451}
+#map-tree .map-group small{display:inline;margin:0;font-size:12px}
+#map-tree .map-sub{--topic-ink:#275e53;--topic-bg:#edf5f0;--topic-line:#a5c7b8;position:relative;padding:20px!important;margin:0 0 24px!important;min-height:0!important;border:1px solid var(--topic-line);border-left:5px solid var(--topic-ink);border-radius:14px;background:#fffefa;box-shadow:0 3px 12px #25382c05}
+#map-tree .map-sub[data-tone="1"]{--topic-ink:#355f87;--topic-bg:#edf3fa;--topic-line:#adc4df}
+#map-tree .map-sub[data-tone="2"]{--topic-ink:#79532e;--topic-bg:#faf2e8;--topic-line:#d9bd98}
+#map-tree .map-sub[data-tone="3"]{--topic-ink:#705183;--topic-bg:#f5eff9;--topic-line:#cbb5da}
+#map-tree .map-sub[data-tone="4"]{--topic-ink:#8a4858;--topic-bg:#fcf0f2;--topic-line:#dfb6c0}
+#map-tree .map-sub[data-tone="5"]{--topic-ink:#526926;--topic-bg:#f2f6e8;--topic-line:#becd98}
+#map-tree .map-sub>summary{float:left;width:230px!important;box-sizing:border-box;padding:4px 28px 12px 0!important;font-size:17px!important;line-height:1.65;color:var(--topic-ink);overflow-wrap:anywhere;cursor:pointer}
+#map-tree .map-sub>summary b{color:inherit!important;font-weight:650;display:block}
+#map-tree .map-sub>summary:after{right:8px;top:5px!important;font-size:18px;color:var(--topic-ink)}
+#map-tree .map-sub>summary time{font-size:11px;line-height:1.6;margin-top:12px;color:#657064}
+#map-tree .map-topic-index{display:block;font-size:11px;letter-spacing:.08em;font-weight:600;margin-bottom:8px}
+#map-tree .map-topic-count{display:inline-block;font-size:11px;font-weight:500;padding:3px 8px;border-radius:20px;background:var(--topic-bg);color:var(--topic-ink);margin-top:10px}
+#map-tree .map-claims{counter-reset:claim;margin:0 0 0 250px!important;padding:0 0 0 22px!important;border-left:2px solid var(--topic-line);display:flex;flex-direction:column;gap:12px!important;min-height:0!important}
+#map-tree .map-claim{counter-increment:claim;position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px;align-items:start;margin:0;padding:12px 12px 12px 40px;min-height:44px!important;background:var(--topic-bg);border:1px solid transparent;border-radius:9px}
+#map-tree .map-claim:before{content:counter(claim,decimal-leading-zero);position:absolute;left:12px;right:auto;top:16px;width:auto;border:0;color:var(--topic-ink);font:600 11px/1.5 'Segoe UI',sans-serif}
+#map-tree .map-claim>button:first-child{min-width:0;background:transparent;font-size:15px!important;line-height:1.8;padding:0!important;text-align:left;white-space:normal;overflow-wrap:anywhere;color:#2d392f;max-width:58ch}
+#map-tree .map-claim .map-source{display:inline-block!important;white-space:nowrap;margin:1px 0 0!important;padding:6px 7px!important;font-size:11px!important;line-height:1.5;border:1px solid var(--topic-line)!important;border-radius:6px!important;color:var(--topic-ink)!important;background:#fffefa!important;opacity:1}
+#map-tree .map-claim.selected{border-color:var(--topic-ink);box-shadow:0 0 0 1px var(--topic-ink)}
+#map-tree .map-claim.selected>button:first-child{background:transparent}
+#map-tree .map-sub:not([open])>summary{float:none;width:100%!important;padding-bottom:0!important}
+#map-tree :is(button,summary):focus-visible{outline:3px solid var(--topic-ink);outline-offset:4px;border-radius:4px}
+body[data-map-design=b] #map-tree{display:block!important;padding-top:0}
+body[data-map-design=b] #map-tree .map-branch{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;align-items:start}
+body[data-map-design=b] #map-tree .map-group{grid-column:1/-1;margin:0}
+body[data-map-design=b] #map-tree .map-sub{margin:0!important}
+body[data-map-design=b] #map-tree .map-sub>summary{float:none;width:100%!important;padding-bottom:16px!important}
+body[data-map-design=b] #map-tree .map-claims{margin:0!important;padding:16px 0 0!important;border-left:0;border-top:1px solid var(--topic-line)}
+body[data-map-design=b] #map-tree .map-claim>button:first-child{font-size:14px!important}
+.map-view .map-controls{gap:10px 18px;margin:16px 0 24px;flex-wrap:wrap}
+.map-view .map-controls button{padding:7px 10px;border:1px solid #d1dbcb;border-radius:6px;font-size:12px;background:#fffefa}
+.map-view #map-location{flex-basis:100%;max-width:none;line-height:1.6;font-size:12px}
+@media(max-width:900px){#map-tree .map-sub>summary{float:none;width:100%!important;padding-bottom:16px!important}#map-tree .map-claims{margin:0!important;padding:16px 0 0!important;border-left:0;border-top:1px solid var(--topic-line)}body[data-map-design=b] #map-tree .map-branch{grid-template-columns:1fr}}
+@media(max-width:650px){#map-tree .map-sub{padding:16px!important;margin-bottom:20px!important}#map-tree .map-claim{grid-template-columns:minmax(0,1fr);padding:12px 12px 12px 36px}#map-tree .map-claim .map-source{justify-self:start}#map-tree .map-sub>summary{font-size:16px!important}#map-tree .map-claim>button:first-child{font-size:14px!important}}
+@media(prefers-reduced-motion:reduce){#map-tree *{scroll-behavior:auto}}
+
+/* The older card layout suppresses connector pseudo-elements; retain ordinal labels. */
+#map-tree .map-claim:before{display:block}
+

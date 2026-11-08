@@ -5,6 +5,8 @@ const root=new URL('../',import.meta.url),dir=new URL('src/reader/',root);
 const names=['reader-runtime.js','reading-motion.js','view-motion.js','reading-reflow.js','production-bridge.js'];
 const code=(await Promise.all(names.map(n=>readFile(new URL(n,dir),'utf8')))).join('\n');
 const entry=`import './reader.css';
+import './mindmap.css';
+import './key-excerpts.css';
 import * as SQReading from './reading-projection.js';
 import * as SQData from './reader-data.js';
 import {captureContentAnchor,restoreContentAnchor} from '../content-anchor.js';

@@ -1,0 +1,8 @@
+.key-excerpt{margin:18px 0 24px;padding:18px 20px;border:1px solid var(--line,#ddd);border-left:3px solid #748775;border-radius:8px;background:rgba(116,135,117,.035)}
+.key-excerpt-label{display:block;margin-bottom:10px;color:#68746c;font-size:12px;letter-spacing:.04em}
+.key-excerpt-text .key-text{margin:0 0 8px;line-height:1.9}
+.key-context{margin-top:12px;font-size:14px;line-height:1.8}
+.key-context summary{cursor:pointer;color:#53675a}
+.key-context p{margin:10px 0}.key-context p small{display:block;color:#6c756f}
+.key-context blockquote{margin:12px 0;padding:8px 12px;border-left:2px solid #748775}
+.key-context-note,.key-empty{color:#6c756f;font-size:13px;line-height:1.8}
