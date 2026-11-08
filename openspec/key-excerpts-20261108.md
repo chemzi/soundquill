@@ -18,3 +18,9 @@
 
 ## 后续验收
 同一隔离合成构建由导图负责人检查关键句可见、上下文展开、定位行为。实际模型质量须用获授权样本与调用预算独立检查：具体信息价值、指代可解、限制不丢、不拼接误导、引用可追溯。当前不能声称产品已部署或真实语义已达标。
+
+## 2026-11-08 subtitle context follow-up (offline candidate, not deployed)
+
+Actual deployed display exposed a pasted WEBVTT document whose standalone timing rows were treated as source sentences. Context used the immediately adjacent sentence index, so the context panel showed timing metadata rather than neighboring prose. This patch skips only complete WEBVTT header/timing rows during context navigation. It preserves the source text, every sentence ID/range, selected excerpt groups and source highlighting. It does not merge quotes across metadata or claim to improve historical selection quality.
+
+Two bounded offline test batches: before fix the new context case failed (expected preceding prose s2, actual timing row s3); after fix, key-subtitle-context + key-excerpts + reader-production passed 10/10. Synthetic source-focus checks with emoji offsets and a conflicting claim highlight passed, but do not resolve the observed browser target/highlight mismatch. That observation remains uncertain and requires a stable, exact DOM-target browser check; no speculative mapping change was made. No model calls, data edits, production build, restart or deployment. Historical fragmentary selection remains a separate unaccepted quality issue.

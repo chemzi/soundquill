@@ -25,14 +25,17 @@ export function sourceHTML(t,claimId,sourceFocus=null){
  let at=0,html='';for(const r of merged){html+=escapeHTML(chars.slice(at,r.start).join(''))+`<mark class="source-selection" data-sentence-ids="${escapeHTML(r.ids.join(' '))}">`+escapeHTML(chars.slice(r.start,r.end).join(''))+'</mark>';at=r.end;}return html+escapeHTML(chars.slice(at).join(''));
 }
 
+// Skip only complete WebVTT metadata rows in contextual navigation. Source and IDs stay intact.
+function subtitleMetadata(text){return /^(?:WEBVTT|(?:\d{2,}:)?\d{2}:\d{2}\.\d{3}\s+-->\s+(?:\d{2,}:)?\d{2}:\d{2}\.\d{3})$/.test(text.trim());}
+function contextNeighbor(source,index,direction){for(let i=index+direction;i>=0&&i<source.sentences.length;i+=direction){const s=source.sentences[i];if(!subtitleMetadata(s.text))return {...s};}return null;}
 // Separate source spans must never look like continuous prose.
 export function keyExcerptGroups(source,ids){
  const selected=new Set(resolveSentences(source,ids).map(s=>s.id)),groups=[];
  source.sentences.forEach((s,i)=>{if(!selected.has(s.id))return;let g=groups.at(-1);if(!g||g.lastIndex!==i-1){g={sentences:[],firstIndex:i,lastIndex:i};groups.push(g);}g.sentences.push({...s});g.lastIndex=i;});
- return groups.map(g=>({...g,before:g.firstIndex?{...source.sentences[g.firstIndex-1]}:null,after:g.lastIndex+1<source.sentences.length?{...source.sentences[g.lastIndex+1]}:null}));
+ return groups.map(g=>({...g,before:contextNeighbor(source,g.firstIndex,-1),after:contextNeighbor(source,g.lastIndex,1)}));
 }
 export function keyExcerptsHTML(source,ids,canPlay=false){
  const groups=keyExcerptGroups(source,ids);
  if(!groups.length)return '<p class="key-empty">本段没有已选关键原话。可读全文；不会用摘要或零碎句子填充。</p>';
- return groups.map((g,i)=>`<article class="key-excerpt"><small class="key-excerpt-label">原话片段 ${i+1}${i?' · 与上一片段不连续':''}</small><div class="key-excerpt-text">${g.sentences.map(s=>`<p class="key-text" data-reader-part="key:${escapeHTML(s.id)}" data-key-id="${escapeHTML(s.id)}">${escapeHTML(s.text)}</p>`).join('')}</div>${evidenceActionHTML([g.sentences[0]],canPlay)}<details class="key-context"><summary>对照上下文</summary><p class="key-context-note">以下为相邻原文，不代表另选关键句；完整语境请定位来源。</p>${g.before?`<p><small>前一句</small>${escapeHTML(g.before.text)}</p>`:''}<blockquote>${g.sentences.map(s=>escapeHTML(s.text)).join('')}</blockquote>${g.after?`<p><small>后一句</small>${escapeHTML(g.after.text)}</p>`:''}</details></article>`).join('');
+ return groups.map((g,i)=>`<article class="key-excerpt"><small class="key-excerpt-label">原话片段 ${i+1}${i?' · 与上一片段不连续':''}</small><div class="key-excerpt-text">${g.sentences.map(s=>`<p class="key-text" data-reader-part="key:${escapeHTML(s.id)}" data-key-id="${escapeHTML(s.id)}">${escapeHTML(s.text)}</p>`).join('')}</div>${evidenceActionHTML([g.sentences[0]],canPlay)}<details class="key-context"><summary>对照上下文</summary><p class="key-context-note">以下为邻近原文（跳过独立字幕时间行），不代表另选关键句；完整语境请定位来源。</p>${g.before?`<p><small>前一句</small>${escapeHTML(g.before.text)}</p>`:''}<blockquote>${g.sentences.map(s=>escapeHTML(s.text)).join('')}</blockquote>${g.after?`<p><small>后一句</small>${escapeHTML(g.after.text)}</p>`:''}</details></article>`).join('');
 }
