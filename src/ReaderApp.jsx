@@ -2,11 +2,12 @@ import React,{forwardRef,useEffect,useImperativeHandle,useMemo,useRef,useState} 
 import {readerEvidence,segmentEvidence} from './reader-evidence.js';
 import {createReaderFrameSession} from './reader-frame-session.js';
 import './reader-host.css';
+import {readerAssetUrl} from './reader-asset-url.js';
 
 const framePhases={idle:'尚未开始',loading:'等待阅读页面 load',initializing:'等待初始化握手',ready:'初始化握手已确认',timeout:'已超时',error:'页面或初始化出错'};
 const frameEvents={document_loading:'开始加载页面',document_load:'收到页面 load',initialize_sent:'已发送初始化',handshake_ready:'收到有效就绪握手',timeout:'等待超时',frame_error:'页面报告错误',initialization_error:'初始化报告错误',recovery_requested:'请求本地恢复'};
 
-export default forwardRef(function ReaderApp({job,request,onTools,onFiles,onListen,onSourceRevision},ref){
+export default forwardRef(function ReaderApp({job,buildCommit,request,onTools,onFiles,onListen,onSourceRevision},ref){
  const [source,setSource]=useState(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[loading,setLoading]=useState(true),[consent,setConsent]=useState(null),[starting,setStarting]=useState(false);
  const autoChecked=useRef(null),startLock=useRef(false),retryId=useRef(null),operationSeq=useRef(0);
  const frame=useRef(null),latest=useRef(null),ready=useRef(false),readyRevision=useRef(null),pendingLocation=useRef(null),active=useRef(true),readSeq=useRef(0),accepted=useRef(0);
@@ -72,7 +73,7 @@ export default forwardRef(function ReaderApp({job,request,onTools,onFiles,onList
    {currentFrame&&frameState.lastError&&<details className="reader-frame-diagnostics"><summary>本地加载记录 · 尝试 {frameState.attemptNo}</summary><p>当前阶段：{framePhases[frameState.phase]}。正文实际呈现：未自动验证。</p><p>最近错误：尝试 {frameState.lastError.attemptNo} / 初始化 {frameState.lastError.initNo}，{frameEvents[frameState.lastError.event]}（{framePhases[frameState.lastError.stage]}）。</p><ol>{frameState.events.map((event,index)=><li key={index}>{(event.elapsedMs/1000).toFixed(3)}s · 尝试 {event.attemptNo} / 初始化 {event.initNo}：{frameEvents[event.event]}</li>)}</ol><p>仅保留本次资料的最近 {frameState.events.length} 条本地内存记录；不含正文、文件名或服务凭据。握手不等于正文已绘制。</p></details>}
    {(readError||error)&&<div className="reader-host-error" role="alert">{readError&&<p>{readError}</p>}{error&&<p>{error}</p>}<button onClick={onFiles}>分析服务与文件</button><button onClick={()=>{setReadError('');setError('');}}>收起提示</button></div>}
   </div>
-  {currentFrame&&frameState.attemptId&&<iframe key={frameState.attemptId} ref={frame} title="听见连续阅读" src="./reader.html" onLoad={event=>loadFrame(event,frameState.attemptId)} onError={()=>frameSession.current?.fail(frameState.attemptId)}/>}
+  {currentFrame&&frameState.attemptId&&<iframe key={frameState.attemptId} ref={frame} title="听见连续阅读" src={readerAssetUrl(buildCommit)} onLoad={event=>loadFrame(event,frameState.attemptId)} onError={()=>frameSession.current?.fail(frameState.attemptId)}/>}
   {consent&&<div className="reader-consent" role="dialog" aria-modal="true" aria-label="长文分析预算"><h2>这份资料超过十万字</h2><p>正文 {consent.budget.characters.toLocaleString()} 个非空白字符（含标点），不含字幕序号与时码；不是 token 数。</p><p>正常最多 {consent.budget.normalRequests} 次请求，含有限修复最多 {consent.budget.maxRequests} 次。价格未知，以你配置的服务实际计费为准。全文已在本地可读。</p><button disabled={starting} onClick={()=>start(true)}>{starting?'正在提交…':'确认预算，开始分析'}</button><button disabled={starting} onClick={()=>setConsent(null)}>先读全文</button></div>}
  </section>;
 });

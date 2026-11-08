@@ -1,3 +1,4 @@
+import {readerAssetUrl} from '../src/reader-asset-url.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
@@ -100,7 +101,7 @@ function componentHarness({withoutAnalysis=false}={}){
  const useEffect=(effect,deps)=>{const index=cursor++,old=slots[index];if(!old||deps.some((v,i)=>!Object.is(v,old.deps[i]))){slots[index]={deps,cleanup:old?.cleanup};effects.push(()=>{slots[index].cleanup?.();slots[index].cleanup=effect();});}};
  const fakeWindow={addEventListener(name,fn){if(name==='message')listeners.add(fn);},removeEventListener(name,fn){if(name==='message')listeners.delete(fn);}};
  const React={createElement:(type,attributes,...children)=>({type,props:{...attributes,children}})};
- const deps={React,useState,useRef,useEffect,useMemo,useImperativeHandle:(target,factory)=>{target.current=factory();},forwardRef:fn=>fn,
+ const deps={readerAssetUrl,React,useState,useRef,useEffect,useMemo,useImperativeHandle:(target,factory)=>{target.current=factory();},forwardRef:fn=>fn,
   createReaderFrameSession:options=>createReaderFrameSession({...options,setTimer:clock.setTimeout,clearTimer:clock.clearTimeout,newId:()=>`frame-${++id}`,now:clock.now}),
   readerEvidence:()=>null,segmentEvidence:source=>({sourceRevision:source.revision,sourceId:'u',sentenceId:'s'}),crypto:{randomUUID:()=>`channel-${++id}`},
   location:{origin:'http://127.0.0.1:1420'},window:fakeWindow,setTimeout:clock.setTimeout,clearTimeout:clock.clearTimeout};

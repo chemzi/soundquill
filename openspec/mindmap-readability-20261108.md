@@ -30,3 +30,6 @@ HTTP合成集成复查先以已有Python解释器复现开篇等待超时，诊�
 经新增证据支持的有界复验授权，测试明确区分发送前取消（999字尚未准入，随后达到1000字及完成仍不发送）与在途取消（先确认合成provider已进入再取消）。实际9/9通过；未修改生产调度。诊断输出仅用于合成夹具，不读取真实凭据/资料。所有失败日志保留，不将先前失败改写成通过。
 
 运行命令：SOUNDQUILL_TEST_PYTHON设为已有Python解释器；node --test tests/workflow-integration.test.mjs。此命令只验证本机合成HTTP集成，不是生产验收或实际模型语义质量结论。
+
+## 2026-11-08 deployment cache identity
+Actual deployed browser retained old reader HTML despite new served HTML and build identity. The host now versions the iframe URL by the validated health build commit; no source IDs, analysis requests, credentials or scheduler changes. Targeted first run: 16/25 passed, 9 host harness cases failed because its stripped-import dependency map lacked the new pure helper. Added that actual helper to the harness and retained all assertions for one bounded rerun. Deployment build must preserve VITE_SOUNDQUILL_DEV_PORT=1420 and VITE_SOUNDQUILL_ASR_TRIAL=1.
