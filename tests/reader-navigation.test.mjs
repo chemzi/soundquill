@@ -13,7 +13,7 @@ test('new analysis clears selection only and never saves settings or starts requ
 test('file and new actions use existing host identity validation and separate navigation styling',async()=>{
  const host=await readFile(new URL('../src/ReaderApp.jsx',import.meta.url),'utf8');
  const bridge=await readFile(new URL('../src/reader/production-bridge.js',import.meta.url),'utf8');
- assert.ok(host.indexOf("frameSession.current.matches(event.data)")<host.indexOf("action==='new-analysis'"));
+ const guard=host.indexOf("frameSession.current.matches(event.data)"),action=host.indexOf("action==='new-analysis'");assert.ok(guard>=0&&action>=0&&guard<action);
  assert.match(bridge,/files.textContent='← 返回文件列表'/);assert.match(bridge,/sendHost\('new-analysis'\)/);
  assert.match(bridge,/querySelector\('\.bar \.brand'\).after\(files\)/);
 });
