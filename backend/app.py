@@ -1020,24 +1020,26 @@ def setup_trial_engine(payload:dict):
 @app.post('/api/jobs/import-transcript')
 def import_transcript(payload:dict):
     from .text_import import parse_source
+    from .import_detection import prepare_transcript_import,ImportDetectionError
     from .transcript import render_srt,render_vtt
-    try:transcript=parse_source(payload)
+    try:prepared=prepare_transcript_import(payload,parse_source=parse_source)
+    except ImportDetectionError as error:raise HTTPException(413 if error.code=='text_too_large' else 400,str(error)) from None
     except OverflowError as error:raise HTTPException(413,str(error)) from None
     except ValueError as error:raise HTTPException(400,str(error)) from None
-    identifier=uuid.uuid4().hex;folder=new_storage_root()/identifier;folder.mkdir()
-    kind=payload['format'];extension='.srt' if kind=='srt' else '.txt'
+    transcript=prepared['transcript'];kind=prepared['original_format'];extension=prepared['storage_extension']
     name=payload.get('name')
-    name=Path(name).name if isinstance(name,str) and name.strip() else '粘贴字幕.srt' if kind=='srt' else '粘贴文本.txt'
-    (folder/'source.original').write_bytes(payload['text'].encode('utf-8'))
+    name=Path(name).name if isinstance(name,str) and name.strip() else ('粘贴文本' if kind=='plain' else '粘贴字幕')+extension
+    identifier=uuid.uuid4().hex;folder=new_storage_root()/identifier;folder.mkdir()
+    (folder/'source.original').write_bytes(prepared['original_text'].encode('utf-8'))
     (folder/'transcript.txt').write_text(transcript['text'],encoding='utf-8')
     (folder/'transcript.json').write_text(json.dumps(transcript,ensure_ascii=False),encoding='utf-8')
     exports=['txt','json']
-    if kind=='srt':
+    if prepared['export_timestamps']:
         (folder/'transcript.srt').write_text(render_srt(transcript),encoding='utf-8')
         (folder/'transcript.vtt').write_text(render_vtt(transcript),encoding='utf-8');exports+=['srt','vtt']
     # A completed text-source record only; no media job, worker, GPU lock or ASR gate mutation.
     return save(dict(id=identifier,name=name,extension=extension,state='completed',stage='completed',provider='imported-source',
-        exports=exports,transcript=transcript,duration=transcript['duration'],storage_root=str(folder.parent),warnings=[],error=None,
+        exports=exports,transcript=transcript,duration=transcript['duration'],storage_root=str(folder.parent),warnings=transcript.get('warnings',[]),error=None,
         input_source={'kind':'text','format':kind,'sha256':transcript['original_input_sha256'],'segment_count':len(transcript['segments'])}))
 
 def lookup(identifier):
