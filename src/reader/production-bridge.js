@@ -82,8 +82,10 @@ window.addEventListener('message',event=>{if(event.source!==parent||event.origin
 document.addEventListener('click',e=>{
  if(e.target.closest('[data-host-question]')){closeDrawer(true);sendHost('tools');}
  else if(e.target.closest('[data-host-files]')){closeDrawer(true);sendHost('files');}
+ else if(e.target.closest('[data-host-new]')){closeDrawer(true);sendHost('new-analysis');}
  else if(e.target.closest('[data-host-analysis]')){closeDrawer(true);launcher.onclick();}
 });
 const returnTools=document.createElement('button');returnTools.id='host-questions';returnTools.textContent='问答';returnTools.onclick=()=>sendHost('tools');document.querySelector('.bar .tools').append(returnTools);
-const files=document.createElement('button');files.id='host-files';files.textContent='文件';files.onclick=()=>sendHost('files');document.querySelector('.bar .tools').prepend(files);
+const files=document.createElement('button');files.id='host-files';files.textContent='← 返回文件列表';files.title='查看其他文件，保留当前阅读位置';files.onclick=()=>sendHost('files');document.querySelector('.bar .brand').after(files);
+const create=document.createElement('button');create.id='host-new-analysis';create.textContent='＋ 新建分析';create.title='导入新的文本、音频或视频';create.onclick=()=>sendHost('new-analysis');document.querySelector('.bar').append(create);
 availability();sendHost('ready');

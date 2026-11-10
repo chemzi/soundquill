@@ -7,7 +7,7 @@ import {readerAssetUrl} from './reader-asset-url.js';
 const framePhases={idle:'尚未开始',loading:'等待阅读页面 load',initializing:'等待初始化握手',ready:'初始化握手已确认',timeout:'已超时',error:'页面或初始化出错'};
 const frameEvents={document_loading:'开始加载页面',document_load:'收到页面 load',initialize_sent:'已发送初始化',handshake_ready:'收到有效就绪握手',timeout:'等待超时',frame_error:'页面报告错误',initialization_error:'初始化报告错误',recovery_requested:'请求本地恢复'};
 
-export default forwardRef(function ReaderApp({job,buildCommit,request,onTools,onFiles,onListen,onSourceRevision},ref){
+export default forwardRef(function ReaderApp({job,buildCommit,request,onTools,onFiles,onNewAnalysis,onListen,onSourceRevision},ref){
  const [source,setSource]=useState(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[loading,setLoading]=useState(true),[consent,setConsent]=useState(null),[starting,setStarting]=useState(false);
  const autoChecked=useRef(null),startLock=useRef(false),retryId=useRef(null),operationSeq=useRef(0);
  const frame=useRef(null),latest=useRef(null),ready=useRef(false),readyRevision=useRef(null),pendingLocation=useRef(null),active=useRef(true),readSeq=useRef(0),accepted=useRef(0);
@@ -61,8 +61,9 @@ export default forwardRef(function ReaderApp({job,buildCommit,request,onTools,on
    else if(action==='cancel'){const op=++operationSeq.current;try{await request(`/api/jobs/${job.id}/reader/cancel`,{method:'POST'});if(active.current&&op===operationSeq.current)await refresh();}catch(e){if(active.current&&op===operationSeq.current)setError(e.message);}}
   else if(action==='tools')onTools();
   else if(action==='files')onFiles();
+  else if(action==='new-analysis')onNewAnalysis?.();
   else if(action==='listen'){const target=readerEvidence(latest.current?.source,event.data.sourceId,event.data.sentenceId);if(target&&job.input_source?.kind!=='text'&&Number.isFinite(target.start))onListen({...target,projectId:job.id,attemptId:job.asr_attempt_id??null});}
- };window.addEventListener('message',listener);return()=>window.removeEventListener('message',listener);},[channel,source,starting,onTools,onFiles,onListen]);
+ };window.addEventListener('message',listener);return()=>window.removeEventListener('message',listener);},[channel,source,starting,onTools,onFiles,onNewAnalysis,onListen]);
  const currentFrame=source&&frameState.revision===source.revision;
  const framePending=source&&(!currentFrame||['idle','loading','initializing'].includes(frameState.phase));
  const frameIssue=currentFrame&&['timeout','error'].includes(frameState.phase);
