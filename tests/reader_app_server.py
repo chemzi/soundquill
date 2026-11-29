@@ -38,6 +38,8 @@ if '--reader-134' in sys.argv:
     provider_class=Reader134Provider
 provider_class.fingerprint=hashlib.sha256(b'https://fixture.invalid/v1\nsynthetic-local').hexdigest()
 module.analysis_service.provider_factory=provider_class
+if '--reader-134' in sys.argv:
+    module.analysis_service.provider_factory=lambda:provider_class(module.analysis_service.api_config)
 if '--unconfigured' not in sys.argv:
     module.analysis_service.api_config=dict(base_url='https://fixture.invalid/v1',model='synthetic-local',api_key='synthetic-test-only')
     module.analysis_service.approved_destination=provider_class.fingerprint

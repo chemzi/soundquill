@@ -1,101 +1,273 @@
-import React,{useState,useEffect,useLayoutEffect,useRef} from 'react';
-import {acceptEvent,readEvents,readGeneration} from './analysis-stream';
+import React, {useEffect, useLayoutEffect, useRef, useState} from 'react';
+import AnalysisContent from './AnalysisContent.js';
 import Icon from './Icon.js';
-import StageProgress from './StageProgress';
-import {nearLatest,analysisReadingStatus} from './analysis-reader-state';
-import {bindAnalysisConsent,analysisStageLabel} from './analysis-consent';
-import {roleQuestion} from './analysis-actions';
-import {phaseFailure} from './workflow-failure.js';
-import {CitationDiagnostics,VerifiedPartial} from './WorkflowContent.js';
-import UnderstandingView from './UnderstandingView.js';
-import SummaryLengthControl from './SummaryLengthControl.js';
-import KnowledgePane from './KnowledgePane.js';
-import {bilingual as b,t,tList} from './i18n/index.js';
-const active=state=>['queued','running','cancelling'].includes(state);
-const names={queued:'等待分析服务',running:'分析中',cancelling:'正在停止',waiting_gpu:'等待分析服务',waiting_api:'等待分析服务',generating:'生成回答',chunk_analysis:'逐块分析原文',merge:'合并已验证归纳',validating:'核对来源',saving:'保存结果',completed:'已完成',cancelled:'已取消',failed:'失败',interrupted:'上次连接中断'};
+import {bindAnalysisConsent} from './analysis-consent.js';
+import {acceptEvent, readEvents, readGeneration} from './analysis-stream.js';
+import {bilingual as b, format, t, tList} from './i18n/index.js';
 
-const namesEn={queued:'Waiting for AI',running:'Analyzing',cancelling:'Stopping',waiting_gpu:'Waiting for AI',waiting_api:'Waiting for AI',generating:'Writing answer',chunk_analysis:'Analyzing chunks',merge:'Combining verified notes',validating:'Checking sources',saving:'Saving result',completed:'Complete',cancelled:'Stopped',failed:'Failed',interrupted:'Connection interrupted'};
-const stateName=state=>b(names[state]||state,namesEn[state]||state);
-const activityEn={
- '部分分析已保存 · 不代表全文':'Partial analysis saved', '分析已完成':'Analysis complete', '分析已保存 · 覆盖范围待核':'Analysis saved · Coverage unverified',
- '分析已结束，正在读取已保存结果':'Analysis ended. Reading the saved result…', '本轮分析失败':'Analysis failed', '本轮连接中断':'Connection interrupted', '本轮分析已取消':'Analysis stopped', '正在停止分析':'Stopping analysis',
- '恢复同一轮连接不会重新提交。':'Reconnect to this analysis without resubmitting.', '已保留结果不代表全文分析完成。':'Saved results may cover only part of the source.', '等待服务确认停止。':'Waiting for the service to confirm cancellation.',
- '正在整理回答，尚未核对来源。':'Formatting the answer before checking its sources.', '正在等待分析服务。':'Waiting for the provider.',
-};
-function localStage(stage,fallback){const label=analysisStageLabel(stage,fallback);const key=stage?.stage_name||fallback;const level=key==='merge'&&Number.isInteger(stage?.level)&&stage.level>0?` · Level ${stage.level}`:'';return b(label,(namesEn[key]||'Analyzing')+level);}
-function PartialResults({value,seek,showDraft=true,knowledgeOwner}){return <section className="partial-results" aria-label={b("尚未完成的分析结果","Partial analysis results")}>{value.verified_reports?.length>0&&<VerifiedPartial value={value} seek={seek} knowledgeOwner={knowledgeOwner}/>}{showDraft&&value.draft?.text&&<details className="draft"><summary>{b("来源与生成详情","Source and generation details")}</summary><p>{b("原始回答 · 未核对来源、可能仅覆盖一个分块","Raw answer · Sources unchecked, may cover one chunk")}</p><pre>{value.draft.text}</pre></details>}</section>;}
-function TurnAnswer({turn,seek,canRevalidate,revalidating,onRevalidate,loadPoint}){
- const report=turn.validation_report||turn.local_revalidation?.validation_report||turn.local_partial_revalidation?.validation_report,failure=phaseFailure(turn);
- const legacy=turn.local_revalidation||turn.local_partial_revalidation,protectedOutput=turn.error_code==='credential_reflection';
- return <div className="answer"><small>{turn.template_snapshot?.name} · {stateName(turn.state)}</small>
-  {turn.error&&<p className="turn-error" role="status">{turn.error}{Number.isFinite(turn.retry_after_s)&&turn.retry_after_s>=0&&<><br/>{b(`服务建议至少等待 ${turn.retry_after_s} 秒。`,`The provider suggests waiting at least ${turn.retry_after_s} seconds.`)}</>}{turn.retryable&&<><br/>{b("不会自动重试；重新发送可能产生费用。","Retrying may incur a charge. It requires your action.")}</>}</p>}
-  {failure?.detail&&<details><summary>{b("查看失败诊断","View failure diagnosis")}</summary><p>{failure.detail}</p></details>}
-  {!protectedOutput&&turn.partial_result&&<PartialResults value={turn.partial_result} seek={seek} showDraft={!report} knowledgeOwner={turn.generation_id}/>}
-  {!protectedOutput&&!turn.result&&(report?<CitationDiagnostics report={report} seek={seek} loadPoint={loadPoint} rawDraft={turn.partial_result?.draft?.text}/>:legacy&&<><p className="notice" role="status">{b("回答完整性待核","Answer completeness unverified")}{legacy.state==='locally_revalidated_partial'?b(" · 仅保留首块内容"," · First chunk only"):''}</p><UnderstandingView result={legacy.result} seek={seek} scope={legacy.state==='locally_revalidated_partial'?'partial':'unknown'} label={b("已有回答","Saved answer")} knowledgeKey={turn.generation_id}/><details className="source-details"><summary>{b("来源与生成详情","Source and generation details")}</summary><p>{b("回答结束证据未知，不能认定全文已完成。","Response completion is unverified.")}</p><p>{b("已在本机重新核对来源，未重新请求 API；原失败记录和草稿保留。","Sources were rechecked locally without an API call. The original failure and draft are kept.")}{legacy.state==='locally_revalidated_partial'&&b(`仅核对第 1/${legacy.total_source_chunks} 个来源块。`,` Checked source chunk 1 of ${legacy.total_source_chunks}.`)}</p></details></>)}
-  {!turn.local_revalidation&&turn.state==='failed'&&[undefined,null,'analysis_failed','citation_limit','missing_citations','citation_mismatch','invalid_claim','invalid_analysis_structure','invalid_citation'].includes(turn.error_code)&&turn.partial_result?.draft?.text&&turn.coverage?.mode==='full'&&turn.coverage?.source_chunks===1&&<button className="select" disabled={!canRevalidate||!!revalidating} onClick={onRevalidate}>{revalidating===turn.generation_id?b('正在本机校验…','Checking locally…'):b('重新校验已有回答（不发送）','Recheck the saved answer locally')}</button>}
-  {!protectedOutput&&turn.result&&<UnderstandingView result={turn.result} seek={seek} scope={turn.coverage?.mode==='full'?'full':turn.coverage?.mode==='source-prefix'?'partial':'unknown'} knowledgeKey={turn.generation_id}/>}
-  {!protectedOutput&&turn.result&&report&&<CitationDiagnostics report={report} seek={seek} showMatched={false} loadPoint={loadPoint} rawDraft={turn.partial_result?.draft?.text}/>}
-  {Number.isSafeInteger(turn.coverage?.included_segments)&&Number.isSafeInteger(turn.coverage?.total_segments)&&<p className="notice">{b(`本轮来源覆盖 ${turn.coverage.included_segments} / ${turn.coverage.total_segments} 段`,`Covers ${turn.coverage.included_segments} of ${turn.coverage.total_segments} source segments`)}</p>}
-  {turn.coverage?.mode==='source-prefix'&&<p className="notice">{b(`本轮只使用前 ${turn.coverage.included_segments}/${turn.coverage.total_segments} 段，不能代表全文。`,`This answer uses the first ${turn.coverage.included_segments} of ${turn.coverage.total_segments} segments.`)}</p>}
+const active = state => ['queued', 'running', 'cancelling'].includes(state);
+const terminal = state => ['completed', 'failed', 'cancelled', 'interrupted'].includes(state);
+const json = body => ({method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+
+function savedAnswer(turn) {
+ if (turn.error_code === 'credential_reflection') return null;
+ const reports = turn.partial_result?.verified_reports;
+ const result = turn.result ?? turn.local_revalidation?.result ?? turn.local_partial_revalidation?.result
+  ?? (reports?.length ? {points:reports.flatMap(report => report.points ?? [])} : null);
+ if (!result) return null;
+ if (result.schema === 'qa-v1') return result;
+ const points = result.points ?? [];
+ const overview = points[result.overview?.point_index];
+ const ordered = overview ? [overview, ...points.filter(point => point !== overview)] : points;
+ const claims = [...new Set(ordered.map(point => point.claim).filter(Boolean))];
+ return {
+  answer: result.answer || claims.join('\n\n'),
+  uncertainty: result.uncertainty,
+  citations: ordered.flatMap(point => point.citations ?? []),
+  partial: !turn.result,
+ };
+}
+
+function Citations({values, textSource, onLocate}) {
+ const [expanded, setExpanded] = useState(false);
+ const seen = new Set();
+ const unique = values.filter(cite => {
+  if (!cite?.segment_id || !cite.quote || seen.has(cite.segment_id)) return false;
+  seen.add(cite.segment_id);
+  return true;
+ });
+ if (!unique.length) return null;
+ return <div className="qa-citations" aria-label={b('原文依据','Source citations')}>
+  {unique.slice(0, expanded ? undefined : 3).map((cite, index) => {
+   const start = !textSource && Number.isFinite(cite.start) ? format.duration(cite.start) : '';
+   const end = start && Number.isFinite(cite.end) ? format.duration(cite.end) : '';
+   const label = start ? (end && end !== start ? `${start}–${end}` : start) : b(`原文 ${index + 1}`,`Original ${index + 1}`);
+   return <button key={cite.segment_id} type="button" className="citation" title={cite.quote}
+    onClick={() => onLocate(cite)}>{label}</button>;
+  })}
+  {unique.length > 3 && <button className="citation" type="button" aria-expanded={expanded}
+   aria-label={expanded ? b('收起引用','Collapse citations') : b(`还有 ${unique.length - 3} 条引用`,`${unique.length - 3} more citations`)}
+   onClick={() => setExpanded(!expanded)}>{expanded ? b('收起','Less') : `+${unique.length - 3}`}</button>}
  </div>;
 }
-function HistoryTurn({turn,latest,onBrowse,children}){return latest?<article><details className="user-question"><summary style={{display:'flex',gap:8,alignItems:'center'}}><small>{b("我","You")}</small><span style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{turn.question}</span></summary><p>{turn.question}</p></details>{children}</article>:<details className="past-answer" onToggle={event=>{if(event.target===event.currentTarget)onBrowse(event.currentTarget.open);}}><summary>{b("此前回答","Earlier answer")} · {turn.question} · {stateName(turn.state)}</summary>{children}</details>;}
-export default function AnalysisPanel({projectId,request,authorizedFetch,seek,onAnalysisStart,completionIntent,onCompletionConsumed}){
- const [templates,setTemplates]=useState([]),[templateId,setTemplateId]=useState('summary'),[editName,setEditName]=useState(''),[editBody,setEditBody]=useState(''),[editing,setEditing]=useState(false);
- const [session,setSession]=useState(null),[turns,setTurns]=useState([]),[question,setQuestion]=useState(''),[run,setRun]=useState(null),[stage,setStage]=useState(null),[draft,setDraft]=useState(''),[error,setError]=useState(''),[sending,setSending]=useState(false);
- const [destination,setDestination]=useState(null);
- const [detailLevel,setDetailLevel]=useState('medium');
- const [knowledgeOwner,setKnowledgeOwner]=useState(null);
- const [revalidating,setRevalidating]=useState(null);
- const draftCall=useRef(null);
- const sendLock=useRef(false),runIdentity=useRef(null);runIdentity.current=run;
- const sendButton=useRef(null),questionInput=useRef(null);
- const chatHistory=useRef(null),followLatest=useRef(true),openedHistory=useRef(false),lastPublished=useRef(null);
- const [receivedOutput,setReceivedOutput]=useState(false),[unseenOutput,setUnseenOutput]=useState(false),[questionFocused,setQuestionFocused]=useState(false);
- useLayoutEffect(()=>{const log=chatHistory.current,latest=log?.lastElementChild;if(!log||!latest)return;const firstHistory=!openedHistory.current&&turns.length>0,firstResult=run?.result&&lastPublished.current!==run.result;if(followLatest.current){log.scrollTop=firstHistory||firstResult?latest.getBoundingClientRect().top-log.getBoundingClientRect().top+log.scrollTop:log.scrollHeight;setUnseenOutput(false);}else setUnseenOutput(true);if(turns.length)openedHistory.current=true;lastPublished.current=run?.result;},[turns.length,run?.generation_id,run?.state,run?.result]);
- function trackScroll(){const log=chatHistory.current;if(!log)return;followLatest.current=nearLatest(log);if(followLatest.current)setUnseenOutput(false);}
- function goLatest(){followLatest.current=true;setKnowledgeOwner(null);const log=chatHistory.current;if(log)log.scrollTop=log.scrollHeight;setUnseenOutput(false);}
- useEffect(()=>{let alive=true;const load=()=>request('/api/settings/analysis').then(value=>{if(alive)setDestination(value);}).catch(()=>{if(alive)setDestination(null);});load();window.addEventListener('soundquill-api-configured',load);return()=>{alive=false;window.removeEventListener('soundquill-api-configured',load);};},[projectId]);
- const connection=useRef(null),mounted=useRef(true),lastSeq=useRef(0),retryRequest=useRef(null);
- const selected=templates.find(t=>t.id===templateId);
- const completionHandled=useRef(null);
- useEffect(()=>{if(!completionIntent||completionIntent.projectId!==projectId||!session||!templates.length||completionHandled.current===completionIntent.id)return;const template=templates.find(t=>t.id==='summary');if(!template)return;completionHandled.current=completionIntent.id;onCompletionConsumed?.(completionIntent.id);send({template,quick:true});},[completionIntent?.id,projectId,session?.id,templates.length]);
- async function loadTemplates(){const values=await request('/api/templates');if(mounted.current)setTemplates(values);return values;}
- async function loadTurns(id){const values=await request(`/api/jobs/${projectId}/chat/sessions/${id}/turns`);if(mounted.current){setTurns(values);setRun(current=>current?values.find(t=>t.generation_id===current.generation_id)||current:current);}return values;}
- useEffect(()=>{mounted.current=true;(async()=>{try{await loadTemplates();const sessions=await request(`/api/jobs/${projectId}/chat/sessions`);if(!mounted.current)return;const value=sessions.at(-1)||await request(`/api/jobs/${projectId}/chat/sessions`,{method:'POST'});if(!mounted.current)return;setSession(value);const history=await loadTurns(value.id);const current=history.find(t=>active(t.state));if(current&&mounted.current){setRun(current);follow(current);}}catch(e){if(mounted.current)setError(e.message);}})();return()=>{mounted.current=false;connection.current?.abort();};},[projectId]);
- async function follow(value){
-  connection.current?.abort();const controller=new AbortController();connection.current=controller;let ended=false;let failures=0;
-  async function pullTerminal(){const response=await authorizedFetch('/api/jobs/'+projectId+'/chat/generations/'+value.generation_id,{signal:controller.signal});const document=await readGeneration(response,value,controller.signal);if(controller.signal.aborted||!mounted.current)return false;if(!['completed','failed','cancelled','interrupted'].includes(document.state))return false;ended=true;runIdentity.current=document;setRun(document);setDraft('');setStage({stage_name:document.stage});loadTurns(value.session_id).catch(e=>setError(e.message));return true;}
-  while(mounted.current&&!controller.signal.aborted&&!ended){let reference=false;try{const response=await authorizedFetch('/api/jobs/'+projectId+'/chat/generations/'+value.generation_id+'/events?after_seq='+lastSeq.current,{signal:controller.signal});if(!response.ok)throw Error('分析连接失效，请恢复连接。');await readEvents(response,event=>{if(controller.signal.aborted||!mounted.current||!acceptEvent(value,event,lastSeq.current))return;if(event.seq!==lastSeq.current+1)throw Error('事件序号不连续，请恢复连接。');lastSeq.current=event.seq;if(event.type==='stage'||event.type==='queued'){setStage(event);setRun(current=>({...current,state:current?.state==='cancelling'?'cancelling':event.type==='queued'?'queued':'running',stage:event.stage_name}));}if(event.type==='delta'){if(event.text)setReceivedOutput(true);const changed=event.call_index!==draftCall.current;draftCall.current=event.call_index;setDraft(current=>(changed?'':current)+event.text);}if(['completed','cancelled','failed'].includes(event.type)){ended=true;reference=!!event.document_ref;setDraft('');const terminal={...value,state:event.document_state||event.type,result:event.result||null,error:event.error,error_code:event.error_code,retryable:event.retryable,retry_after_s:event.retry_after_s,partial_result:event.partial_result};runIdentity.current=terminal;setRun(terminal);setStage(event);if(!reference)loadTurns(value.session_id).catch(e=>setError(e.message));}},controller.signal,{maxEventBytes:Math.min(134217728,(value.coverage?.max_output_bytes||2097152)*6+65536)});if(reference||!ended)await pullTerminal();failures=0;if(!ended&&!controller.signal.aborted)await new Promise(resolve=>setTimeout(resolve,200));}catch(e){if(controller.signal.aborted)return;try{if(await pullTerminal())return;}catch{}if(ended){setError('本轮已结束，持久化结果暂未读取；可恢复同一轮连接，不会重新提交。');return;}if(++failures>=3){setError('分析连接中断，可恢复同一轮结果，不会重新提交。');return;}await new Promise(resolve=>setTimeout(resolve,300));}}
+
+export default function AnalysisPanel({projectId, request, authorizedFetch, onLocate, onOpenSettings,
+ destination, textSource, shown, open}) {
+ const [session, setSession] = useState(null);
+ const [turns, setTurns] = useState([]);
+ const [current, setCurrent] = useState(null);
+ const [question, setQuestion] = useState('');
+ const [sending, setSending] = useState(false);
+ const [error, setError] = useState('');
+ const log = useRef(null);
+ const input = useRef(null);
+ const connection = useRef(null);
+ const mounted = useRef(false);
+ const owner = useRef(null);
+ const submitting = useRef(false);
+ const pendingRequest = useRef(null);
+ const configured = destination?.configured === true;
+ const ready = configured && destination.text_upload_approved === true;
+ const busy = sending || active(current?.state);
+ const canSend = ready && !!session && !busy;
+ const base = `/api/jobs/${projectId}/chat`;
+
+ function updateTurn(turn) {
+  owner.current = turn;
+  setCurrent(turn);
+  setTurns(previous => {
+   const index = previous.findIndex(item => item.generation_id === turn.generation_id);
+   if (index < 0) return [...previous, turn];
+   const next = previous.slice();
+   next[index] = turn;
+   return next;
+  });
  }
- async function send({template=selected,quick=false}={}){if(!session||!template||sendLock.current||active(runIdentity.current?.state))return;const text=quick?roleQuestion(template):question.trim();if(!text)return;setKnowledgeOwner(null);sendLock.current=true;setSending(true);setError('');try{const payload={question:text,template_id:template.id,template_version:template.version,consent_mode:'configured',detail_level:detailLevel};const preview=await request('/api/jobs/'+projectId+'/chat/sessions/'+session.id+'/preview',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});if(!preview.destination.configured)throw Error(b('请先填写分析API地址、模型和本次会话密钥。','In Settings, enter the API address, model, and session key.'));if(!preview.destination.text_upload_approved)throw Error(b('请在设置中一次性同意向当前 API 发送文字，再点击分析。','In Settings, allow this API to receive text before starting analysis.'));if(!mounted.current)return;if(preview.budget?.confirmationRequired){if(!window.confirm(b(`正文 ${preview.budget.characters} 个非空白字符，超过十万字。价格未知，是否继续分析？`,`The document has ${preview.budget.characters} non-whitespace characters, above 100,000. Charges are unknown. Continue with analysis?`)))return;payload.budget_approved=true;}Object.assign(payload,bindAnalysisConsent(payload,preview));const fingerprint=JSON.stringify(payload);if(!retryRequest.current||retryRequest.current.fingerprint!==fingerprint)retryRequest.current={fingerprint,request_id:crypto.randomUUID()};const value=await request('/api/jobs/'+projectId+'/chat/sessions/'+session.id+'/turns',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({...payload,request_id:retryRequest.current.request_id})});if(!mounted.current)return;retryRequest.current=null;lastSeq.current=0;draftCall.current=null;setDraft('');setReceivedOutput(false);followLatest.current=true;runIdentity.current=value;setRun(value);setStage(null);onAnalysisStart?.();follow(value);}catch(e){if(mounted.current)setError(e.message);}finally{sendLock.current=false;if(mounted.current)setSending(false);}}
- async function revalidate(turn){setRevalidating(turn.generation_id);setError('');try{const value=await request(`/api/jobs/${projectId}/chat/generations/${turn.generation_id}/revalidate`,{method:'POST'});if(value.project_id!==projectId||value.origin_generation_id!==turn.generation_id)throw Error('校验结果身份不属于当前项目或原回答。');if(!mounted.current)return;const values=await loadTurns(session.id);const updated=values.find(t=>t.generation_id===turn.generation_id);if(mounted.current)setRun(current=>current?.generation_id===turn.generation_id&&updated?updated:current);}catch(e){if(mounted.current)setError(e.message);}finally{if(mounted.current)setRevalidating(null);}}
- async function cancel(){try{setRun(await request(`/api/jobs/${projectId}/chat/generations/${run.generation_id}/cancel`,{method:'POST'}));}catch(e){setError(e.message);}}
- async function saveTemplate(){try{const body={name:editName,body:editBody};let value;if(editing==='existing'&&selected?.editable)value=await request(`/api/templates/${selected.id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({...body,expected_version:selected.version})});else value=await request('/api/templates',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});await loadTemplates();setTemplateId(value.id);setEditing(false);setError('');}catch(e){setError(e.message);}}
- async function deleteTemplate(){try{await request(`/api/templates/${selected.id}?expected_version=${selected.version}`,{method:'DELETE'});await loadTemplates();setTemplateId('summary');setEditing(false);}catch(e){setError(e.message);}}
- const displayed=turns.filter(t=>t.generation_id!==run?.generation_id).concat(run?[run]:[]);
- const activeKnowledgeKey=knowledgeOwner&&displayed.some(turn=>knowledgeOwner===turn.generation_id||knowledgeOwner.startsWith(`${turn.generation_id}:partial:`))?knowledgeOwner:displayed.at(-1)?.generation_id||'pending';
- const builtinName=template=>({analyst:b('分析师','Analyze'),summary:b('总结','Summarize'),review:b('审核','Review'),challenge:b('质疑','Challenge')})[template.id]||template.name;
- const activity=analysisReadingStatus(run,stage,receivedOutput);
- return <section className="analysis-panel reader-designed" aria-label={b("当前项目分析","Analysis for this document")}>
-  {error&&<div className="alert" role="alert">{error}</div>}
- {activity&&<div className="analysis-activity" role="status" aria-live="polite"><strong>{b(activity.label,activityEn[activity.label]||(active(run?.state)?localStage(stage,run.stage):activity.label))}</strong>{activity.detail&&<span>{b(activity.detail,activityEn[activity.detail]||activity.detail)}</span>}</div>}
-  {active(run?.state)&&<div className="analysis-progress" role="status"><StageProgress label={localStage(stage,run.stage)} completed={stage?.stage_name==='saving'?undefined:stage?.completed_units} total={stage?.stage_name==='saving'?undefined:stage?.total_units} stopping={run.state==='cancelling'}/><button className="select" onClick={cancel} disabled={run.state==='cancelling'}>{run.state==='cancelling'?b('正在停止…','Stopping…'):t('drawer.stop')}</button></div>}
-  <KnowledgePane activeKey={activeKnowledgeKey} onActivate={setKnowledgeOwner}>
-  <div ref={chatHistory} className="chat-history" tabIndex={0} aria-label={b("分析回答阅读区","Analysis answers")} onScroll={trackScroll}>{displayed.length?displayed.map((turn,turnIndex)=><HistoryTurn key={turn.generation_id} turn={turn} latest={turnIndex===displayed.length-1} onBrowse={open=>{if(open){followLatest.current=false;setKnowledgeOwner(turn.generation_id);}else setKnowledgeOwner(current=>current===turn.generation_id||current?.startsWith(`${turn.generation_id}:partial:`)?null:current);}}><TurnAnswer turn={turn} seek={seek} canRevalidate={!!session&&!active(run?.state)} revalidating={revalidating} onRevalidate={()=>revalidate(turn)} loadPoint={(index,call)=>request(`/api/jobs/${projectId}/chat/generations/${turn.generation_id}/diagnostics/points/${index}${Number.isSafeInteger(call)?`?call_index=${call}`:''}`)}/></HistoryTurn>):<div className="chat-empty drawer-empty"><h3>{t("drawer.emptyTitle")}</h3><p>{t("drawer.emptyBody")}</p><div className="drawer-suggestions">{tList('drawer.suggestions').map(suggestion=><button key={suggestion} type="button" onClick={()=>{setQuestion(suggestion);questionInput.current?.focus();}}>{suggestion}</button>)}</div></div>}</div>
- {unseenOutput&&<button className="select latest-answer" onClick={goLatest}>{b("回答已更新 · 回到最新内容","Answer updated · Go to latest")}</button>}
- </KnowledgePane>
- <div className="analysis-controls">
-  <div className="role-section"><label>{b("一键分析当前全文","Analyze the full source")}</label>{!destination?.configured?<p className="analysis-destination">{t("drawer.needsAi")}</p>:!destination.text_upload_approved&&<p className="analysis-destination">{b("请在设置中启用文字发送。","Turn on text sending in Settings.")}</p>}<div className="analysis-action-row"><div className="role-selector" role="group" aria-label={b("分析角色","Analysis roles")}>{templates.filter(t=>!t.editable).sort((a,b)=>Number(b.id==='summary')-Number(a.id==='summary')).map(t=><button key={t.id} aria-pressed={templateId===t.id} disabled={sending||active(run?.state)} onClick={()=>{setTemplateId(t.id);return send({template:t,quick:true});}} title={t.body}>{builtinName(t)}</button>)}</div><SummaryLengthControl value={detailLevel} onChange={setDetailLevel} disabled={sending||active(run?.state)}/></div>
- </div>
- <details className="analysis-more"><summary>{b("模板与连接诊断","Templates and connection details")}</summary>
-   <div className="template-actions"><label className="custom-template-select"><select disabled={sending} aria-label={b("自定义模板","Custom templates")} value={selected?.editable?templateId:''} onChange={e=>{if(e.target.value)setTemplateId(e.target.value);}}><option value="">{b("自定义模板","Custom templates")}</option>{templates.filter(t=>t.editable).map(t=><option key={t.id} value={t.id}>{t.name}</option>)}</select></label><button className="text-action" disabled={sending} onClick={()=>{setEditing('new');setEditName('');setEditBody('');}}><Icon name="plus"/>{t("sidebar.new")}</button>{selected?.editable&&<><button className="text-action" disabled={sending} onClick={()=>{setEditing('existing');setEditName(selected.name);setEditBody(selected.body);}}>{b("编辑","Edit")}</button><button className="text-action danger-text" disabled={sending} onClick={deleteTemplate}>{t("common.delete")}</button></>}{selected?.editable&&<button className="select" disabled={sending||active(run?.state)} onClick={()=>send({template:selected,quick:true})}>{b("按此模板分析","Analyze with this template")}</button>}</div>
-   {selected&&<details className="prompt-preview"><summary>{b("当前提示词","Current prompt")}</summary><p>{selected.body}</p></details>}
-  {editing&&<div className="template-editor"><label>{b("模板名称","Template name")}<input disabled={sending} value={editName} maxLength={80} onChange={e=>setEditName(e.target.value)}/></label><label>{b("分析要求","Analysis instructions")}<textarea disabled={sending} value={editBody} maxLength={8000} onChange={e=>setEditBody(e.target.value)}/></label><div className="template-actions"><button className="select" disabled={sending} onClick={saveTemplate}>{b("保存模板","Save template")}</button><button className="select" onClick={()=>setEditing(false)}>{t("common.close")}</button></div></div>}
-  {draft&&<details className="draft"><summary>{b("当前子请求草稿 · 来源尚未校验","Current request draft · Sources unchecked")}</summary><pre>{draft}</pre></details>}
-  {run&&<button className="text-action resume" onClick={()=>{setError('');follow(run);}}>{b("恢复同一轮连接","Reconnect to this analysis")}</button>}
- </details>
-  <div className="composer"><label className="sr-only" htmlFor={`question-${projectId}`}>{b("你的问题","Your question")}</label><textarea ref={questionInput} rows={questionFocused||question.trim()?3:1} onFocus={()=>setQuestionFocused(true)} onBlur={()=>setQuestionFocused(false)} id={`question-${projectId}`} disabled={sending} placeholder={t("drawer.composerPlaceholder")} onKeyDown={event=>{if(event.key==="Enter"&&!event.shiftKey&&!event.nativeEvent.isComposing){event.preventDefault();if(question.trim()&&!sending&&!active(run?.state))send();}}} value={question} maxLength={4000} onChange={e=>setQuestion(e.target.value)}/><div className="composer-bottom"><small>{destination?.text_upload_approved?t('drawer.composerHint'):b('请先同意文字发送','Allow text sending in Settings first')}</small><button ref={sendButton} className="primary" onClick={()=>send()} disabled={!session||!question.trim()||sending||active(run?.state)}>{sending?b('准备本轮分析…','Preparing…'):t('drawer.send')}<Icon name="send"/></button></div></div>
- </div>
- </section>;
+
+ async function follow(turn) {
+  connection.current?.abort();
+  const controller = new AbortController();
+  connection.current = controller;
+  const {signal} = controller;
+  const generation = `${base}/generations/${turn.generation_id}`;
+  let after = 0;
+  let failures = 0;
+  let finalEvent;
+  while (!signal.aborted) {
+   try {
+    if (!finalEvent) {
+     const response = await authorizedFetch(`${generation}/events?after_seq=${after}`, {signal});
+     if (!response.ok) throw Error('event stream');
+     await readEvents(response, event => {
+      if (signal.aborted || !acceptEvent(turn, event, after)) return;
+      if (event.seq !== after + 1) throw Error('event sequence');
+      after = event.seq;
+      if (terminal(event.type)) finalEvent = event;
+     }, signal);
+    }
+    if (signal.aborted) return;
+    if (finalEvent && !finalEvent.document_ref) {
+     updateTurn({...turn, state:finalEvent.document_state || finalEvent.type, result:finalEvent.result,
+      error:finalEvent.error, error_code:finalEvent.error_code, partial_result:finalEvent.partial_result});
+     return;
+    }
+   } catch {
+    if (signal.aborted) return;
+   }
+   try {
+    const response = await authorizedFetch(generation, {signal});
+    const saved = await readGeneration(response, turn, signal);
+    if (signal.aborted) return;
+    if (terminal(saved.state)) {
+     updateTurn(saved);
+     return;
+    }
+    failures = 0;
+   } catch {
+    if (signal.aborted) return;
+    if (++failures >= 3) {
+     setError(b('连接中断，请重新打开资料读取本轮。','Connection lost. Reopen the document to read this turn.'));
+     return;
+    }
+   }
+   await new Promise(resolve => setTimeout(resolve, 300));
+  }
+ }
+
+ useEffect(() => {
+  mounted.current = true;
+  let alive = true;
+  (async () => {
+   try {
+    const sessions = await request(`${base}/sessions`);
+    if (!alive) return;
+    const selected = sessions.at(-1) || await request(`${base}/sessions`, {method:'POST'});
+    if (!alive) return;
+    const history = await request(`${base}/sessions/${selected.id}/turns`);
+    if (!alive) return;
+    setTurns(history);
+    setSession(selected);
+    const running = history.find(turn => active(turn.state));
+    if (running) {
+     owner.current = running;
+     setCurrent(running);
+     follow(running);
+    }
+   } catch (failure) {
+    if (alive) setError(failure.message);
+   }
+  })();
+  return () => { alive = false; mounted.current = false; connection.current?.abort(); };
+ }, [projectId]);
+
+ useLayoutEffect(() => {
+  if (shown && open && log.current) log.current.scrollTop = log.current.scrollHeight;
+ }, [shown, open, turns]);
+ useLayoutEffect(() => {
+  const field = input.current;
+  if (!field || !shown || !open) return;
+  field.style.height = '';
+  if (question) field.style.height = `${Math.min(160, field.scrollHeight)}px`;
+ }, [question, shown, open]);
+
+ async function send(value) {
+  const text = value.trim();
+  if (!ready || !session || !text || submitting.current || active(owner.current?.state)) return;
+  submitting.current = true;
+  setSending(true);
+  setError('');
+  try {
+   const path = `${base}/sessions/${session.id}`;
+   const payload = {question:text, template_id:'qa', consent_mode:'configured'};
+   const preview = await request(`${path}/preview`, json(payload));
+   if (!mounted.current) return;
+   if (!preview.destination?.configured || !preview.destination.text_upload_approved) {
+    throw Error(b('请在设置中同意向当前 AI 服务发送文字。','Allow the current AI service to receive text in Settings.'));
+   }
+   if (preview.budget?.confirmationRequired) {
+    if (!window.confirm(b(`正文 ${preview.budget.characters} 个非空白字符，超过十万字。价格未知，是否继续？`,
+     `The document has ${preview.budget.characters} non-whitespace characters, above 100,000. Charges are unknown. Continue?`))) return;
+    payload.budget_approved = true;
+   }
+   const approved = bindAnalysisConsent(payload, preview);
+   const fingerprint = JSON.stringify(approved);
+   if (pendingRequest.current?.fingerprint !== fingerprint) {
+    pendingRequest.current = {fingerprint, id:crypto.randomUUID()};
+   }
+   const turn = await request(`${path}/turns`, json({...approved, request_id:pendingRequest.current.id}), false);
+   if (!mounted.current) return;
+   pendingRequest.current = null;
+   setQuestion('');
+   updateTurn(turn);
+   if (active(turn.state)) follow(turn);
+  } catch (failure) {
+   if (mounted.current) setError(failure.message);
+  } finally {
+   submitting.current = false;
+   if (mounted.current) setSending(false);
+  }
+ }
+
+ async function stop(turn) {
+  updateTurn({...turn, state:'cancelling'});
+  const stillStopping = () => mounted.current && owner.current?.generation_id === turn.generation_id
+   && owner.current.state === 'cancelling';
+  try {
+   const value = await request(`${base}/generations/${turn.generation_id}/cancel`, {method:'POST'});
+   if (stillStopping()) updateTurn(value);
+  } catch (failure) {
+   if (stillStopping()) {
+    updateTurn(turn);
+    setError(failure.message);
+   }
+  }
+ }
+
+ return <>
+  <div id="qa-panel" className="drawer-body chat-history" role="tabpanel" aria-labelledby="qa-tab" ref={log} hidden={!shown}>
+   {destination && !ready && <div className="notice qa-notice" data-tone="info">
+    <span>{configured ? b('在设置中开启文字发送后即可提问。','Allow text sending in Settings to start asking questions.') : t('drawer.needsAi')}</span>
+    <div className="actions"><button className="primary" type="button" onClick={onOpenSettings}>{t('reader.banner.setup')}</button></div>
+   </div>}
+   {error && <p className="qa-message" role="alert">{error}</p>}
+   {turns.length === 0 ? <div className="drawer-empty">
+    <strong>{t('drawer.emptyTitle')}</strong><span>{t('drawer.emptyBody')}</span>
+    <div className="drawer-suggestions">{tList('drawer.suggestions').map(suggestion =>
+     <button key={suggestion} type="button" disabled={!canSend} onClick={() => send(suggestion)}>{suggestion}</button>)}</div>
+   </div> : turns.map(turn => {
+    const result = savedAnswer(turn);
+    return <article key={turn.generation_id} className="qa-item" data-state={turn.state}>
+     <div className="qa-question">{turn.question}</div>
+     <div className="qa-answer">
+      {active(turn.state) ? <div className="qa-thinking" role="status">
+       <span className="status-dot" data-state="busy" aria-hidden="true"/>
+       <span>{turn.state === 'cancelling' ? b('正在停止…','Stopping…') : t('drawer.thinking')}</span>
+       <button className="text-action" type="button" disabled={turn.state === 'cancelling'} onClick={() => stop(turn)}>{t('drawer.stop')}</button>
+      </div> : <>
+       {result?.partial && <p className="qa-message">{b('已保存的部分回答','Saved partial answer')}</p>}
+       {result?.answer && <AnalysisContent text={result.answer}/>}
+       {result?.uncertainty && <p className="qa-message">{result.uncertainty}</p>}
+       {result?.citations?.length > 0 && <Citations values={result.citations} textSource={textSource} onLocate={onLocate}/>}
+       {turn.state !== 'completed' && <p className="qa-message" role="status">{
+        turn.state === 'cancelled' ? b('已停止','Stopped') : turn.error || b('本轮未完成。','This turn did not finish.')}</p>}
+      </>}
+     </div>
+    </article>;
+   })}
+  </div>
+  <div className="composer" hidden={!shown}>
+   <form className="composer-box" onSubmit={event => { event.preventDefault(); if (canSend) send(question); }}>
+    <textarea ref={input} rows={1} maxLength={4000} value={question} disabled={!ready || sending}
+     aria-label={t('drawer.composerPlaceholder')} placeholder={t('drawer.composerPlaceholder')}
+     onChange={event => setQuestion(event.target.value)} onKeyDown={event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+       event.preventDefault();
+       if (canSend) event.currentTarget.form.requestSubmit();
+      }
+     }}/>
+    <button className="primary" type="submit" disabled={!canSend || !question.trim()}>{t('drawer.send')}<Icon name="send"/></button>
+   </form>
+   <span className="hint">{t('drawer.composerHint')}</span>
+  </div>
+ </>;
 }

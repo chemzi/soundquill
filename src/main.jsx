@@ -46,8 +46,8 @@ let desktopInstance;
 async function ensureDesktop(){if(!isTauri())return;const status=await invoke('backend_status');if(!status.ready||!status.instance)throw Error(status.error||'桌面后端尚未就绪，请重新打开应用。');if(desktopInstance&&desktopInstance!==status.instance)throw Error('桌面后端已更换，请重新打开应用。');desktopInstance=status.instance;}
 async function readHealth(){await ensureDesktop();const response=await fetch(API+'/api/health',{cache:'no-store'});if(!response.ok)throw Error('本地后端健康检查失败。');const health=await response.json();if(isTauri()&&health.desktop_instance!==desktopInstance)throw Error('本地端口不属于当前桌面实例，已拒绝连接。');return health;}
 function connectSession(){if(!sessionPromise)sessionPromise=(async()=>{const capability=await bootstrapLocalSession(readHealth,options=>fetch(API+'/api/session',options));window.dispatchEvent(new CustomEvent('soundquill-session',{detail:capability}));return capability;})().catch(error=>{sessionPromise=null;throw error;});return sessionPromise;}
-async function authorizedFetch(path,options={},retry=true){await ensureDesktop();const capability=await connectSession();const headers=new Headers(options.headers);headers.set('X-SoundQuill-Session',capability);const response=await fetch(API+path,{...options,headers,cache:'no-store'});if(response.status===401&&retry){sessionPromise=null;return authorizedFetch(path,options,false);}return response;}
-async function request(path,options){if(path==='/api/health')return readHealth();return responseJSON(await authorizedFetch(path,options));}
+async function authorizedFetch(path,options={},retry=true){await ensureDesktop();const capability=await connectSession();const headers=new Headers(options.headers);headers.set('X-SoundQuill-Session',capability);const response=await fetch(API+path,{...options,headers,cache:'no-store'});if(response.status===401){sessionPromise=null;if(retry)return authorizedFetch(path,options,false);}return response;}
+async function request(path,options,retry){if(path==='/api/health')return readHealth();return responseJSON(await authorizedFetch(path,options,retry));}
 function clock(s){return `${Math.floor(s/60).toString().padStart(2,'0')}:${Math.floor(s%60).toString().padStart(2,'0')}`;}
 function App(){
  const prefs=useSyncExternalStore(preferences.subscribe,preferences.getSnapshot);
@@ -142,6 +142,21 @@ function App(){
   if(!segment){setError('来源已变化或引用没有可定位的原段，未跳转。');return;}
   if(!textSource&&Number.isFinite(segment.start)&&segment.start>=0)setPlayTarget({projectId:job.id,attemptId:job.asr_attempt_id??null,sourceRevision:readerRevision,segmentId:segment.segment_id,start:segment.start,end:segment.end,play});
   else{if(readerHost.current?.locateSegment(segment.segment_id))setPanel(null);else setError('原文定位暂不可用，请待完整来源加载。');}
+ }
+ function locateAnswerCitation(citation){
+  const segment=segments.find(value=>value.segment_id===citation.segment_id);
+  const offset=citation.start_char;
+  const quote=Number.isInteger(offset)
+   ? Array.from(segment?.text||'').slice(offset,citation.end_char).join('')
+   : segment?.text.includes(citation.quote)&&citation.quote;
+  const visibleOffset=Number.isInteger(offset)?offset+Array.from(citation.quote.match(/^\s*/u)[0]).length:undefined;
+  if(!readerRevision||quote!==citation.quote||!readerHost.current?.locateSegment(citation.segment_id,visibleOffset)){
+   setError(l('原文已变化或仍在加载，暂时无法定位。','The source changed or is still loading. The citation cannot be located yet.'));
+   return;
+  }
+  setPanel(null);
+  if(!textSource&&Number.isFinite(segment.start))setPlayTarget({projectId:job.id,attemptId:job.asr_attempt_id??null,
+   sourceRevision:readerRevision,segmentId:segment.segment_id,start:segment.start,end:segment.end,play:true});
  }
  async function download(ext,original=false){if(exportLock.current||!job)return;exportLock.current=true;setSaveStatus({status:'saving'});try{const reading=!original&&!textSource&&['srt','vtt'].includes(ext)&&readingLayout?.status==='ready',approximate=reading&&readingLayout.approximate;if(isTauri()){const result=await saveDesktopExport({fetcher:authorizedFetch,invoke,id:job.id,name:job.name,extension:ext,reading,approximate});setSaveStatus(result.status==='saved'?result:null);}else{const response=await authorizedFetch(`/api/jobs/${job.id}/export/${ext}${reading?'?layout=reading':''}`);if(!response.ok)throw Error('无法生成导出文件，请检查任务状态。');const url=URL.createObjectURL(await response.blob());const anchor=document.createElement('a');anchor.href=url;anchor.download=exportFilename(job.name,ext,{reading,approximate});anchor.click();setTimeout(()=>URL.revokeObjectURL(url),10000);setSaveStatus(null);setFileNotice("已交给浏览器下载，请查看浏览器下载列表。");}}catch(error){setSaveStatus({status:'error',message:String(error?.message||error)});}finally{exportLock.current=false;}}
  async function revealExport(){try{await invoke('native_reveal_file',{path:saveStatus.path});}catch(error){setSaveStatus(value=>({...value,status:'error',message:'文件已保存，但打开文件夹失败：'+String(error?.message||error)}));}}
@@ -331,21 +346,22 @@ function App(){
   {panel==='questions'&&<button className="question-drawer-scrim" aria-label={t('drawer.close')} onClick={closePanel}/>}
   {job&&toolsVisited&&<aside className="question-drawer" data-open={panel==='questions'} hidden={panel!=='questions'} inert={panel!=='questions'||undefined} aria-label={t('drawer.title')}>
    <header><h2>{t('drawer.title')}</h2><button className="icon-btn" aria-label={t('drawer.close')} onClick={closePanel}><Icon name="x"/></button></header>
-   {continuous&&<nav aria-label={t('drawer.title')}>
-    <button aria-pressed={analysisMode==='manual'} onClick={()=>setAnalysisMode('manual')}>{t('drawer.tabs.manual')}</button>
-    <button aria-pressed={analysisMode==='workflow'} onClick={()=>setAnalysisMode('workflow')}>{t('drawer.tabs.workflow')}</button>
-   </nav>}
-   <div className="drawer-body">
-    {continuous&&<div hidden={analysisMode!=='manual'}><AnalysisPanel key={job.id} projectId={job.id} request={request} authorizedFetch={authorizedFetch} seek={seek}/></div>}
-    <div hidden={analysisMode==='manual'&&continuous}>
+   {continuous&&<div role="tablist" aria-label={t('drawer.title')}>
+    <button id="qa-tab" type="button" role="tab" aria-controls="qa-panel" aria-selected={analysisMode==='manual'} onClick={()=>setAnalysisMode('manual')}>{t('drawer.tabs.manual')}</button>
+    <button id="workflow-tab" type="button" role="tab" aria-controls="workflow-panel" aria-selected={analysisMode==='workflow'} onClick={()=>setAnalysisMode('workflow')}>{t('drawer.tabs.workflow')}</button>
+   </div>}
+   {continuous&&<AnalysisPanel key={job.id} projectId={job.id} request={request} authorizedFetch={authorizedFetch}
+    onLocate={locateAnswerCitation} onOpenSettings={openSettings} destination={analysisDestination} textSource={textSource}
+    shown={analysisMode==='manual'} open={panel==='questions'}/>}
+   {(!continuous||analysisMode==='workflow')&&<div id="workflow-panel" className="drawer-body" role={continuous?'tabpanel':undefined}
+    aria-labelledby={continuous?'workflow-tab':undefined}>
      <WorkflowPanel key={job.id} job={job} value={workflowValue} destination={analysisDestination} seek={seek}/>
      {workflowValue.corrections?.view?.length>0&&<details className="accepted-corrections"><summary>{l('已接受的纠错','Accepted corrections')}</summary>
       {segments.map(segment=><p key={segment.segment_id}><CorrectionParts segment={segment} view={workflowValue.corrections.view}/></p>)}
      </details>}
-    </div>
     {['queued','running','cancelling'].includes(job.summary_status)&&<button onClick={cancelSummary}>{l('取消历史摘要任务','Cancel the summary task')}</button>}
     {job.summary?.points?.length>0&&<details><summary>{l('已保存的历史摘要','Saved summary')}</summary><UnderstandingView result={job.summary} seek={seek} scope="unknown" label={l('历史摘要','Saved summary')}/></details>}
-   </div>
+   </div>}
   </aside>}
   {job&&playTarget&&<EvidencePlayer sourceRevision={readerRevision} job={job} target={playTarget} src={source}
    track={job.exports?.includes('vtt')?fileUrl(`/api/jobs/${job.id}/export/vtt${readingLayout?.status==='ready'?'?layout=reading':''}`):undefined}

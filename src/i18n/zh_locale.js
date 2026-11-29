@@ -372,16 +372,16 @@ export default defineLocale({
     },
 
     drawer: {
-      title: '问答与审读',
+      title: '问答',
       close: '关闭面板',
-      tabs: { manual: '问答 / 摘要', workflow: '预分析与纠错' },
+      tabs: { manual: '问答', workflow: '工作流' },
       composerPlaceholder: '针对这份文档提问…',
       composerHint: 'Enter 发送 · Shift+Enter 换行',
       send: '发送',
       stop: '停止',
       thinking: '思考中…',
       emptyTitle: '随时向这份文档提问',
-      emptyBody: '每条回答都会附带原文引用，方便你一键核对。',
+      emptyBody: '回答附上关键原文，方便一键核对。',
       suggestions: [
         '这篇文章的核心主张是什么？',
         '支撑核心观点的关键依据有哪些？',

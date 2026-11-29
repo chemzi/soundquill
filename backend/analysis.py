@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 from .summary import SummaryUnavailable
 from .providers import OpenAICompatibleProvider,normalize_base_url
 from .long_analysis import AnalysisPlan,DEFAULT_INPUT_BYTES
+from .qa_analysis import QAPlan,QA_SCHEMA
 from .asr_checkpoint import atomic_json,read_json
 from .revalidation import recovery_key,revalidate_received,revalidate_received_chunk
 from .analysis_budget import DEFAULTS,budgets
@@ -30,7 +31,8 @@ from . import citation_diagnostics as diagnostics
 BUILTINS=(('analyst','分析','提炼观点、论据与联系，区分资料事实和推断。'),
           ('summary','摘要','先以一整段连贯总述串起中心思想、作者意图、主要论证和结论，意图不明直说。同次给有来源的主题/子主题及知识联系，不造关系。再列分论点和引文；仅列原文明示的行动项，不适用省略。'),
           ('review','审核','审核内容中的事实陈述、证据与结论是否一致；标出来源不足、矛盾、遗漏及需要人工核实的风险，不虚构证据或作合规认证。'),
-          ('challenge','质疑','审视论据缺口、隐含前提及不确定性，不虚构反证。'))
+          ('challenge','质疑','审视论据缺口、隐含前提及不确定性，不虚构反证。'),
+          ('qa','问答','仅依据资料简洁回答问题，附少量原文引文。'))
 ACTIVE=('queued','running','cancelling')
 MAX_INLINE_TERMINAL_BYTES=65536
 RANGES_REVALIDATION_BYTES=16*1024*1024+65536
@@ -198,11 +200,13 @@ class AnalysisService:
         if not row:raise HTTPException(404,'当前项目中没有此生成。')
         return json.loads(row[0])
     def public_document(self,project,document):
+        if document.get('pipeline_version')==7:return document.copy()
         return diagnostics.public_document(document,self.lookup(project).get('transcript'),'manual')
     def revalidation_path(self,project,document):
         key=recovery_key(document)
         return self.folder(self.project(project))/'revalidated-results'/(key+'.json') if key else None
     def with_revalidation(self,project,document):
+        if document.get('pipeline_version')==7:return self.public_document(project,document)
         if (document.get('coverage') or {}).get('mode')=='full-chunked' and document.get('state')=='failed':
             try:
                 with self.db() as con:history=[json.loads(row[0]) for row in con.execute('SELECT document FROM chat_turns WHERE project=? AND session=? AND rowid<(SELECT rowid FROM chat_turns WHERE id=?) ORDER BY rowid',(project,document['session_id'],document['generation_id']))]
@@ -226,6 +230,7 @@ class AnalysisService:
         return self.public_document(project,document)
     def diagnostic_point(self,project,identifier,point_index,call_index=None):
         document=self.raw_generation(project,identifier)
+        if document.get('pipeline_version')==7:raise HTTPException(404,'问答没有报告要点。')
         raw=None
         selected=call_index
         if selected is None and document.get('call_diagnostics'):selected=document['call_diagnostics'][-1]['call_index']
@@ -238,7 +243,9 @@ class AnalysisService:
         except IndexError:raise HTTPException(404,'原回答没有该条要点。') from None
     def revalidate(self,project,identifier):
         with self.lock:
-            raw_document=self.raw_generation(project,identifier);document=self.with_revalidation(project,raw_document);job=self.project(project)
+            raw_document=self.raw_generation(project,identifier)
+            if raw_document.get('pipeline_version')==7:raise HTTPException(409,'问答引文已在发布前核对。')
+            document=self.with_revalidation(project,raw_document);job=self.project(project)
             try:result=revalidate_received(raw_document,job['transcript'])
             except ValueError as error:raise HTTPException(409,str(error)) from None
             result['revalidated_at']=datetime.now(timezone.utc).isoformat()
@@ -279,7 +286,9 @@ class AnalysisService:
     def plan(self,job,question,template,history,detail_level='medium'):
         self.load_preferences()
         limits=budgets({**self.preferences,**self.api_config})
-        try:return AnalysisPlan(job['transcript'],question,template,history,limits['input_budget_bytes'],limits['max_output_tokens'],limits['max_output_bytes'],limits,detail_level=detail_level)
+        qa=template['id']=='qa'
+        plan_class=QAPlan if qa else AnalysisPlan
+        try:return plan_class(job['transcript'],question,template,history,limits['input_budget_bytes'],limits['max_output_tokens'],limits['max_output_bytes'],limits,pipeline_version=7 if qa else 6,detail_level=detail_level)
         except ValueError as error:raise HTTPException(400,str(error))
     def start(self,project,session,payload):
         self.session(project,session)
@@ -313,7 +322,7 @@ class AnalysisService:
                 provider.close();raise HTTPException(409,'请先确认本项目文字范围及当前API目的地；未发送内容。')
             identifier=uuid.uuid4().hex
             document=dict(project_id=project,session_id=session,turn_id=identifier,generation_id=identifier,request_id=request_id,question=question,template_snapshot=template.copy(),transcript_digest=digest,analysis_plan_digest=plan.digest,detail_level=detail_level,pipeline_version=plan.pipeline_version,model=provider.model,model_digest=getattr(provider,'model_digest',None),destination=getattr(provider,'base_url',None),state='queued',stage='waiting_gpu',coverage=coverage,result=None,error=None)
-            diagnostics.save_snapshot(document,job['transcript'])
+            if plan.result_schema!=QA_SCHEMA:diagnostics.save_snapshot(document,job['transcript'])
             run=dict(document=document,provider=provider,plan=plan,cancel=threading.Event(),seq=0,began=time.monotonic(),attempt=job.get('asr_attempt_id'))
             run['thread']=threading.Thread(target=self.work,args=(run,),daemon=True)
             try:
@@ -329,6 +338,7 @@ class AnalysisService:
     def work(self,run):
         acquired=False
         owner=self
+        qa=run['plan'].result_schema==QA_SCHEMA
         class Cancellation:
             def is_set(self):
                 if run['cancel'].is_set():return True
@@ -374,14 +384,16 @@ class AnalysisService:
                 self.emit(run,'stage',stage_name='validating',completed_units=0,total_units=1)
                 self.emit(run,'stage',stage_name='saving',completed_units=1,total_units=1)
                 run['document'].update(state='completed',stage='completed',result=result,partial_result=None)
+                if qa:run['document']['qa_diagnostics']={'dropped_citations':run['plan'].dropped_citations}
                 # Result and terminal event commit together: cancellation cannot race publication.
                 self.terminal(run,'completed',result=result)
         except Exception as error:
             with self.lock:
                 cancelled=run['cancel'].is_set() or isinstance(error,InterruptedError)
                 run['document'].update(state='cancelled' if cancelled else 'failed',stage='cancelled' if cancelled else 'failed',result=None,error='分析已取消。' if cancelled else str(error),error_code=getattr(error,'code','cancelled' if cancelled else 'analysis_failed'),retryable=getattr(error,'retryable',False),retry_after_s=getattr(error,'retry_after_s',None),http_status=getattr(error,'http_status',None))
-                partial=getattr(error,'partial_result',None) or run['document'].get('partial_result')
+                partial=None if qa else getattr(error,'partial_result',None) or run['document'].get('partial_result')
                 run['document'].update(failure_details(error,'analysis_processing'))
+                if qa:run['document']['qa_diagnostics']={'dropped_citations':run['plan'].dropped_citations}
                 if partial:run['document']['partial_result']=partial
                 self.terminal(run,run['document']['state'],error=run['document']['error'],error_code=run['document']['error_code'],retryable=run['document']['retryable'],retry_after_s=run['document']['retry_after_s'],http_status=run['document']['http_status'],partial_result=partial,discard_provisional=getattr(error,'code',None)=='credential_reflection')
         finally:
@@ -430,7 +442,10 @@ def install_analysis(app,data,lookup,folder,gpu_lock):
             if payload.get('template_version') is not None and payload['template_version']!=template['version']:raise HTTPException(409,'模板版本已变化，请刷新后预览。')
             plan=service.plan(job,text(payload.get('question'),'问题',4000),template,service.turns(project,session),payload.get('detail_level','medium'))
             from .reader_policy import transcript_budget
-            return dict(coverage=plan.coverage,budget=transcript_budget(job['transcript']),analysis_plan_digest=plan.digest,transcript_digest=hashlib.sha256(encode(job['transcript']).encode()).hexdigest(),destination=service.configuration(),sends=['all project transcript text in bounded chunks','question','template','bounded completed chat history','verified intermediate reports and original quotes'],media_uploaded=False)
+            sends=['all project transcript text in bounded chunks','question']
+            if plan.result_schema==QA_SCHEMA:sends+=['bounded completed Q&A history','bounded intermediate Q&A and verified quotes']
+            else:sends+=['template','bounded completed chat history','verified intermediate reports and original quotes']
+            return dict(coverage=plan.coverage,budget=transcript_budget(job['transcript']),analysis_plan_digest=plan.digest,transcript_digest=hashlib.sha256(encode(job['transcript']).encode()).hexdigest(),destination=service.configuration(),sends=sends,media_uploaded=False)
     app.get('/api/templates')(service.templates)
     app.post('/api/templates')(service.create_template)
     @app.patch('/api/templates/{identifier}')

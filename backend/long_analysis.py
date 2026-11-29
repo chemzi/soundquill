@@ -106,8 +106,17 @@ def original_sources(transcript):
     return sources
 
 class AnalysisPlan:
+    result_schema=None
+    history_limit=32
+
+    def history_entry(self,turn):
+        if turn['result'].get('schema')=='qa-v1':return None
+        return {'question':turn['question'],'verified_points':turn['result']['points']}
+
+    def history_budget(self,input_budget):return input_budget//4
+
     def __init__(self,transcript,question,template,history,input_budget=DEFAULT_INPUT_BYTES,max_output_tokens=DEFAULTS['max_output_tokens'],max_output_bytes=FINAL_REPORT_BYTES,limits=None,pipeline_version=6,detail_level='medium'):
-        if pipeline_version not in (3,4,5,6):raise ValueError('分析计划版本无效。')
+        if pipeline_version not in (3,4,5,6) and not (pipeline_version==7 and self.result_schema=='qa-v1'):raise ValueError('分析计划版本无效。')
         self.pipeline_version=pipeline_version
         self.detail_level=normalize_detail_level(detail_level) if pipeline_version>=5 else 'medium'
         if type(input_budget) is not int or not RANGES['input_budget_bytes'][0]<=input_budget<=RANGES['input_budget_bytes'][1]:raise ValueError('输入UTF8字节预算无效。')
@@ -125,12 +134,12 @@ class AnalysisPlan:
         if self.report_budget<300:raise ValueError('问题与模板占用过多上下文，请缩短或增加预算；未发送。')
         self.history_ids=[]
         history_base_size=size(self.message('merge',reports=[],output_bytes=self.final_report_budget))
-        completed_history=[turn for turn in history if turn.get('state')=='completed']
-        for turn in reversed(completed_history[-32:]):
-            entry={'question':turn['question'],'verified_points':turn['result']['points']}
+        completed_history=[(turn,self.history_entry(turn)) for turn in history if turn.get('state')=='completed']
+        completed_history=[(turn,entry) for turn,entry in completed_history if entry is not None]
+        for turn,entry in reversed(completed_history[-self.history_limit:]):
             trial=[entry]+self.base['history'];self.base['history']=trial
             prefix_size=size(self.message('merge',reports=[],output_bytes=self.final_report_budget))
-            if prefix_size-history_base_size>input_budget//4 or prefix_size+1200+500>input_budget:
+            if prefix_size-history_base_size>self.history_budget(input_budget) or prefix_size+1200+500>input_budget:
                 self.base['history']=trial[1:];break
             self.history_ids.insert(0,turn['generation_id'])
         self.report_budget=min(self.final_report_budget,(input_budget-size(self.message('merge',reports=[],output_bytes=self.final_report_budget))-500)//4)
@@ -162,6 +171,7 @@ class AnalysisPlan:
         if pipeline_version>=4:self.coverage.update(report_budget_policy='advisory-target',request_preflight='actual-serialized-UTF8-before-send',cost_budget='not-configured')
         if pipeline_version>=5:self.coverage.update(pipeline_version=pipeline_version,detail_level=self.detail_level)
         if pipeline_version==6:self.coverage['result_schema']=NARRATIVE_SCHEMA
+        if self.result_schema:self.coverage['result_schema']=self.result_schema
         signature={'pipeline_version':pipeline_version,'base':self.base,'chunks':self.chunks,'coverage':self.coverage,'template_version':template['version']}
         self.digest=hashlib.sha256(encode(signature).encode()).hexdigest()
         # Offsets are diagnostic metadata only: never alter prompts or old plan digests.

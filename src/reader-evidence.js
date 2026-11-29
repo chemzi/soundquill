@@ -11,9 +11,15 @@ export function readerEvidence(source,sourceId,sentenceId,endSentenceId){
  return {sourceRevision:source.revision,sourceId:unit.id,sentenceId:sentence.id,segmentId:sentence.segmentId,
   start:timed?sentence.timeStart:null,end:timed?endSentence.timeEnd:null,precision:endSentence!==sentence?'source-range':'original-segment'};
 }
-export function segmentEvidence(source,segmentId){
- const unit=source?.units?.find(u=>u.sentences.some(s=>s.segmentId===segmentId));
- const sentence=unit?.sentences.find(s=>s.segmentId===segmentId);
+export function segmentEvidence(source,segmentId,startChar){
+ const matches = sentence => {
+  if (sentence.segmentId !== segmentId) return false;
+  if (startChar === undefined) return true;
+  const [start,end] = sentence.id.slice(segmentId.length + 1).split(':').map(Number);
+  return start <= startChar && startChar < end;
+ };
+ const unit=source?.units?.find(u=>u.sentences.some(matches));
+ const sentence=unit?.sentences.find(matches);
  return sentence?readerEvidence(source,unit.id,sentence.id):null;
 }
 export function playbackTarget(target,job,sourceRevision=null){

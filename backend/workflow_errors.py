@@ -7,6 +7,7 @@ MESSAGES={
  'request_input_limit':'实际请求超过输入字节保护上限，该次请求未发送；此前已核对的分块结果保留。',
  'request_authorization_limit':'达到本轮已授权的请求次数，该次请求未发送；此前已核对的分块结果保留。',
  'invalid_analysis_structure':'模型回答结构无效，未发布结果。',
+ 'invalid_qa_answer':'问答未返回可用正文。',
  'invalid_uncertainty':'模型回答的不确定性说明无效。','missing_uncertainty':'资料不足但缺少说明。',
  'invalid_claim':'结论文字无效。','missing_citations':'结论缺少来源引用。',
  'citation_limit':'引用数量超过应用保护上限。','invalid_citation':'引用结构无效。',

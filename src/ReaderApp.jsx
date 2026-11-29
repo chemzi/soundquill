@@ -40,8 +40,8 @@ export default forwardRef(function ReaderApp({
  function recoverFrame(){if(frameSession.current?.recover()){ready.current=false;readySource.current=null;}}
  function deliverLocation(){const target=pendingLocation.current;if(!target)return false;if(target.sourceRevision!==latest.current?.source?.revision){pendingLocation.current=null;return false;}if(!post({action:'locate',...target}))return false;pendingLocation.current=null;return true;}
  useImperativeHandle(ref,()=>({
-  locateSegment(segmentId){
-   const value=segmentEvidence(latest.current?.source,segmentId);
+  locateSegment(segmentId,startChar){
+   const value=segmentEvidence(latest.current?.source,segmentId,startChar);
    if(!value)return false;
    pendingLocation.current=value;deliverLocation();return true;
   },

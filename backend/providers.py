@@ -100,6 +100,8 @@ class OpenAICompatibleProvider:
         if isinstance(value,list):return any(self._reflected(item) for item in value)
         if isinstance(value,dict):return any(self._reflected(key) or self._reflected(item) for key,item in value.items())
         return False
+    def check_output_credentials(self,value):
+        if self._reflected(value):raise AnalysisAPIError('API输出包含会话密钥，已拒绝保留或发布。','credential_reflection')
     def _pairs(self,pairs):
         if any(self._reflected(key) or self._reflected(item) for key,item in pairs):
             raise AnalysisAPIError('API输出包含会话密钥，已拒绝保留或发布。','credential_reflection')
@@ -160,7 +162,8 @@ class OpenAICompatibleProvider:
                 raise AnalysisAPIError('API回答不是完整有效JSON；保留安全草稿供查看。','invalid_output_json') from None
             diagnostics['json_parse_status']='complete'
             diagnostics['json_parse_seconds']=round(time.monotonic()-parse_started,6)
-            if self._reflected(content) or self._reflected(output):raise AnalysisAPIError('API输出包含会话密钥，已拒绝保留或发布。','credential_reflection')
+            self.check_output_credentials(content)
+            self.check_output_credentials(output)
             if cancel.is_set():raise InterruptedError()
             state['draft_guard'].finish()
             if cancel.is_set():raise InterruptedError()

@@ -48,7 +48,7 @@ def wait(service,generation):
 
 def test_template_crud_versions_and_builtin_immutable(analysis):
     _,service,client,_,_,_,_,_=analysis
-    builtins=client.get('/api/templates').json();assert [t['id'] for t in builtins]==['analyst','summary','review','challenge']
+    builtins=client.get('/api/templates').json();assert [t['id'] for t in builtins]==['analyst','summary','review','challenge','qa']
     assert client.patch('/api/templates/analyst',json={'body':'changed','expected_version':1}).status_code==403
     assert client.delete('/api/templates/analyst?expected_version=1').status_code==403
     assert client.post('/api/templates',json={'name':'','body':'x'}).status_code==400
@@ -207,3 +207,127 @@ def test_long_cloud_consent_snapshot_retry_replay_and_secret_exclusion(analysis,
     service.recover();assert service.events(ids[0],gid,2)==events[2:]
 
 def encode_for_test(value):return json.dumps(value,ensure_ascii=False)
+
+
+def qa_response(result):
+    content = result if isinstance(result,str) else json.dumps(result,ensure_ascii=False)
+    event={'choices':[{'delta':{'content':content},'finish_reason':'stop'}]}
+    return httpx.Response(200,text='data: '+json.dumps(event)+'\n\ndata: [DONE]\n\n')
+
+
+def qa_settings(analysis,monkeypatch,handler,**overrides):
+    _,service,client,*_=analysis
+    from backend.providers import OpenAICompatibleProvider
+    config={'base_url':'https://qa.invalid/v1','model':'test','api_key':'fixture-key',**overrides}
+    assert client.post('/api/settings/analysis',json=config).status_code==200
+    monkeypatch.setattr(service,'provider_factory',lambda:OpenAICompatibleProvider(**service.api_config,transport=httpx.MockTransport(handler)))
+
+
+def qa_payload(client,path,question='哪一段提到？'):
+    query={'question':question,'template_id':'qa','consent_mode':'configured'}
+    response=client.post(path+'/preview',json=query)
+    assert response.status_code==200,response.text
+    preview=response.json();assert preview['coverage']['result_schema']=='qa-v1'
+    return {**query,'request_id':uuid.uuid4().hex,'allow_text_upload':True,
+        'destination_fingerprint':preview['destination']['destination_fingerprint'],
+        'transcript_digest':preview['transcript_digest'],'analysis_plan_digest':preview['analysis_plan_digest']}
+
+
+def test_qa_reanchors_wrong_segment_and_keeps_answer(analysis,monkeypatch):
+    module,service,client,ids,*_=analysis
+    project=ids[0];job=module.lookup(project)
+    quote='就只是在前奏里有提'
+    job['transcript']={'duration':1229,'segments':[
+        {'text':'前句。'+quote+'。' if i==1228 else '旁白。','start':i,'end':i+1}
+        for i in range(1229)]}
+    module.save(job)
+    calls=[]
+    def handler(request):
+        calls.append(json.loads(request.content))
+        result={'schema':'qa-v1','answer':'这段出现在前奏里。','citations':[
+            {'segment_id':'seg000227','quote':quote},{'segment_id':'seg001229','quote':'文中没有这句话'}]}
+        return qa_response(result)
+    qa_settings(analysis,monkeypatch,handler,input_budget_bytes=262144)
+    sid=session(client,project);path=f'/api/jobs/{project}/chat/sessions/{sid}'
+    response=client.post(path+'/turns',json=qa_payload(client,path))
+    assert response.status_code==200,response.text
+    gid=response.json()['generation_id'];wait(service,gid)
+    turn=client.get(path+'/turns').json()[0]
+    assert turn['state']=='completed',turn.get('error')
+    assert turn['result']=={'schema':'qa-v1','answer':'这段出现在前奏里。','uncertainty':'','citations':[
+        {'segment_id':'seg001229','quote':quote,'start':1228,'end':1229,'start_char':3,'end_char':3+len(quote)}]}
+    assert turn['qa_diagnostics']['dropped_citations']==1
+    assert len(calls)==1 and service.events(project,gid,0)[-1]['result']==turn['result']
+    assert not any(event['type']=='delta' for event in service.events(project,gid,0))
+    other=session(client,project)
+    for context,expected in [(sid,[{'question':'哪一段提到？','answer':'这段出现在前奏里。'}]),(other,[])]:
+        path=f'/api/jobs/{project}/chat/sessions/{context}'
+        response=client.post(path+'/turns',json=qa_payload(client,path,'还有细节吗？'))
+        assert response.status_code==200,response.text
+        wait(service,response.json()['generation_id'])
+        assert json.loads(calls[-1]['messages'][1]['content'])['history']==expected
+
+
+@pytest.mark.parametrize('failure,code',[
+    ('invalid','invalid_output_json'),('empty','invalid_qa_answer'),('http','http_error'),('timeout','connection_failed'),
+    ('credential','credential_reflection'),('restored','credential_reflection'),('cancel','cancelled'),
+])
+def test_qa_failure_releases_no_draft_and_never_retries(analysis,monkeypatch,failure,code):
+    module,service,client,ids,release,entered,*_=analysis
+    job=module.lookup(ids[0]);key='test-active-key'
+    if failure=='restored':
+        job['transcript']={'duration':2,'segments':[{'text':'原文：'+key+'。'+'补充。'*1800,'start':0,'end':2}]}
+        module.save(job)
+    calls=[]
+    def handler(request):
+        calls.append(request)
+        if failure=='cancel':
+            entered.set()
+            assert release.wait(4)
+        if failure=='http':return httpx.Response(503,text='RAW_PRIVATE_FIXTURE')
+        if failure=='timeout':raise httpx.ReadTimeout('synthetic timeout')
+        if failure=='invalid':return qa_response('{"answer":"RAW_PRIVATE_FIXTURE"')
+        answer=key if failure=='credential' else 'RAW_PRIVATE_FIXTURE'
+        citations=[{'segment_id':'wrong','quote':'testactivekey'}] if failure=='restored' else []
+        return qa_response({'answer':'' if failure=='empty' else answer,'citations':citations})
+    qa_settings(analysis,monkeypatch,handler,api_key=key,input_budget_bytes=4096)
+    path=f'/api/jobs/{ids[0]}/chat/sessions/{session(client,ids[0])}'
+    response=client.post(path+'/turns',json=qa_payload(client,path))
+    assert response.status_code==200,response.text
+    gid=response.json()['generation_id'];generation=f'/api/jobs/{ids[0]}/chat/generations/{gid}'
+    if failure=='cancel':
+        assert entered.wait(2)
+        assert client.post(generation+'/cancel').status_code==200
+        release.set()
+    wait(service,gid)
+    turn=client.get(generation).json();events=service.events(ids[0],gid,0)
+    assert turn['state']==('cancelled' if failure=='cancel' else 'failed'),turn
+    assert turn['error_code']==code and events[-1]['error_code']==code
+    assert not turn.get('result') and not turn.get('partial_result') and len(calls)==1
+    assert not any(event['type']=='delta' for event in events)
+    with service.db() as db:
+        saved=''.join(row[0] for row in db.execute('SELECT document FROM chat_turns UNION ALL SELECT document FROM generation_events UNION ALL SELECT document FROM analysis_settings'))
+    assert key not in saved and 'RAW_PRIVATE_FIXTURE' not in saved
+
+
+def test_qa_requires_current_text_consent_and_large_document_confirmation(analysis,monkeypatch):
+    module,service,client,ids,*_=analysis
+    job=module.lookup(ids[0]);job['transcript']={'duration':2,'segments':[{'text':'甲'*100001,'start':0,'end':2}]};module.save(job)
+    calls=[]
+    def handler(request):
+        calls.append(request)
+        return qa_response({'answer':'资料未提及。','citations':[]})
+    qa_settings(analysis,monkeypatch,handler,allow_text_upload=False)
+    path=f'/api/jobs/{ids[0]}/chat/sessions/{session(client,ids[0])}'
+    payload=qa_payload(client,path)
+    assert client.post(path+'/turns',json={**payload,'budget_approved':True}).status_code==409
+    qa_settings(analysis,monkeypatch,handler)
+    payload=qa_payload(client,path)
+    assert client.post(path+'/turns',json=payload).status_code==428
+    for key in ('destination_fingerprint','transcript_digest','analysis_plan_digest'):
+        assert client.post(path+'/turns',json={**payload,'budget_approved':True,key:'stale'}).status_code==409
+    assert not calls
+    approved=client.post(path+'/turns',json={**payload,'budget_approved':True})
+    assert approved.status_code==200,approved.text
+    gid=approved.json()['generation_id'];wait(service,gid)
+    assert service.generation(ids[0],gid)['result']['citations']==[] and len(calls)==1

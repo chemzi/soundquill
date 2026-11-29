@@ -1,5 +1,8 @@
 """Local data and provider for the production Reader 1.3.4 browser check."""
+import json
 import math
+import subprocess
+import time
 import wave
 
 import httpx
@@ -14,6 +17,7 @@ BROKEN_AUDIO_TITLE = '损坏音轨的字幕核对.wav'
 GRID_TITLE = '花园观察记录合集.txt'
 HTTP_TITLE = '服务失败验收.txt'
 LENGTH_TITLE = '篇幅失败验收.txt'
+VIDEO_TITLE = '前奏访谈验收.mp4'
 HTTP_MARKER = '模拟服务错误。'
 LENGTH_MARKER = '模拟篇幅超限。'
 MEDIA_DURATION = 900
@@ -31,6 +35,39 @@ OBSERVATIONS = (
 
 
 class Reader134Provider(FixtureProvider):
+    requires_text_consent = True
+    model = 'synthetic-local'
+    base_url = 'https://fixture.invalid/v1'
+
+    def __init__(self, config):
+        self.config = config.copy()
+
+    def generate_stream(self, messages, cancel, delta):
+        provider = OpenAICompatibleProvider(**self.config, transport=httpx.MockTransport(self.qa_response))
+        try:
+            return provider.generate_stream(messages, cancel, delta)
+        finally:
+            provider.close()
+
+    @staticmethod
+    def qa_response(request):
+        payload = json.loads(json.loads(request.content)['messages'][-1]['content'])
+        if '等待停止' in payload['question']:
+            time.sleep(3)
+        sources = payload['sources']
+        if any('就只是在前奏里有提' in source['text'] for source in sources):
+            answer = '这句话出现在前奏里。访谈未补充更多细节。'
+            citations = [dict(segment_id='seg000001', quote='就只是在前奏里有提')]
+        else:
+            answer = ('文章的核心主张是：河岸观察要用一致的方法记录，并保留能复核的原始依据。\n\n'
+                      '观察员沿固定路线采样，先记录天气、光照和地点，再分别记录、汇总并比较结果。')
+            citations = [dict(segment_id=source['id'], quote=source['text'][:22]) for source in sources[:4]]
+            citations[0]['segment_id'] = sources[1]['id']
+        result = dict(schema='qa-v1', answer=answer, citations=citations + [dict(segment_id='seg000001', quote='没有这条引文')],
+                      uncertainty='结论限于这份观察记录。' if len(citations) > 1 else '')
+        event = dict(choices=[dict(delta=dict(content=json.dumps(result, ensure_ascii=False)), finish_reason='stop')])
+        return httpx.Response(200, text=f'data: {json.dumps(event)}\n\ndata: [DONE]\n\n')
+
     def generate(self, messages, cancel):
         content = messages[-1]['content']
         stage = wire_stage(messages)
@@ -112,5 +149,26 @@ def seed_projects(module):
         (HTTP_TITLE, HTTP_MARKER + source),
         (LENGTH_TITLE, LENGTH_MARKER + source + '\n\n' + padding),
     ):
-        module.import_transcript(dict(format='plain', name=name, text=content))
+        document = module.import_transcript(dict(format='plain', name=name, text=content))
+        if name == GRID_TITLE:
+            service = module.analysis_service
+            project = document['id']
+            session = service.create_session(project)['id']
+            point = dict(claim='历史观察认为，固定采样方法有利于复核。', attribution='author_claim',
+                         citations=[dict(segment_id='seg000001', quote=sentences[0][:12])])
+            result = dict(schema='understanding-v2', overview=dict(point_index=0), points=[point])
+            turn = dict(project_id=project, session_id=session, generation_id='old-qa-fixture', turn_id='old-qa-fixture',
+                        state='completed', question='历史观察的结论是什么？', pipeline_version=6, result=result)
+            with service.db() as db:
+                db.execute('INSERT INTO chat_turns VALUES (?,?,?,?,?,?)',
+                           (turn['generation_id'], project, session, 'old-qa-request', '{}', json.dumps(turn)))
+
+    video = module.import_transcript(dict(format='srt', name=VIDEO_TITLE,
+        text='1\n00:00:00,000 --> 00:00:04,000\n先说明背景。\n\n'
+             '2\n00:00:04,000 --> 00:00:08,000\n😀随后换了话题。就只是在前奏里有提。'))
+    destination = module.project_folder(video) / 'input.mp4'
+    subprocess.run(['ffmpeg', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=0x465d50:s=320x180:r=25',
+        '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=44100', '-t', '8', '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+        '-c:a', 'aac', '-shortest', str(destination)], check=True)
+    module.save(dict(video, extension='.mp4', input_source=dict(video['input_source'], kind='media-subtitle', language='zh')))
     return audio['id']

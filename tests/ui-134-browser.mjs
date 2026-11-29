@@ -32,7 +32,7 @@ const waiting = new Map();
 let endpoint, session, socket, requestId = 0, serverReady = false, launchError;
 
 const server = spawn(python, ['-B', 'tests/reader_app_server.py', path.join(work, 'server'),
-  port, path.resolve(dist), '--reader-134'], {windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+  port, path.resolve(dist), '--reader-134', '--unconfigured'], {windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
   env: {...process.env, PYTHONUTF8: '1'}});
 const browser = spawn(chrome, ['--headless', '--disable-gpu', '--remote-debugging-port=0',
   '--user-data-dir=' + path.join(work, 'profile'), '--disable-background-networking',
@@ -111,12 +111,69 @@ async function click(selector, doc = frame, index = 0) {
   await activatePointer(point);
 }
 
-async function press(selector, key = 'Enter', index = 0) {
-  await dom((d, selector, index) => d.querySelectorAll(selector)[index].focus(), [selector, index]);
+async function press(selector, key = 'Enter', index = 0, doc = frame) {
+  await dom((d, selector, index) => d.querySelectorAll(selector)[index].focus(), [selector, index], doc);
   const windowsVirtualKeyCode = key === 'Escape' ? 27 : 13;
   await send('Input.dispatchKeyEvent', {type:'keyDown', key, code:key, windowsVirtualKeyCode,
     ...(key === 'Enter' ? {text:'\r', unmodifiedText:'\r'} : {})});
   await send('Input.dispatchKeyEvent', {type:'keyUp', key, code:key, windowsVirtualKeyCode});
+}
+
+async function typeInto(selector, text) {
+  await dom((d, selector) => {
+    const field = d.querySelector(selector);
+    field.focus(); field.select();
+  }, [selector], 'document');
+  await send('Input.insertText', {text});
+}
+
+const drawer = '.question-drawer';
+const askBody = `${drawer} #qa-panel`;
+const firstAnswer = `${askBody} .qa-item[data-state="completed"] .qa-answer`;
+const settingsDialog = 'dialog.settings-modal[open]';
+const settingsClose = `${settingsDialog} > header button`;
+const setup = `${askBody} .qa-notice button`;
+const suggestion = `${askBody} .drawer-suggestions button`;
+const textarea = `${drawer} .composer textarea`;
+
+async function openAsk(ready = true) {
+  await click('#host-questions');
+  await until('visible Ask drawer', () => shown(`${drawer}[data-open="true"]`, 'document'));
+  await until('Ask panel visible', () => shown(askBody, 'document'));
+  if (ready) await until('ready composer', () => shown(`${textarea}:enabled`, 'document'));
+}
+
+async function saveAskSettings() {
+  await click('.settings-modal button[form=analysis-settings-form]', 'document');
+  await until('local settings save complete', () => dom(d => d.querySelector('#analysis-settings-form').getAttribute('aria-busy') === 'false'
+    && d.querySelector('#s-key')?.value === '', [], 'document'));
+  await click(settingsClose, 'document');
+}
+
+async function cleanAsk() {
+  const old = '.role-section,.role-selector,.summary-length-control,input[type=range],.analysis-more,.knowledge-pane,.understanding-view,.source-details,.answer > small';
+  assert.equal(await count(`${drawer} :is(${old})`, 'document'), 0);
+  assert.ok(await dom((d, selector) => {
+    const panel = d.querySelector(selector);
+    return panel.scrollWidth <= panel.clientWidth;
+  }, [askBody], 'document'));
+  await noOverflow();
+}
+
+async function savedQA(projectName) {
+  return evaluate(`(async () => {
+    const bootstrap = await fetch('/api/session',{method:'POST',headers:{'X-SoundQuill-Bootstrap':'1'}});
+    const {capability} = await bootstrap.json();
+    async function get(route) {
+      const response = await fetch(route,{headers:{'X-SoundQuill-Session':capability}});
+      if (!response.ok) throw Error('Local QA readback failed: ' + response.status);
+      return response.json();
+    }
+    const project = (await get('/api/jobs')).find(job=>job.name===${JSON.stringify(projectName)});
+    const base = '/api/jobs/'+project.id+'/chat/sessions';
+    const sessions = await get(base);
+    return get(base+'/'+sessions.at(-1).id+'/turns');
+  })()`);
 }
 
 async function screenshot(name) {
@@ -201,7 +258,7 @@ try {
   await send('Page.navigate', {url:base});
   await until('light Chinese home and local library', () => dom(d => d.documentElement?.dataset.theme === 'light'
     && d.documentElement.lang === 'zh-CN' && d.querySelector('.intake-stage .drop')?.checkVisibility()
-    && d.querySelectorAll('.recent-file-main').length === 5, [], 'document'));
+    && d.querySelectorAll('.recent-file-main').length === 6, [], 'document'));
   const theme = '.sidebar-footer .icon-btn:not(.lang-toggle)';
   assert.ok(await shown(`${theme} svg.i`, 'document'));
   assert.ok(await shown('.settings-trigger svg.i', 'document'));
@@ -232,6 +289,28 @@ try {
   checks.push('1180×790 Chinese light and dark home, actual settings, visible inline SVG icons');
 
   await openProject('河岸花园的四季观察.wav');
+  await openAsk(false);
+  await until('unconfigured Ask notice with settings action', () => shown(setup, 'document'));
+  assert.equal(await count(`${suggestion}:disabled`, 'document'), 3);
+  assert.ok(await shown(`${textarea}:disabled`, 'document'));
+  await click(setup, 'document');
+  await until('Ask opens real AI settings', () => shown(settingsDialog, 'document'));
+  await until('settings editable', () => shown('#s-key:required', 'document'));
+  await typeInto('#s-url', 'https://fixture.invalid/v1');
+  await typeInto('#s-model', 'synthetic-local');
+  await typeInto('#s-key', 'synthetic-test-only');
+  await click('input[name=allow_text_upload]', 'document');
+  await saveAskSettings();
+  await until('configured but sending disabled', () => dom((d, selector) => d.querySelector(selector)?.textContent.includes('开启文字发送'), [`${askBody} .qa-notice`], 'document'));
+  assert.equal(await count(`${suggestion}:disabled`, 'document'), 3);
+  await click(setup, 'document');
+  await until('existing in-memory key and unchecked consent', () => shown('#s-key:not([required])', 'document'));
+  assert.equal(await dom(d => d.querySelector('input[name=allow_text_upload]').checked, [], 'document'), false);
+  await click('input[name=allow_text_upload]', 'document');
+  await saveAskSettings();
+  await until('approved Ask suggestions', () => shown(`${suggestion}:enabled`, 'document'));
+  await click(`${drawer} > header button`, 'document');
+  checks.push('Ask opens actual settings from both unavailable states and enables suggestions after text consent');
   await until('valid analysis completed', () => dom(d => d?.querySelector('#open-analysis')?.dataset.state === 'done'));
   await click('#level-points');
   await until('points shown after the reading transition', () => dom((d, selector) =>
@@ -485,6 +564,118 @@ try {
     await until('keyboard closes failure panel', async () => !await shown('#analysis-panel'));
   }
   checks.push('Final visible HTTP 503 and 90% vs. 85% reasons are accessible by keyboard and omit provider internals');
+
+  await openProject('河岸花园的四季观察.wav');
+  await openAsk();
+  await until('ready empty Ask', () => shown(`${suggestion}:enabled`, 'document'));
+  await cleanAsk();
+  assert.equal(await dom((d, selector) => getComputedStyle(d.querySelector(`${selector} .drawer-empty`)).justifyItems, [askBody], 'document'), 'center');
+  assert.ok(await shown(`${drawer} > header button svg.i`, 'document'));
+  assert.ok(await shown(`${drawer} .composer button svg.i`, 'document'));
+  await screenshot('05-qa-drawer-empty');
+  await click(suggestion, 'document');
+  await until('grounded Ask submitted from suggestion', () => shown(firstAnswer, 'document'));
+  await cleanAsk();
+  const view = await dom((d, selector) => ({text:d.querySelector(selector).textContent,
+    citations:[...d.querySelectorAll(`${selector} .qa-citations button`)].map(button=>[button.textContent,button.title])}), [firstAnswer], 'document');
+  assert.match(view.text, /河岸观察要用一致的方法记录/);
+  assert.deepEqual(view.citations.map(item => item[0]), ['0:12–0:14','0:14–0:16','0:31–0:34','+1']);
+  assert.match(view.citations[0][1], /记录水位变化/);
+  const [persisted] = await savedQA('河岸花园的四季观察.wav');
+  assert.equal(persisted.template_snapshot.id, 'qa');
+  assert.equal(persisted.result.schema, 'qa-v1');
+  assert.equal(persisted.result.citations[0].segment_id, 'seg000001');
+  assert.equal(persisted.qa_diagnostics.dropped_citations, 1);
+  await screenshot('06-qa-drawer-chat');
+  await click(`${firstAnswer} .qa-citations button[aria-expanded=false]`, 'document');
+  assert.equal(await count(`${firstAnswer} .qa-citations button[title]`, 'document'), 4);
+  await click(`${firstAnswer} .qa-citations button[aria-expanded=true]`, 'document');
+  await click(`${firstAnswer} .qa-citations button[title]`, 'document');
+  await until('Ask highlights source and plays WAV', async () =>
+    await dom(d => d.querySelector('mark.source-selection')?.textContent.includes('记录水位变化')) &&
+    await dom(d => {const video=d.querySelector('.evidence-player video');return video && !video.paused && video.currentTime >= 12 && video.currentTime < 14;}, [], 'document'));
+  await click('.evidence-player header button', 'document');
+  assert.ok(await shown('mark.source-selection'));
+  values.qaTimedCitations = view.citations;
+
+  await openProject('前奏访谈验收.mp4');
+  await openAsk();
+  await until('video suggestion enabled', () => shown(`${suggestion}:enabled`, 'document'));
+  await click(suggestion, 'document');
+  await until('video Ask saved answer', () => shown(`${firstAnswer} .qa-citations button[title]`, 'document'));
+  const [videoTurn] = await savedQA('前奏访谈验收.mp4');
+  assert.equal(videoTurn.result.citations[0].segment_id, 'seg000002');
+  assert.equal(videoTurn.result.citations[0].start, 4);
+  assert.equal(await dom((d, selector) => d.querySelector(`${selector} button[title]`).title, [firstAnswer], 'document'), '就只是在前奏里有提');
+  await click(`${firstAnswer} .qa-citations button[title]`, 'document');
+  await until('Ask highlights the second source sentence and plays MP4 at segment start', async () =>
+    await dom(d => d.querySelector('mark.source-selection')?.textContent.trim() === '就只是在前奏里有提。') &&
+    await dom(d => {const video=d.querySelector('.evidence-player video');return video && !video.paused && video.videoWidth > 0 && video.currentTime >= 4 && video.currentTime < 6;}, [], 'document'));
+  await click('.evidence-player header button', 'document');
+  assert.ok(await shown('mark.source-selection'));
+
+  await openProject('损坏音轨的字幕核对.wav');
+  await openAsk();
+  await until('broken media suggestion enabled', () => shown(`${suggestion}:enabled`, 'document'));
+  await click(suggestion, 'document');
+  await until('QA citation for missing playback decode', () => shown(`${firstAnswer} .qa-citations button[title]`, 'document'));
+  await click(`${firstAnswer} .qa-citations button[title]`, 'document');
+  await until('QA failed audio decode retains source focus', async () =>
+    await dom(d => d.querySelector('mark.source-selection')?.textContent.includes('这条合成字幕可单独核对内容')) &&
+    await shown('.evidence-player [role=status]', 'document'));
+  await click('.evidence-player header button', 'document');
+  assert.ok(await shown('mark.source-selection'));
+
+  await openProject('花园观察记录合集.txt');
+  await openAsk();
+  await until('older SQLite answer displayed concisely', () => dom((d, selector) => d.querySelector(selector)?.textContent.includes('历史观察认为'), [firstAnswer], 'document'));
+  await cleanAsk();
+  await click(`${firstAnswer} .qa-citations button[title]`, 'document');
+  await until('plain source highlighted', () => shown('mark.source-selection'));
+  assert.equal(await count('.evidence-player', 'document'), 0);
+  checks.push('Ask suggestions, cleaned old history, one-click citations, folded evidence, WAV/MP4 playback and verified quote selection');
+
+  await openAsk();
+  await click(`${drawer} #workflow-tab`, 'document');
+  assert.ok(await shown(`${drawer} #workflow-panel`, 'document'));
+  assert.equal(await shown(`${drawer} .composer`, 'document'), false);
+  await click(`${drawer} #qa-tab`, 'document');
+  await cleanAsk();
+  const readField = () => dom((d, selector) => {
+    const field=d.querySelector(selector);
+    return {height:field.getBoundingClientRect().height, value:field.value};
+  }, [textarea], 'document');
+  const emptyHeight = (await readField()).height;
+  await typeInto(textarea, '等待停止');
+  await send('Input.dispatchKeyEvent', {type:'keyDown', key:'Enter', code:'Enter', windowsVirtualKeyCode:13, modifiers:8, text:'\r', unmodifiedText:'\r'});
+  await send('Input.dispatchKeyEvent', {type:'keyUp', key:'Enter', code:'Enter', windowsVirtualKeyCode:13, modifiers:8});
+  await send('Input.insertText', {text:'第二行'});
+  const multiline = await readField();
+  assert.match(multiline.value, /\n第二行$/);
+  assert.ok(multiline.height > emptyHeight);
+  await dom((d, selector) => d.querySelector(selector).dispatchEvent(new KeyboardEvent('keydown', {key:'Enter',isComposing:true,bubbles:true})), [textarea], 'document');
+  assert.equal(await count(`${askBody} .qa-item`, 'document'), 1);
+  await press(textarea, 'Enter', 0, 'document');
+  await until('generation starts with only one stop control', () => shown(`${askBody} .qa-thinking button`, 'document'));
+  assert.deepEqual(await readField(), {height:emptyHeight, value:''});
+  await click(`${askBody} .qa-thinking button`, 'document');
+  await until('stopped turn displayed', () => shown(`${askBody} .qa-item[data-state=cancelled]`, 'document'));
+  assert.equal((await savedQA('花园观察记录合集.txt')).at(-1).state, 'cancelled');
+  checks.push('QA textarea grows, Shift+Enter inserts a line, composing Enter does not submit, Enter resets and stopped turn persists');
+
+  await send('Page.navigate', {url:base});
+  await until('home preferences visible', () => shown(theme, 'document'));
+  await click(theme, 'document');
+  await click('.sidebar-footer .lang-toggle', 'document');
+  await until('dark English shell', () => evaluate('document.documentElement.dataset.theme === "dark" && document.documentElement.lang === "en"'));
+  await openProject('花园观察记录合集.txt');
+  await send('Emulation.setDeviceMetricsOverride', {width:900, height:690, deviceScaleFactor:1, mobile:false});
+  await openAsk();
+  await cleanAsk();
+  assert.equal(await dom(d=>d.querySelector('#qa-tab').textContent, [], 'document'), 'Ask');
+  assert.equal(await dom(d=>d.querySelector('#workflow-tab').textContent, [], 'document'), 'Workflow');
+  assert.ok(await shown(`${firstAnswer} button[title]`, 'document'));
+  checks.push('Dark English Ask at 900×690, working tabs, confirmed decode fallback and no layout overflow');
   assert.deepEqual(errors, []);
   checks.push('Zero browser console errors and uncaught page exceptions');
 } catch (error) {
