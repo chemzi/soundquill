@@ -134,7 +134,11 @@ class OpenAICompatibleProvider:
             lambda:AnalysisAPIError('API回答的JSON字符串无效，未发布结果。','invalid_output_json'))
         try:
             self.check_ready()
-            if len(json.dumps(messages,ensure_ascii=False,separators=(',',':')).encode('utf-8'))>self.input_budget_bytes:raise ValueError('实际消息超过输入字节预算，未发送。')
+            actual_bytes=len(json.dumps(messages,ensure_ascii=False,separators=(',',':')).encode('utf-8'))
+            if actual_bytes>self.input_budget_bytes:
+                error=AnalysisAPIError(f'输入超限：本次请求 {actual_bytes:,} UTF-8 字节，上限 {self.input_budget_bytes:,} 字节；尚未发送。请在“文件 → 分析服务”调整“输入 UTF-8 字节”，或缩短材料后重试。此值不是模型上下文 token 上限，也不代表自动分块。','input_budget_exceeded')
+                error.actual_input_bytes=actual_bytes;error.input_budget_bytes=self.input_budget_bytes
+                raise error
             if cancel.is_set():raise InterruptedError()
             try:content=asyncio.run(self._bounded_request(messages,cancel,state))
             except httpx.HTTPStatusError as error:

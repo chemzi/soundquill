@@ -18,7 +18,7 @@ fn main() {
     backend::isolate_trial_profile();
     let app=tauri::Builder::default()
         .setup(|app|{
-            if let Some(window)=app.get_webview_window("main"){let _=window.set_title("听见 · 阅读候选 1.2.2");}
+            if let Some(window)=app.get_webview_window("main"){let _=window.set_title("听见 · 1.3.1");}
             let owned=backend::start_desktop_backend();
             app.manage(Mutex::new(owned));
             Ok(())

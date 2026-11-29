@@ -46,3 +46,16 @@ def safe_timing(provider):
     for key,allowed in choices.items():
         if isinstance(timing.get(key),str) and timing[key] in allowed:result[key]=timing[key]
     return result
+
+
+def failure_message(error):
+    # Only format trusted numeric fields. Never expose arbitrary exceptions,
+    # provider response bodies, source text, or credentials.
+    if failure_code(error) == 'input_budget_exceeded':
+        actual = getattr(error, 'actual_input_bytes', None)
+        limit = getattr(error, 'input_budget_bytes', None)
+        if type(actual) is int and type(limit) is int and actual >= 0 and limit > 0:
+            return (f'输入超限：本次请求 {actual:,} UTF-8 字节，上限 {limit:,} 字节；尚未发送。'
+                    '请在“文件 → 分析服务”调整“输入 UTF-8 字节”，或缩短材料后重试。'
+                    '这不是模型上下文 token 上限；不会自动分块。')
+    return '分析请求失败；可重试此轮未成功项。'

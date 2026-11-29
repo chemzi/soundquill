@@ -1,5 +1,8 @@
 """Persist only fixed error categories and bounded non-secret diagnostics."""
+from .reader_diagnostics import failure_message
+
 MESSAGES={
+ 'input_budget_exceeded':'输入超过 UTF-8 字节保护上限；尚未发送。请调整输入限制或缩短材料。',
  'report_budget_exceeded':'模型报告超过回答字节保护上限，未截断或发布。',
  'request_input_limit':'实际请求超过输入字节保护上限，该次请求未发送；此前已核对的分块结果保留。',
  'request_authorization_limit':'达到本轮已授权的请求次数，该次请求未发送；此前已核对的分块结果保留。',
@@ -29,6 +32,9 @@ def failure_details(error,stage='preparation'):
     if not isinstance(selected,str) or selected not in STAGES:
         selected='provider_response' if code in ('http_error','authentication','rate_limit','connection_failed','request_timeout','inconsistent_stream') else 'output_parsing' if code in ('invalid_output_json','invalid_sse','incomplete_stream') else stage
     value={'error_code':code,'error_message':MESSAGES[code],'failure_stage':selected if selected in STAGES else 'preparation'}
+    if code=='input_budget_exceeded':
+        value['error_message']=failure_message(error)
+        value['failure_stage']='request_preflight'
     status=getattr(error,'http_status',None)
     value['http_status']=status if type(status) is int and 100<=status<=599 else None
     retry=getattr(error,'retryable',None);value['retryable']=retry if type(retry) is bool else False

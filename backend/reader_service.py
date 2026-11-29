@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from fastapi import HTTPException
 from .asr_checkpoint import atomic_json, read_json
 from .reader_contract import source_document, validate, prompt, digest, require, VERSION, PROMPT_VERSION, PIPELINE_VERSION
-from .reader_diagnostics import issue, safe_usage, failure_code, safe_timing
+from .reader_diagnostics import failure_message, issue, safe_usage, failure_code, safe_timing
 from .reader_policy import budget
 from .request_gate import RequestGate,gated
 
@@ -321,7 +321,7 @@ class ReaderService:
                         delay=getattr(e,'retry_after_s',None)
                         delay=delay if type(delay) in (int,float) and 0<=delay<=3600 else 30
                         self.cooldowns[run['fingerprint']]=max(self.cooldowns.get(run['fingerprint'],0),time.monotonic()+delay)
-                publish('failed',code=failure_code(e),message='分析请求失败；可重试此轮未成功项。',elapsedSeconds=round(time.monotonic()-began,3),attemptDiagnostics=copy.deepcopy(attempts))
+                publish('failed',code=failure_code(e),message=failure_message(e),elapsedSeconds=round(time.monotonic()-began,3),attemptDiagnostics=copy.deepcopy(attempts))
                 self.observe_finish(token,'failed')
             return None
         finally:

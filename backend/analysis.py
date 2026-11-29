@@ -22,7 +22,7 @@ from .asr_checkpoint import atomic_json,read_json
 from .revalidation import recovery_key,revalidate_received,revalidate_received_chunk
 from .analysis_budget import DEFAULTS,budgets
 from .workflow_errors import failure_details
-from .analysis_preferences import merge_resource_overrides,describe_resource_limits
+from .analysis_preferences import merge_resource_overrides,describe_resource_limits,migrate_input_budget,INPUT_BUDGET_MIGRATION_VERSION
 from .request_gate import RequestGate,gated
 from .understanding_schema import normalize_detail_level
 from . import citation_diagnostics as diagnostics
@@ -53,7 +53,10 @@ class AnalysisService:
         root=str(self.data().resolve())
         if self.preferences_root==root:return
         with self.db() as con:row=con.execute('SELECT document FROM analysis_settings WHERE id=1').fetchone()
-        self.preferences=json.loads(row[0]) if row else {}
+        saved=json.loads(row[0]) if row else {}
+        self.preferences=migrate_input_budget(saved)
+        if self.preferences!=saved:
+            with self.db() as con:con.execute('INSERT OR REPLACE INTO analysis_settings VALUES (1,?)',(encode(self.preferences),))
         self.api_config={};self.approved_destination=None;self.preferences_root=root
         self.authorization_generation+=1
         self.external_observation=None
@@ -102,7 +105,7 @@ class AnalysisService:
         finally:provider.close()
         with self.lock:
             self.api_config=dict(base_url=provider.base_url,model=provider.model,api_key=key,**limits)
-            self.preferences=dict(base_url=provider.base_url,model=provider.model,**overrides,**behavior)
+            self.preferences=dict(base_url=provider.base_url,model=provider.model,input_budget_migration_version=INPUT_BUDGET_MIGRATION_VERSION,**overrides,**behavior)
             with self.db() as con:con.execute('INSERT OR REPLACE INTO analysis_settings VALUES (1,?)',(encode(self.preferences),))
             if payload.get('allow_text_upload',True) is True:self.approved_destination=provider.fingerprint
             elif payload.get('allow_text_upload') is False or not same_destination:self.approved_destination=None
