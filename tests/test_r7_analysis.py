@@ -133,7 +133,9 @@ def test_budget_persistence_request_payload_and_destination_scoped_setup_consent
     assert service.generation(ids[0],gid)['state']=='completed'
     assert seen[0]['max_tokens']==49152 and len(service.generation(ids[0],gid)['result']['points'][0]['claim'])>64000
     changed=client.post('/api/settings/analysis',json={'base_url':'https://other.invalid/v1','model':'mock','api_key':KEY,**limits}).json()
-    assert not changed['text_upload_approved']
+    assert changed['text_upload_approved'] and changed['destination_fingerprint']!=config['destination_fingerprint']
+    stale=submit(client,ids[0],sid,**payload)
+    assert stale.status_code==409 and len(seen)==1
 
 def test_failed_later_map_retains_verified_earlier_chunks(analysis,monkeypatch):
     module,service,client,ids,*_=analysis

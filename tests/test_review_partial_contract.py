@@ -97,7 +97,9 @@ def test_eight_large_map_results_are_referenced_by_small_failed_terminal(analysi
             source=payload['sources'][0]
             return {'points':[{'claim':'a'*59000,'citations':[{'segment_id':source['id'],'quote':source['text'][:5]}]}],'uncertainty':''}
     monkeypatch.setattr(service,'provider_factory',Large)
-    sid=session(client,ids[0]);gid=submit(client,ids[0],sid).json()['generation_id'];wait(service,gid)
+    sid=session(client,ids[0]);response=submit(client,ids[0],sid,budget_approved=True)
+    assert response.status_code==200,response.text
+    gid=response.json()['generation_id'];wait(service,gid)
     document=service.generation(ids[0],gid);event=service.events(ids[0],gid,0)[-1]
     assert document['state']=='failed' and document['result'] is None
     assert document['partial_result']['completed_source_chunks']==8

@@ -57,6 +57,7 @@ def test_proxy_can_be_cancelled_after_asr_completed_without_changing_success(tmp
     job={'id':'done','folder':folder,'storage_root':str(folder.parent),'extension':'.wav','state':'completed',
          'stage':'completed','exports':['txt'],'transcript':{'text':'保留'},'lock':threading.Lock(),'cancel_event':threading.Event()}
     monkeypatch.setattr(app,'jobs',{'done':job})
+    app.save(job)
     try:
         service.start(folder,folder/'missing',{'streams':[{'index':0,'codec_type':'audio','bit_rate':'900000'}]},
                       {'strategy':{'stream_index':0}},folder/'missing')

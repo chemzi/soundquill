@@ -1,23 +1,21 @@
-import asyncio,json,threading,time
+import asyncio,json,threading
 import httpx,pytest
 from backend.providers import OpenAICompatibleProvider,AnalysisAPIError
 from test_analysis import analysis,session,submit,wait
 from test_provider_safety import configure,approve,sse,KEY
 
-def test_first_safe_json_fragment_arrives_before_delayed_remainder():
+def test_first_safe_json_fragment_arrives_before_remainder():
     first='{"points":[],"uncertainty":';last='"资料不足。"}'
-    seen=[];times=[];start=time.monotonic()
+    seen=[]
     class Bytes(httpx.AsyncByteStream):
         async def __aiter__(self):
             yield sse([first],finish=False).split('data: [DONE]')[0].encode()
-            assert seen and time.monotonic()-start<.2
-            await asyncio.sleep(.25)
+            assert ''.join(seen)==first
             yield sse([last]).encode()
     provider=OpenAICompatibleProvider('https://example.invalid/v1','mock',KEY,transport=httpx.MockTransport(lambda req:httpx.Response(200,stream=Bytes())))
     try:
-        output=provider.generate_stream([],threading.Event(),lambda s:(seen.append(s),times.append(time.monotonic()-start)))
+        output=provider.generate_stream([],threading.Event(),seen.append)
         assert ''.join(seen)==first+last and output['points']==[]
-        assert times[0]<.2 and times[-1]>=.25
     finally:provider.close()
 
 def test_large_utf8_string_is_checked_then_emitted_as_bounded_fragments():

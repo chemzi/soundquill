@@ -2,6 +2,7 @@
 import copy,json,threading
 import pytest
 from backend import citation_diagnostics as d
+from backend.analysis_preferences import INPUT_BUDGET_MIGRATION_VERSION
 from backend.long_analysis import AnalysisPlan,original_sources
 from backend.summary import SummaryValidationError
 from test_analysis import analysis,session,submit,wait
@@ -158,7 +159,11 @@ def test_explicit_resource_overrides_survive_unrelated_save_and_blank_removes_on
     third=service.configure({'base_url':'https://example.invalid/v1','model':'fixture','input_budget_bytes':None})
     assert third['resource_overrides']=={} and third['max_output_tokens'] is None
     with service.db() as con:stored=json.loads(con.execute('SELECT document FROM analysis_settings WHERE id=1').fetchone()[0])
-    assert set(stored)=={'base_url','model'}
+    assert stored=={
+        'base_url':'https://example.invalid/v1','model':'fixture',
+        'input_budget_migration_version':INPUT_BUDGET_MIGRATION_VERSION,
+        **{key:first[key] for key in ('auto_start','preanalysis','deep_thinking','reader_concurrency','adaptive_concurrency')},
+    }
 
 def test_workflow_public_and_point_http_use_historical_snapshot_without_new_calls(workflow,analysis,monkeypatch):
     w,module,identifier,current,calls,payload,complete,*_=workflow

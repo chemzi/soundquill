@@ -269,18 +269,23 @@ def test_real_synthetic_owned_tree_remains_unconfirmed_on_cancel_or_stall(tmp_pa
     import ctypes
     import time
     module=importlib.import_module('backend.app')
-    script=tmp_path/'synthetic_tree.py';pidfile=tmp_path/'child.json'
+    script=tmp_path/'synthetic_tree.py';pidfile=tmp_path/'child.json';exit_signal=tmp_path/'allow-exit'
     script.write_text("import json,subprocess,sys,time\n"
-        "child=subprocess.Popen([sys.executable,'-B','-c','import time;time.sleep(8)'],creationflags=subprocess.CREATE_NO_WINDOW)\n"
+        "code='import sys,time;from pathlib import Path;deadline=time.monotonic()+20\\nwhile not Path(sys.argv[1]).exists() and time.monotonic()<deadline:time.sleep(.02)'\n"
+        "child=subprocess.Popen([sys.executable,'-B','-c',code,sys.argv[2]],creationflags=subprocess.CREATE_NO_WINDOW)\n"
         "with open(sys.argv[1],'w') as target:json.dump({'pid':child.pid},target)\n"
-        "child.wait(timeout=12)\n",encoding='utf-8')
-    job={'folder':tmp_path,'lock':threading.RLock(),'cancel_event':threading.Event(),'asr_attempt_id':'owned'}
+        "child.wait(timeout=25)\n",encoding='utf-8')
+    job={'id':'synthetic-tree','folder':tmp_path,'lock':threading.RLock(),'cancel_event':threading.Event(),'asr_attempt_id':'owned'}
     cp.atomic_json(tmp_path/'asr_attempt.json',{'attempt_id':'owned'})
     watchdog=module.ProgressWatchdog
     monkeypatch.setattr(module,'ProgressWatchdog',lambda now,attempt:watchdog(now,attempt,startup_seconds=3))
-    failures=[]
+    failures=[];stop_calls=[]
+    def refuse(command,**kwargs):
+        stop_calls.append(command)
+        return types.SimpleNamespace(returncode=1,stdout=b'',stderr=b'Access is denied.')
+    monkeypatch.setattr(module.subprocess,'run',refuse)
     def run():
-        try:module.run_process(job,[sys.executable,'-B',str(script),str(pidfile)],'transcribing',None,persist=lambda j:None)
+        try:module.run_process(job,[sys.executable,'-B',str(script),str(pidfile),str(exit_signal)],'transcribing',None)
         except RuntimeError as error:failures.append(error)
     thread=threading.Thread(target=run);thread.start()
     try:
@@ -302,17 +307,20 @@ def test_real_synthetic_owned_tree_remains_unconfirmed_on_cancel_or_stall(tmp_pa
             thread.join(8)
             assert not thread.is_alive() and job['process'] is not None
             assert len(failures)==1 and ('请求取消' if mode=='cancel' else '转写超时') in str(failures[0])
+            assert stop_calls==[['taskkill','/PID',str(job['process'].pid),'/T','/F']]
             assert module.asr_blocked()
-            # Controlled fixture exits itself; no forbidden cleanup API.
-            assert kernel.WaitForSingleObject(handle,12000)==0
+            assert kernel.WaitForSingleObject(handle,0)==258
         finally:kernel.CloseHandle(handle)
         assert not cp.active_attempt(tmp_path,'owned')
     finally:
         job['cancel_event'].set()
+        exit_signal.touch()
         thread.join(5)
         if job.get('process'):
-            job['process'].wait(timeout=12)
-            job['process']._soundquill_observer.close()
+            process=job['process'];observer=process._soundquill_observer
+            assert observer.wait_observed(12)['tree_complete']
+            observer.close()
+            process.close_owned()
 
 
 @pytest.mark.skipif(cp.os.name!='nt',reason='Windows taskkill refusal boundary')

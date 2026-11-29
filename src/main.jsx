@@ -139,7 +139,7 @@ function App(){
 </section>}
   </aside>
   <main>
-  {!continuous&&<header className="app-toolbar"><span>{health?.build_commit&&<small title={health.build_commit}>阅读版 {health.build_commit.slice(0,7)} · </small>}听见</span><span className="chip">{engineStatusText(health)}</span></header>}
+  {!continuous&&<header className="app-toolbar"><span>{health?.build_commit&&<small title={health.build_commit}>阅读版 {health.build_commit.slice(0,7)} · </small>}听见</span><span className="chip" aria-label="本地引擎配置状态" title="仅表示引擎配置检查结果；是否允许转写以任务安全状态为准。">{engineStatusText(health)}</span></header>}
   {(error||!continuous&&importKind==='media'&&health&&!health.ready)&&<div className="alert" role="alert">{error||health.error}{error&&<button className="text-action" onClick={()=>setError('')}>收起提示</button>}{health&&!health.ready&&<><p>{health.service_ready?'文字服务已连接，可导入字幕/文本并配置在线分析。本地转写暂不可用。':'本地服务尚未连接，请检查启动状态。'} 重新检测不会发送分析文字。</p><button className="select" disabled={checking||busy} onClick={recheckEngine}>{checking?'正在重新检测…':'重新检测本地转写'}</button></>}</div>}
   {fileNotice&&<div className="export-feedback" role="status">{fileNotice}<button className="text-action" onClick={()=>setFileNotice('')}>关闭</button></div>}
   {saveStatus&&<div className={`export-feedback ${saveStatus.status}`} role={saveStatus.status==='error'?'alert':'status'}>{saveStatus.status==='saving'?'正在保存…':saveStatus.status==='saved'?<><span>已保存</span><span className="export-feedback-path">{saveStatus.path}</span><button className="select" onClick={revealExport}>打开文件夹</button></>:saveStatus.message}</div>}

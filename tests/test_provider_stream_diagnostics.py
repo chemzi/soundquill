@@ -298,7 +298,8 @@ def test_diagnostics_reset_between_calls_and_preflight_failures():
         assert all(request['max_tokens']==512 for request in calls)
         second=copy.deepcopy(caught.value.last_response_diagnostics)
         value.input_budget_bytes=1
-        with pytest.raises(ValueError) as preflight:value.generate([{'role':'user','content':'synthetic'}],threading.Event())
+        with pytest.raises(AnalysisAPIError) as preflight:value.generate([{'role':'user','content':'synthetic'}],threading.Event())
+        assert preflight.value.code=='input_budget_exceeded'
         assert preflight.value.last_response_diagnostics['transport_end']=='not_started'
         assert preflight.value.last_response_diagnostics['model_finish_reason'] is None
         assert preflight.value.last_response_diagnostics['request']=={'max_tokens_sent':False,'max_tokens':None}

@@ -41,9 +41,11 @@ def test_legacy_preserve_explicit_clear_reload_and_provider_switch(analysis):
     _,service,client,*_=analysis
     endpoint={'base_url':'https://example.invalid/v1','model':'synthetic','api_key':'SYNTHETIC-ONLY-abcdefghijk'}
     assert client.post('/api/settings/analysis',json={**endpoint,'max_output_tokens':32768}).json()['max_output_tokens']==32768
-    assert client.post('/api/settings/analysis',json=endpoint).json()['max_output_tokens']==32768
+    previous=client.post('/api/settings/analysis',json=endpoint).json()
+    assert previous['max_output_tokens']==32768
     switched=client.post('/api/settings/analysis',json={**endpoint,'base_url':'https://other.invalid/v1'}).json()
-    assert switched['max_output_tokens']==32768 and not switched['text_upload_approved']
+    assert switched['max_output_tokens']==32768 and switched['text_upload_approved']
+    assert switched['destination_fingerprint']!=previous['destination_fingerprint']
     assert client.post('/api/settings/analysis',json={**endpoint,'max_output_tokens':None}).json()['max_output_tokens'] is None
     reopened=AnalysisService(service.data,service.lookup,service.folder,service.gpu_lock)
     assert reopened.configuration()['max_output_tokens'] is None

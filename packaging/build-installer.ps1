@@ -24,7 +24,9 @@ Copy-Item -LiteralPath (Join-Path $root 'dist') -Destination $shadow -Recurse -F
 $resources=@{'../../frozen/soundquill-backend/_internal/'='_internal/';'../../third-party-notices/'='third-party-notices/'}
 $settings=@{build=@{beforeBuildCommand='';beforeDevCommand='';frontendDist='../dist'};bundle=@{active=$true;useLocalToolsDir=$true;targets=@('nsis');externalBin=@('../../sidecar/soundquill-backend');resources=$resources;windows=@{webviewInstallMode=@{type='skip'};nsis=@{installMode='currentUser';languages=@('SimpChinese','English')}}}}
 $configFile=Join-Path $BuildRoot 'tauri-installer.json'
-$settings | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $configFile -Encoding utf8NoBOM
+$configPath=$ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($configFile)
+$configJson=$settings | ConvertTo-Json -Depth 8
+[System.IO.File]::WriteAllText($configPath, $configJson + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 $env:CARGO_HOME=Join-Path $BuildRoot 'cargo-home'
 $env:CARGO_TARGET_DIR=Join-Path $BuildRoot 'tauri-target'
 $env:CARGO_NET_OFFLINE='true'
