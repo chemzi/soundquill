@@ -1,5 +1,6 @@
 import React,{useEffect,useLayoutEffect,useId,useMemo,useRef,useState} from 'react';
 import AnalysisContent from './AnalysisContent.js';
+import Icon from './Icon.js';
 import {buildUnderstandingModel,shortExcerpt} from './understanding-model.js';
 import {attributionLabel,buildKnowledgeModel} from './knowledge-model.js';
 import SynthesisOverview from './SynthesisOverview.js';
@@ -65,7 +66,7 @@ export default function UnderstandingView({result,seek,scope='full',label,diagno
     h('ol',null,...navigation.slice(0,pointLimit).map(item=>h('li',{key:item.id},h('button',{type:'button',className:'understanding-index-item','aria-current':point.id===item.id?'true':undefined,'aria-controls':`${viewId}-detail`,onClick:()=>choose(item.id)},
      h('span',{className:'understanding-index-number','aria-hidden':true},String(item.number).padStart(2,'0')),
      h('span',{className:'understanding-index-text'},h('strong',null,h(SourceReferenceText,{text:item.title})),h('small',null,item.timeLabel,item.fallback?b(' · 原句节选',' · Source excerpt'):'')),
-     h('span',{className:'understanding-index-arrow','aria-hidden':true},'→'))))),
+     h(Icon,{name:'jump',className:'understanding-index-arrow'}))))),
     navigation.length>pointLimit&&h('button',{type:'button',className:'understanding-more',onClick:()=>setPointLimit(value=>value+POINT_PAGE)},b(`再显示 ${Math.min(POINT_PAGE,navigation.length-pointLimit)} 个要点`,`Show ${Math.min(POINT_PAGE,navigation.length-pointLimit)} more points`),h('span',null,b(`还有 ${navigation.length-pointLimit} 个`,`${navigation.length-pointLimit} remaining`)))),
    readingDepth!=='overview'&&h('div',{className:'understanding-body'},
     h('article',{ref:detail,id:`${viewId}-detail`,className:'understanding-point','data-reading-anchor':point.id,'data-reading-point':point.id,tabIndex:-1,'aria-label':b(`关键观点 ${point.number}`,`Key point ${point.number}`)},
@@ -78,7 +79,7 @@ export default function UnderstandingView({result,seek,scope='full',label,diagno
      sourceCount>0?h(React.Fragment,null,
       h('ol',{className:'understanding-sources'},...point.citations.slice(0,sourceLimit).map(source=>h('li',{key:source.index,'data-reading-anchor':`${point.id}:citation:${source.segmentId??source.index}:${source.index}`,'data-reading-point':point.id},
        h('figure',null,h(SourceQuote,{quote:source.quote}),h('figcaption',null,
-        source.target!==null&&typeof seek==='function'?h('button',{type:'button',className:'citation understanding-citation',title:locatorLabel(source.original),onClick:()=>seek(source.segmentId??source.target)},source.timeLabel?b(`${source.timeLabel} 定位原文`,`${source.timeLabel} · Jump to source`):b(`${locatorLabel(source.original)} · 定位`,`${locatorLabel(source.original)} · Jump to source`),h('span',{'aria-hidden':true},' ↗')):h('span',{className:'understanding-source-missing'},b('暂无可定位位置','Source position unavailable')),
+        source.target!==null&&typeof seek==='function'?h('button',{type:'button',className:'citation understanding-citation',title:locatorLabel(source.original),onClick:()=>seek(source.segmentId??source.target)},source.timeLabel?b(`${source.timeLabel} 定位原文`,`${source.timeLabel} · Jump to source`):b(`${locatorLabel(source.original)} · 定位`,`${locatorLabel(source.original)} · Jump to source`),h(Icon,{name:'jump'})):h('span',{className:'understanding-source-missing'},b('暂无可定位位置','Source position unavailable')),
         h('small',null,b(`引用 ${source.index+1}`,`Citation ${source.index+1}`))))))),
       sourceCount>sourceLimit&&h('button',{type:'button',className:'understanding-more',onClick:()=>setSourceLimit(value=>value+SOURCE_PAGE)},b(`再显示 ${Math.min(SOURCE_PAGE,sourceCount-sourceLimit)} 条引用`,`Show ${Math.min(SOURCE_PAGE,sourceCount-sourceLimit)} more citations`),h('span',null,b(`还有 ${sourceCount-sourceLimit} 条`,`${sourceCount-sourceLimit} remaining`)))):h('p',{className:'understanding-source-missing'},b('此要点未附可定位来源。','This point has no saved source position.'))))),
   model.uncertainty&&h('section',{className:'understanding-uncertainty','aria-label':b('待核对与限制','Uncertainty and limitations')},h('h4',null,b('待核对与限制','Uncertainty and limitations')),h(AnalysisContent,{text:model.uncertainty})),

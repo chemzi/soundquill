@@ -2,10 +2,10 @@
 let topicMotionFrame=null,topicMotionEpoch=0,topicMotionItems=[],topicReadingBookmark=null,topicMotionFocus=null;
 const topicMotionLog=[];
 let settledMapPositions=new Map();
-function rememberMapPositions(){if(view!=='map')return;settledMapPositions=new Map([...document.querySelectorAll('#map-tree button[id],#map-tree summary')].filter(el=>el.getClientRects().length).map(el=>[el.id||el.parentElement.id,captureMapAnchor(el)]));}
+function rememberMapPositions(){if(view!=='map')return;settledMapPositions=new Map([...document.querySelectorAll('#map-tree button[id]')].filter(el=>el.getClientRects().length).map(el=>[el.id,captureMapAnchor(el)]));}
 function topicSurface(id){
  if(view==='topics')return $('card-'+id);
- if(view==='map')return (id===current&&selectedClaim&&$('node-'+selectedClaim)?.getClientRects().length)?$('node-'+selectedClaim).closest('.map-claim'):$('map-'+id);
+ if(view==='map')return (id===current&&selectedClaim&&$('node-'+selectedClaim)?.getClientRects().length)?$('node-'+selectedClaim):mapTopic(id);
  return id===current&&selectedClaim&&level==='points'?$(selectedClaim):$(id);
 }
 function stableReadingPosition(){return !userScroll&&settledReadingPosition?.unitId===current?{...settledReadingPosition}:captureMorphPosition();}
@@ -50,8 +50,8 @@ function transitionTopicView(commit){
 const originalSwitchLevel=switchLevel,originalBack=back;
 let lastMapSnapshot=null;
 function restoreTopicSnapshot(s){
- closeDrawer();sourceFocus=s.sourceFocus||null;level=s.level;view=s.view;current=s.current;selectedClaim=s.selectedClaim;quotes=new Set(s.quotes);localFull=new Set(s.localFull);mapCursor=s.mapCursor;collapsedMapAnchor=s.collapsedMapAnchor;
- if(s.mapOpen)document.querySelectorAll('.map-sub').forEach(el=>el.open=s.mapOpen.includes(el.id));sync();
+ closeDrawer();sourceFocus=s.sourceFocus||null;level=s.level;view=s.view;current=s.current;selectedClaim=s.selectedClaim;mapCursor=s.mapCursor;collapsedMapAnchor=s.collapsedMapAnchor;
+ mapClosed=new Set(s.mapClosed);sync();
  if(view==='reading'){const restored=restoreContentAnchor(canvas(),s.anchor,viewport(),scrollDelta);if(restored?.precision!=='character'&&s.morph)restoreMorphPosition(s.morph);rememberReadingPosition();}
  else if(view==='map')restoreMapAnchor(s.mapAnchor,{focus:false});
  else if(Number.isFinite(s.cardTop))scrollDelta($('card-'+current).getBoundingClientRect().top-s.cardTop);
@@ -60,7 +60,7 @@ function restoreTopicSnapshot(s){
 }
 function navigateView(destination,next=level,id=current,claim=selectedClaim,trigger=null){
  if(destination===view&&id===current&&next===level&&claim===selectedClaim)return;
- if(view==='map'&&trigger&&!trigger.closest('.map-sub'))trigger=$(mapCursor)||$('node-'+claim);
+ if(view==='map'&&trigger&&!trigger.closest('[data-map-topic]'))trigger=$(mapCursor)||$('node-'+claim);
  finishReadingMotion();const saved=topicSnapshot();
  if(view==='map'){if(trigger){saved.mapAnchor=(!userScroll&&settledMapPositions.get(trigger.id))||captureMapAnchor(trigger);saved.current=id;saved.selectedClaim=claim;sourceFocus=null;saved.focus=trigger.id;saved.mapCursor=trigger.id;}lastMapSnapshot=saved;document.body.dataset.mapDeparture=JSON.stringify(saved.mapAnchor);}
  if(view==='topics'){saved.current=id;saved.focus='card-'+id;saved.cardTop=$('card-'+id).getBoundingClientRect().top;}
@@ -68,16 +68,20 @@ function navigateView(destination,next=level,id=current,claim=selectedClaim,trig
  history.push(saved);current=id;selectedClaim=claim;sourceFocus=null;
  const targetY=saved.view==='map'&&saved.mapAnchor?viewport().top+saved.mapAnchor.screenFraction*viewport().height:saved.view==='topics'?saved.cardTop:saved.morph?viewport().top+saved.morph.screenFraction*viewport().height:viewport().top+24;
  transitionTopicView(()=>{
-  view=destination;level=next;closeDrawer();$('map-source-note').hidden=true;sync();
+  view=destination;level=next;closeDrawer();hoveredLeaf=focusedLeaf=null;sync();
   if(view==='map'){
-   if(lastMapSnapshot?.current===id){document.querySelectorAll('.map-sub').forEach(el=>el.open=lastMapSnapshot.mapOpen.includes(el.id));sync();restoreMapAnchor(lastMapSnapshot.mapAnchor,{focus:false});}
-   else{$('map-'+id).open=true;const el=claim?$('node-'+claim):$('map-'+id).querySelector('summary');mapCursor=el.id;restoreMapAnchor({elementId:el.id||null,topicId:id,claimId:claim,screenFraction:(targetY-viewport().top)/viewport().height},{focus:false});}
+   if(lastMapSnapshot?.current===id){mapClosed=new Set(lastMapSnapshot.mapClosed);sync();restoreMapAnchor(lastMapSnapshot.mapAnchor,{focus:false});}
+   else{
+    mapClosed.delete(id);sync();
+    const el=(claim&&$('node-'+claim))||mapTopic(id);mapCursor=el.id;
+    if(topics.length>1)restoreMapAnchor({elementId:el.id,topicId:id,claimId:claim,screenFraction:(targetY-viewport().top)/viewport().height},{focus:false});
+   }
   }else if(view==='topics'){const card=$('card-'+id),r=card.getBoundingClientRect();scrollDelta(r.top-Math.max(viewport().top+16,Math.min(targetY,innerHeight-r.height-24)));}
   else{
-   if(trigger&&claim){localFull.delete(id);sync();const el=next==='points'?$(claim).querySelector('[data-reader-part]'):$(id).querySelector('.reading-level:not([hidden]) [data-reader-part]');scrollDelta(el.getBoundingClientRect().top-Math.max(viewport().top+24,Math.min(targetY,innerHeight*.65)));}
+   if(trigger&&claim){const el=next==='points'?$(claim):$(id);scrollDelta(el.getBoundingClientRect().top-Math.max(viewport().top+24,Math.min(targetY,innerHeight*.65)));}
    else if(topicReadingBookmark?.current===id&&topicReadingBookmark.morph)restoreMorphPosition(topicReadingBookmark.morph);
-   else{const el=$(id).querySelector('.reading-level:not([hidden]) [data-reader-part]');scrollDelta(el.getBoundingClientRect().top-Math.max(viewport().top+24,Math.min(targetY,innerHeight*.45)));}
-   rememberReadingPosition();$(id).focus({preventScroll:true});
+   else{const el=$(id).querySelector('.reading-level:not([hidden]) [data-reader-part]')||$(id);scrollDelta(el.getBoundingClientRect().top-Math.max(viewport().top+24,Math.min(targetY,innerHeight*.45)));}
+   rememberReadingPosition();(next==='points'&&claim?$(claim):$(id)).focus({preventScroll:true});
   }
  });
 }
@@ -86,8 +90,6 @@ switchLevel=function(next){
  if(view!=='reading'){navigateView('reading',next);return;}
  finishTopicMotion();originalSwitchLevel(next);
 };
-showMap=function(){if(view!=='map')navigateView('map','points');};
-go=function(id,next=level,claim=null,trigger=null){if(view!=='reading'){navigateView('reading',next==='topics'?'concise':next,id,claim,trigger);return;}finishReadingMotion();history.push(topicSnapshot());userScroll=false;closeDrawer();current=id;level=next==='topics'?'concise':next;selectedClaim=claim;sourceFocus=null;localFull.delete(id);sync();(claim&&next==='points'?$(claim):$(id)).scrollIntoView({block:'start',behavior:'instant'});$(id).focus({preventScroll:true});rememberReadingPosition();};
 back=function(){const s=history.at(-1);if(s&&view!==s.view){finishReadingMotion();if(view==='map')lastMapSnapshot=topicSnapshot();history.pop();transitionTopicView(()=>restoreTopicSnapshot(s));return;}finishTopicMotion();originalBack();};
 $('open-map').onclick=$('side-map').onclick=showMap;
 $('back').onclick=back;
@@ -95,7 +97,7 @@ const originalMapDesign=setMapDesign,originalFoldMap=foldMap;
 setMapDesign=function(next){finishReadingMotion();originalMapDesign(next);rememberMapPositions();};$('map-design-a').onclick=()=>setMapDesign('a');$('map-design-b').onclick=()=>setMapDesign('b');
 foldMap=function(expand){finishReadingMotion();originalFoldMap(expand);rememberMapPositions();};
 window.addEventListener('scroll',()=>{if(view==='map'&&userScroll&&!busy)rememberMapPositions();},{passive:true});
-document.addEventListener('toggle',e=>{if(e.target.matches?.('#map-tree .map-sub'))rememberMapPositions();},true);
+$('map-tree').addEventListener('scroll',()=>{if(view==='map'&&!busy)rememberMapPositions();},{passive:true});
 
 document.addEventListener('wheel',()=>finishTopicMotion('wheel'),{passive:true});document.addEventListener('touchstart',()=>finishTopicMotion('touch'),{passive:true});window.addEventListener('resize',()=>finishTopicMotion('resize'));
 document.addEventListener('keydown',e=>{if(['Escape','ArrowDown','ArrowUp','PageDown','PageUp','Home','End'].includes(e.key))finishTopicMotion('keyboard');});

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import React from 'react';
+import Icon from '../src/Icon.js';
 import {renderToStaticMarkup} from 'react-dom/server';
 import AnalysisContent from '../src/AnalysisContent.js';
 import {buildUnderstandingModel,shortExcerpt} from '../src/understanding-model.js';
@@ -26,7 +27,7 @@ function harness(result){
  const useState=initial=>{const at=cursor++;if(!(at in slots))slots[at]=initial;return [slots[at],value=>{slots[at]=typeof value==='function'?value(slots[at]):value;}];};
  const useRef=initial=>{const at=cursor++;return slots[at]??={current:initial};};
  const useLayoutEffect=effect=>effects.push(effect);
- const dependencies={React,b:bilingual,t,useState,useRef,useId:()=> 'reader-test',useMemo:fn=>fn(),useEffect:()=>{},useLayoutEffect,AnalysisContent,buildUnderstandingModel,shortExcerpt,attributionLabel,buildKnowledgeModel,readingNavigation,captureReadingAnchor,restoreReadingAnchor,SynthesisOverview,KnowledgeMap,KnowledgePortal,useKnowledgePane:()=>null,SourceReferenceText,useSourceLocatorLabel:()=>()=> '原文'};
+ const dependencies={React,Icon,b:bilingual,t,useState,useRef,useId:()=> 'reader-test',useMemo:fn=>fn(),useEffect:()=>{},useLayoutEffect,AnalysisContent,buildUnderstandingModel,shortExcerpt,attributionLabel,buildKnowledgeModel,readingNavigation,captureReadingAnchor,restoreReadingAnchor,SynthesisOverview,KnowledgeMap,KnowledgePortal,useKnowledgePane:()=>null,SourceReferenceText,useSourceLocatorLabel:()=>()=> '原文'};
  const source=readFileSync(new URL('../src/UnderstandingView.js',import.meta.url),'utf8').replace(/^import[^\n]*\n/gm,'').replace('export default function UnderstandingView','function UnderstandingView');
  const Component=Function(...Object.keys(dependencies),source+';return UnderstandingView;')(...Object.values(dependencies));
  const seeks=[];

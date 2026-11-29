@@ -1,5 +1,6 @@
 import React, {useEffect, useRef, useState} from 'react';
 import ApiSettings from './ApiSettings.jsx';
+import Icon from './Icon.js';
 import {t} from './i18n/index.js';
 
 export default function SettingsDialog({request, onClose, children}) {
@@ -31,7 +32,7 @@ export default function SettingsDialog({request, onClose, children}) {
     onClick={event => { if (event.target === dialog.current && !confirming) requestClose(); }}>
     <header>
       <h2 id="settings-title">{t('settings.title')}</h2>
-      <button type="button" className="icon-btn" aria-label={t('common.close')} onClick={requestClose}>×</button>
+      <button type="button" className="icon-btn" aria-label={t('common.close')} onClick={requestClose}><Icon name="x"/></button>
     </header>
     <ApiSettings request={request} onClose={requestClose} onKeyDirtyChange={setKeyDirty} onBusyChange={setBusy}>
       {children}

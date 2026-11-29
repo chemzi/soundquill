@@ -58,14 +58,30 @@ function animateReadingChange(change,anchor){
 reducedMotion.addEventListener('change',()=>{if(reducedMotion.matches)finishReadingMotion();});
 document.addEventListener('wheel',finishReadingMotion,{passive:true});document.addEventListener('touchstart',finishReadingMotion,{passive:true});window.addEventListener('resize',finishReadingMotion);
 document.addEventListener('keydown',e=>{if(['ArrowDown','ArrowUp','PageDown','PageUp','Home','End','Escape'].includes(e.key))finishReadingMotion();});
-let mapDesign='a';document.body.dataset.mapDesign=mapDesign;
-function setMapDesign(next){const anchor=captureMapAnchor();mapDesign=next;document.body.dataset.mapDesign=next;$('map-design-a').setAttribute('aria-pressed',next==='a');$('map-design-b').setAttribute('aria-pressed',next==='b');restoreMapAnchor(anchor,{focus:false});}
+function setMapDesign(next){
+ if(next===mapDesign)return;
+ const anchor=captureMapAnchor();
+ mapDesign=next;document.body.dataset.mapDesign=next;
+ $('map-design-a').setAttribute('aria-pressed',next==='a');
+ $('map-design-b').setAttribute('aria-pressed',next==='b');
+ renderMap();sync();restoreMapAnchor(anchor,{focus:false});
+}
 $('map-design-a').onclick=()=>setMapDesign('a');$('map-design-b').onclick=()=>setMapDesign('b');
 function refreshMapQuote(){
- const note=$('map-source-note');if(note.hidden)return;
- const t=topics.map(t=>topic(t.id)).find(t=>t.claims.some(c=>c.id===note.dataset.claimId)),c=t?.claims.find(c=>c.id===note.dataset.claimId);
- if(!c){note.hidden=true;note.replaceChildren();return;}
- const html=`<button class="icon-btn close-map-note" aria-label="${esc(tr('common.close'))}">×</button><small>${esc(bilingual('来源原句','Verbatim source'))} · ${esc(topicTime(t))}</small><h3>${esc(c.title)}</h3>${evidenceWithActions(c.evidence,'map-quote')}<p>${esc(bilingual('请结合完整来源核对这段引文。','Check this quote against the complete source.'))}</p><button class="btn" data-source="${t.id}" data-claim="${c.id}">${esc(tr('reader.viewInFull'))} ↗</button>`;
- if(note.innerHTML!==html)note.innerHTML=html;
+ const note=$('map-source-note'),leaf=[hoveredLeaf,focusedLeaf].find(el=>el?.getClientRects().length);
+ const sentence=view==='map'&&leaf?topic(leaf.dataset.node).claims.find(c=>c.id===leaf.dataset.claim)?.evidence[0]:null;
+ note.hidden=!sentence;
+ if(!sentence)return;
+ const time=SQReading.citationRanges([sentence])[0]?.first.timeStart;
+ const stamp=Number.isFinite(time)?formatReaderTime(time):bilingual('原文','Source');
+ note.querySelector('.ts').textContent=stamp;
+ note.querySelector('q').textContent=sentence.text;
 }
-document.addEventListener('click',e=>{const b=e.target.closest('[data-map-quote]');if(b){const t=topics.map(t=>topic(t.id)).find(t=>t.claims.some(c=>c.id===b.dataset.mapQuote)),c=t?.claims.find(c=>c.id===b.dataset.mapQuote);if(!c)return;current=t.id;selectedClaim=c.id;mapCursor=b.id;sync();$('map-source-note').dataset.claimId=c.id;$('map-source-note').hidden=false;refreshMapQuote();}else if(e.target.closest('.close-map-note')||e.target.closest('[data-source]'))$('map-source-note').hidden=true;});
+function formatReaderTime(seconds){
+ return `${Math.floor(seconds/60)}:${String(Math.floor(seconds%60)).padStart(2,'0')}`;
+}
+const mapScroller=$('map-tree');
+mapScroller.addEventListener('pointerover',e=>{hoveredLeaf=e.target.closest('.leaf [data-node]');refreshMapQuote();});
+mapScroller.addEventListener('pointerout',e=>{hoveredLeaf=e.relatedTarget?.closest?.('.leaf [data-node]')||null;refreshMapQuote();});
+mapScroller.addEventListener('focusin',e=>{focusedLeaf=e.target.closest('.leaf [data-node]');refreshMapQuote();});
+mapScroller.addEventListener('focusout',e=>{focusedLeaf=e.relatedTarget?.closest?.('.leaf [data-node]')||null;refreshMapQuote();});

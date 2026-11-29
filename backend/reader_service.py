@@ -351,7 +351,7 @@ class ReaderService:
             for attempt in range(2):
                 if Cancellation().is_set():return None
                 phase='preparing'
-                if attempt and not publish('repairing',message='仅修复本项格式或来源错误一次。'):return None
+                if attempt and not publish('repairing',message='正在根据校验结果修复本项回复，最多修复一次。'):return None
                 messages=prompt(stage,source,unit,packet,errors)
                 message_bytes=prompt_bytes(messages)
                 with self.lock:
@@ -385,14 +385,15 @@ class ReaderService:
                     if stage=='unit_analysis':
                         result=validate_unit_analysis(value,source,unit,normalizations)
                         values={keys[0]:result['outline'],keys[1]:result['bundle']}
-                    elif stage=='concise':values={key:validate_concise(value,source,unit,normalizations)}
+                    elif stage=='concise':
+                        values={key:validate_concise(value,source,unit,normalizations,relaxed_compression=attempt > 0)}
                     else:values={key:validate_overview(value,source,packet,normalizations)}
                 except INVALID_REPLY as e:
                     errors=[issue(e)];row.update(outcome='invalid',error=errors[0],normalizations=normalizations,validationSeconds=round(time.monotonic()-validation_began,6))
                     self.observe_finish(token,'invalid')
                     if not publish('validating',attemptDiagnostics=copy.deepcopy(attempts)):return None
                     if not attempt:continue
-                    publish('invalid',message=message(errors[0]['code'],detail=errors[0].get('detail')),
+                    publish('invalid',code=errors[0]['code'],message=message(errors[0]['code'],detail=errors[0].get('detail')),
                             issues=errors,elapsedSeconds=round(time.monotonic()-began,3));return None
                 row.update(outcome='ready',normalizations=normalizations,validationSeconds=round(time.monotonic()-validation_began,6))
                 with self.lock:
@@ -404,7 +405,7 @@ class ReaderService:
                     self.observe_finish(token,'succeeded')
                 return
         except ContractError as error:
-            publish('invalid',code=error.code,message=message(error.code),issues=[issue(error)])
+            publish('invalid',code=error.code,message=message(error.code,detail=error.detail),issues=[issue(error)])
         except Exception as e:
             if not expired.is_set() and not run['cancel'].is_set():
                 if failure_code(e)=='rate_limited':
@@ -465,14 +466,14 @@ class ReaderService:
             for project in list(self.runs):self.cancel(project)
         self.pool.shutdown(wait=False,cancel_futures=True)
 
-def install_reader(app,analysis):
+def install_reader(app,analysis,media_available):
     service=ReaderService(analysis)
     @app.get('/api/jobs/{project}/reader')
-    def read(project:str):return service.get(project)
+    def read(project:str):return dict(service.get(project),mediaAvailable=media_available(project))
     @app.post('/api/jobs/{project}/reader/start')
     def start(project:str,payload:dict):return service.start(project,payload)
     @app.post('/api/jobs/{project}/reader/ensure')
-    def ensure(project:str):return service.ensure(project)
+    def ensure(project:str):return dict(service.ensure(project),mediaAvailable=media_available(project))
     @app.post('/api/jobs/{project}/reader/cancel')
     def cancel(project:str):return service.cancel(project)
     return service

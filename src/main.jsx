@@ -19,7 +19,8 @@ import {bootstrapLocalSession} from './session-bootstrap.js';
 import StorageSettings from './StorageSettings';
 import SettingsDialog from './SettingsDialog.jsx';
 import TrialEngineSetup from './TrialEngineSetup';
-import Icon from './Icon';
+import Icon from './Icon.js';
+import {opusSprite} from './opus-icons.js';
 import StageProgress from './StageProgress';
 import AudioProxyStatus,{proxyActive} from './AudioProxyStatus';
 import ASRRecoveryStatus from './ASRRecoveryStatus';
@@ -28,7 +29,6 @@ import {ProductTerms} from './ProductWelcome';
 import {exportFilename,saveDesktopExport} from './desktop-files.js';
 import {recoveryDeadline,pollRecovery} from './asr-recovery';
 import {protectedFileUrl} from './subtitle-reading.js';
-import brandMark from './assets/brand/soundquill-mark.svg';
 import {apiUrl as API,trialBuild,asrJobUrl} from './asr-options';
 import {bilingual as l,t} from './i18n/index.js';
 import {preferences} from './preferences.js';
@@ -185,7 +185,7 @@ function App(){
  });
  const exportActions=job?.state==='completed'&&<div className="exports">
   {['txt','srt','vtt'].map(ext=><button className="select" disabled={saveStatus?.status==='saving'||!job.exports?.includes(ext)} key={ext} onClick={()=>download(ext)}>
-   {ext.toUpperCase()}{['srt','vtt'].includes(ext)&&readingLayout&&readingLayout.status!=='ready'?l('（原段）',' (original)'):''}<Icon name="arrow_download"/>
+   {ext.toUpperCase()}{['srt','vtt'].includes(ext)&&readingLayout&&readingLayout.status!=='ready'?l('（原段）',' (original)'):''}
   </button>)}
   <details className="legacy-summary"><summary>{l('导出与字幕详情','Export and subtitle details')}</summary>
    {job.exports?.includes('json')&&<button className="select" onClick={()=>download('json',true)}>{l('原始 JSON','Original JSON')}</button>}
@@ -232,27 +232,27 @@ function App(){
  <div className={'shell unified-workspace'+(continuous?' sq-reading-mode':'')} data-sidebar={sidebarHidden&&!continuous?'collapsed':'expanded'}>
   <aside className={'library-sidebar'+(continuous&&!sidebarHidden?' is-open':'')} aria-label={t('reader.back')} hidden={sidebarHidden} inert={sidebarHidden||undefined}>
    <div className="brand">
-    <img src={brandMark} className="brand-mark" alt=""/>
+    <Icon name="logo"/>
     <span className="brand-name">{t('app.name')}</span>
-    <button className="icon-btn" title={t('sidebar.collapse')} aria-label={t('sidebar.collapse')} onClick={()=>toggleLibrary(true)}>⇤</button>
+    <button className="icon-btn" title={t('sidebar.collapse')} aria-label={t('sidebar.collapse')} onClick={()=>toggleLibrary(true)}><Icon name="panel"/></button>
    </div>
-   <button className="new" title={t('sidebar.newTooltip')} disabled={active||busy} onClick={newAnalysis}><Icon name="add"/><span>{t('sidebar.new')}</span><kbd>Ctrl N</kbd></button>
+   <button className="new" title={t('sidebar.newTooltip')} disabled={active||busy} onClick={newAnalysis}><Icon name="plus"/><span>{t('sidebar.new')}</span><kbd>Ctrl N</kbd></button>
    <RecentFiles items={history} currentId={job?.id} active={active} busy={busy||saveStatus?.status==='saving'} stageLabels={stages}
     onSelect={selectHistory} onRemoved={removeHistory} onNotice={setFileNotice} request={request} invoke={invoke} desktop={isTauri()}/>
    {continuous&&<details className="file-details"><summary>{t('fileInfo.title')}</summary>{documentOverview}</details>}
    <div className="sidebar-footer">
     <button className="settings-trigger" title={t('sidebar.settingsTooltip')} onClick={openSettings}>
-     <Icon name="settings"/><span className="label">{t('sidebar.settings')}</span>
+     <Icon name="sliders"/><span className="label">{t('sidebar.settings')}</span>
      <span className="ai-status" data-state={readyAi?'ready':'setup'}><i className="status-dot" aria-hidden="true" data-state={readyAi?'ready':'setup'}/><span>{t(readyAi?'settings.status.ready':'settings.status.setup')}</span></span>
     </button>
-    <button className="icon-btn" aria-label={t('a11y.toggleTheme')} title={t('sidebar.theme')}
-     onClick={()=>preferences.update({theme:prefs.theme==='dark'?'light':'dark'})}>{prefs.theme==='dark'?'☀':'☾'}</button>
+    <button className="icon-btn" aria-label={t('a11y.toggleTheme')} title={`${t('sidebar.theme')} · ${t(`appearance.themes.${prefs.themePreference}`)}`}
+     onClick={()=>preferences.update({theme:prefs.theme==='dark'?'light':'dark'})}><Icon name={{light:'sun',dark:'moon',system:'monitor'}[prefs.themePreference]}/></button>
     <button className="icon-btn lang-toggle" aria-label={t('a11y.switchLanguage')} title={t('sidebar.language')}
      onClick={()=>preferences.update({locale:prefs.locale==='zh'?'en':'zh'})}>{prefs.locale==='zh'?'EN':'中'}</button>
    </div>
   </aside>
   <main className="workspace-main">
-   {!continuous&&sidebarCollapsed&&<button className="icon-btn sidebar-reveal" aria-label={t('sidebar.expand')} title={t('sidebar.expand')} onClick={()=>toggleLibrary()}>⇥</button>}
+   {!continuous&&sidebarCollapsed&&<button className="icon-btn sidebar-reveal" aria-label={t('sidebar.expand')} title={t('sidebar.expand')} onClick={()=>toggleLibrary()}><Icon name="panel"/></button>}
    {(job&&error||!continuous&&health&&!health.service_ready)&&<div className="alert" role="alert">
     {job&&error||health?.error}{job&&error&&<button className="text-action" onClick={()=>setError('')}>{t('common.close')}</button>}
     {health&&!health.service_ready&&<button className="select" disabled={checking||busy} onClick={recheckEngine}>{checking?t('settings.status.checking'):l('重新检测本地服务','Check local service again')}</button>}
@@ -281,7 +281,7 @@ function App(){
      <input ref={input} type="file" accept=".mp4,.mkv,.mov,.mp3,.wav,.txt,.md,.srt,.vtt" hidden
       onChange={event=>{const selected=event.target.files[0];event.target.value='';choose(selected);}}/>
      {file?<>
-      <div className="file-chip"><span className="file-icon"><Icon name="video"/></span><div><strong className="file-name" title={file.nativePath||file.name}>{file.name}</strong>
+      <div className="file-chip"><span className="file-icon"><Icon name="film"/></span><div><strong className="file-name" title={file.nativePath||file.name}>{file.name}</strong>
        <span className="file-meta">{Number.isFinite(subtitleChoice?.duration)&&subtitleChoice.duration>0?`${clock(subtitleChoice.duration)} · `:''}{Number.isFinite(file.size)?`${(file.size/1024/1024).toFixed(1)} MB`:l('本机文件','Local file')}</span></div></div>
       <div className="media-options">
        <label>{t('intake.media.engine')}<select value={provider} disabled={busy} onChange={event=>{setProvider(event.target.value);if(event.target.value!=='nano')setExperimentalCuts(false);}}>
@@ -298,11 +298,11 @@ function App(){
       <div className="intake-actions">
        <button ref={dropButton} className="select" disabled={busy} onClick={chooseFromDisk}>{t('intake.media.chooseAnother')}</button>
        <button className="primary" disabled={busy||(subtitleChoice?.mode==='subtitle'?!subtitleChoice.ready||!health?.service_ready:!health?.ready||file.nativePath&&subtitleChoice?.mode!=='asr')} onClick={start}>
-        {busy?l('正在导入…','Importing…'):subtitleChoice?.mode==='subtitle'?(subtitleChoice.warning?l('确认并使用字幕','Confirm and use subtitles'):t('intake.media.useSubtitles')):t('intake.media.cta')}<Icon name="chevron_right"/>
+        {busy?l('正在导入…','Importing…'):subtitleChoice?.mode==='subtitle'?(subtitleChoice.warning?l('确认并使用字幕','Confirm and use subtitles'):t('intake.media.useSubtitles')):t('intake.media.cta')}
        </button>
       </div>
      </>:<>
-      <span className="drop-icon"><Icon name="arrow_download"/></span>
+      <span className="drop-icon"><Icon name="upload"/></span>
       <h2>{t(dropActive?'intake.drop.active':'intake.drop.title')}</h2>
       <button ref={dropButton} className="select" disabled={busy} onClick={chooseFromDisk}>{t('intake.drop.choose')}</button>
       <p className="formats">MP3, WAV, MP4, MKV, MOV · SRT, VTT · TXT, MD</p>
@@ -310,7 +310,7 @@ function App(){
     </div>
     {error&&<p className="drop-error" role="alert">{error} <button className="text-action" onClick={()=>setError('')}>{t('common.close')}</button></p>}
     <details className="intake-paste" open={pasteOpen} onToggle={event=>setPasteOpen(event.currentTarget.open)}>
-     <summary>{t('intake.paste.toggle')}</summary>
+     <summary><Icon name="text"/><span>{t('intake.paste.toggle')}</span></summary>
      <SubtitleImport key={pasteReset} sourceFile={sourceFile} pastedText={pastedText} request={request} onImported={sourceImported}
       busy={busy} beginIntake={beginIntake} finishIntake={finishIntake}/>
     </details>
@@ -330,7 +330,7 @@ function App(){
   </main>
   {panel==='questions'&&<button className="question-drawer-scrim" aria-label={t('drawer.close')} onClick={closePanel}/>}
   {job&&toolsVisited&&<aside className="question-drawer" data-open={panel==='questions'} hidden={panel!=='questions'} inert={panel!=='questions'||undefined} aria-label={t('drawer.title')}>
-   <header><h2>{t('drawer.title')}</h2><button className="icon-btn" aria-label={t('drawer.close')} onClick={closePanel}>×</button></header>
+   <header><h2>{t('drawer.title')}</h2><button className="icon-btn" aria-label={t('drawer.close')} onClick={closePanel}><Icon name="x"/></button></header>
    {continuous&&<nav aria-label={t('drawer.title')}>
     <button aria-pressed={analysisMode==='manual'} onClick={()=>setAnalysisMode('manual')}>{t('drawer.tabs.manual')}</button>
     <button aria-pressed={analysisMode==='workflow'} onClick={()=>setAnalysisMode('workflow')}>{t('drawer.tabs.workflow')}</button>
@@ -349,6 +349,7 @@ function App(){
   </aside>}
   {job&&playTarget&&<EvidencePlayer sourceRevision={readerRevision} job={job} target={playTarget} src={source}
    track={job.exports?.includes('vtt')?fileUrl(`/api/jobs/${job.id}/export/vtt${readingLayout?.status==='ready'?'?layout=reading':''}`):undefined}
+   onUnavailable={target=>{if(!readerHost.current?.locateUnavailableMedia(target))return false;setPlayTarget(null);return true;}}
    onClose={()=>{setPlayTarget(null);readerHost.current?.resume();}}/>}
   {continuous&&panel==='files'&&<button className="file-drawer-backdrop" aria-label={t('sidebar.collapse')} onClick={closePanel}/>}
   {settingsOpen&&<SettingsDialog request={request} onClose={closeSettings}>
@@ -358,4 +359,4 @@ function App(){
   {terms&&<ProductTerms onClose={()=>setTerms(false)}/>}
  </div></SourceReferencesProvider>;
 }
-createRoot(document.getElementById('root')).render(<App/>);
+createRoot(document.getElementById('root')).render(<><div hidden dangerouslySetInnerHTML={{__html:opusSprite}}/><App/></>);

@@ -5,7 +5,9 @@ import threading
 import time
 
 import pytest
+from fastapi import HTTPException
 from backend.analysis import AnalysisService
+from backend.providers import AnalysisAPIError
 from backend.reader_contract import prompt, source_document, validate
 from reader_v1_fixture import prompt as v1_prompt
 from backend.reader_diagnostics import ContractError, issue
@@ -65,6 +67,107 @@ def test_repair_trace_survives_success_without_raw_content(tmp_path):
         assert all(t['usage']=={'total_tokens':11} for t in trace)
         assert 'do-not-retain' not in json.dumps(doc)
     finally:service.shutdown()
+
+
+@pytest.mark.parametrize('provider_code, http_status, expected_code, reason', [
+    ('http_error', 404, 'api_http_error', 'HTTP 404'),
+    ('authentication', 401, 'authentication_failed', '认证或权限校验失败（HTTP 401）'),
+    ('connection_failed', None, 'connection_failed', '连接中断'),
+    ('request_timeout', None, 'request_timeout', '请求超时'),
+    ('rate_limit', 429, 'rate_limited', '服务限流'),
+    ('output_length', None, 'output_truncated', '输出 token 上限'),
+    ('output_byte_limit', None, 'output_budget_exceeded', '输出字节上限'),
+    ('content_filtered', None, 'content_filtered', '内容过滤'),
+    ('incomplete_stream', None, 'incomplete_stream', '回答完成前结束'),
+    ('unrecognized', 'https://private.invalid/v1', 'provider_failed', '分析请求失败'),
+])
+def test_provider_failure_reason_is_redacted_and_does_not_spend_repair(tmp_path, provider_code, http_status, expected_code, reason):
+    service, _ = make_service(tmp_path)
+    config = dict(service.analysis.configuration(), request_timeout_seconds=3, reader_concurrency=1)
+    service.analysis.configuration = lambda: config
+    sensitive = 'https://private.invalid/v1 sk-synthetic-token 合成原句仅供测试'
+    sent = []
+
+    class Local(FixtureProvider):
+        mode = 'valid'
+        gate = None
+
+        def generate(self, messages, cancel):
+            stage = wire_stage(messages)
+            sent.append(stage)
+            if stage == 'concise':
+                self.last_response_diagnostics = {
+                    'http_status': http_status, 'usage': {'total_tokens': 11, 'raw': sensitive},
+                    'transport_end': sensitive, 'raw': sensitive,
+                }
+                raise AnalysisAPIError(sensitive, provider_code, True, 10, http_status)
+            return super().generate(messages, cancel)
+
+    service.analysis.provider_factory = Local
+    try:
+        start(service)
+        doc = wait(service)
+        row = next(value for key, value in doc['tasks'].items() if key.endswith('/concise'))
+        assert row['status'] == 'failed' and row['code'] == expected_code
+        assert reason in row['message']
+        trace, = row['attemptDiagnostics']
+        assert trace['outcome'] == 'failed' and trace['error']['code'] == expected_code
+        assert trace['usage'] == {'total_tokens': 11}
+        if type(http_status) is int:
+            assert trace['providerTiming']['http_status'] == http_status
+        assert sent.count('concise') == 1
+        other_states = [value['status'] for key, value in doc['tasks'].items() if not key.endswith('/concise')]
+        if expected_code == 'rate_limited':
+            assert other_states == ['deferred'] * 3 and sent == ['concise']
+            with pytest.raises(HTTPException) as caught:
+                start(service)
+            assert caught.value.status_code == 429 and sent == ['concise']
+        else:
+            assert other_states == ['ready'] * 3 and len(sent) == 3
+        audit, = (tmp_path / 'reader-diagnostics').glob('*.jsonl')
+        persisted = json.dumps(doc, ensure_ascii=False) + audit.read_text(encoding='utf-8')
+        assert all(part not in persisted for part in sensitive.split())
+    finally:
+        service.shutdown()
+
+
+@pytest.mark.parametrize('failure_kind, expected_code, reason', [
+    ('structure', 'expected_object', '缺少所需的 JSON 对象'),
+    ('source', 'unknown_id', '引用了本次未提供的句子'),
+])
+def test_final_validation_reason_is_specific_and_redacted(tmp_path, failure_kind, expected_code, reason):
+    service, _ = make_service(tmp_path)
+    config = dict(service.analysis.configuration(), request_timeout_seconds=3)
+    service.analysis.configuration = lambda: config
+    private_id = 'https://private.invalid/sk-synthetic-token'
+    sent = []
+
+    class Local(FixtureProvider):
+        mode = 'valid'
+        gate = None
+
+        def generate(self, messages, cancel):
+            value = super().generate(messages, cancel)
+            if wire_stage(messages) != 'concise':
+                return value
+            sent.append(messages[-1]['content'])
+            if failure_kind == 'structure':
+                return json.dumps([private_id])
+            value['conditionIds'] = [private_id]
+            return value
+
+    service.analysis.provider_factory = Local
+    try:
+        start(service)
+        doc = wait(service)
+        row = next(value for key, value in doc['tasks'].items() if key.endswith('/concise'))
+        assert row['status'] == 'invalid' and row['code'] == expected_code
+        assert reason in row['message'] and len(sent) == 2
+        assert '上一次回复未通过校验' in sent[1] and private_id not in sent[1]
+        assert [trace['error']['code'] for trace in row['attemptDiagnostics']] == [expected_code] * 2
+        assert private_id not in json.dumps(doc)
+    finally:
+        service.shutdown()
 
 
 def configured_analysis(tmp_path):

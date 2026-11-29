@@ -11,14 +11,36 @@ export function projectTopic(seed,source,bundle){
 }
 export function evidenceForTopic(t,claimId){const selected=t.claims.find(c=>c.id===claimId);return selected?selected.evidence:[...new Map(t.claims.flatMap(c=>c.evidence).map(s=>[s.id,s])).values()];}
 export function evidenceHTML(sentences,partPrefix='quote'){return sentences.map(s=>`<blockquote data-sentence-id="${escapeHTML(s.id)}" data-reader-part="${escapeHTML(partPrefix+':'+s.id)}">${escapeHTML(s.text)}</blockquote>`).join('');}
-export function evidenceActionHTML(sentences,canPlay,label=zh=>zh){
- const seen=new Set(),format=s=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
- return sentences.filter(s=>{const key=canPlay?s.segmentId:s.id;if(seen.has(key))return false;seen.add(key);return true;}).map(s=>{
-  const timed=canPlay&&Number.isFinite(s.timeStart)&&Number.isFinite(s.timeEnd)&&s.timeStart>=0&&s.timeEnd>=s.timeStart;
-  const time=timed?`${format(s.timeStart)}–${format(s.timeEnd)}`:'';
-  const action=timed?`${time} · ${label('回听原段','Play source')}`:label('定位来源原句','Jump to source');
-  return `<button class="source-link evidence-action" data-${timed?'play':'locate'}-sentence="${escapeHTML(s.id)}">${escapeHTML(action)} ↗</button>`;
- }).join('');
+const validTime=s=>Number.isFinite(s.timeStart)&&Number.isFinite(s.timeEnd)&&s.timeStart>=0&&s.timeEnd>=s.timeStart;
+const formatTime=s=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
+export function citationRanges(sentences){
+ const sorted=sentences.filter(validTime).sort((a,b)=>a.timeStart-b.timeStart||a.start-b.start);
+ const ranges=[];
+ for(const sentence of sorted){
+  const last=ranges.at(-1);
+  if(!last||sentence.timeStart-last.end.timeEnd>15)ranges.push({first:sentence,end:sentence});
+  else if(sentence.timeEnd>last.end.timeEnd)last.end=sentence;
+ }
+ return ranges;
+}
+export function evidenceActionHTML(sentences,canPlay,label=zh=>zh,{compact=false,origin=false}={}){
+ if(!sentences.length)return '';
+ const ranges=citationRanges(sentences);
+ const source=label('原文','Source');
+ const locate=label('定位原文','Jump to source');
+ const chip=(first,end=null)=>{
+  const play=canPlay&&end;
+  const content=end?`${formatTime(first.timeStart)}–${formatTime(end.timeEnd)}`:source;
+  const description=play?label('回听原声','Play original audio'):locate;
+  const endpoint=play&&end.id!==first.id?` data-end-sentence="${escapeHTML(end.id)}"`:'';
+  return `<button type="button" class="citation" data-${play?'play':'locate'}-sentence="${escapeHTML(first.id)}"${endpoint} title="${escapeHTML(description)}" aria-label="${escapeHTML(content+' · '+description)}">${escapeHTML(content)}</button>`;
+ };
+ if(!ranges.length)return chip(sentences.reduce((first,s)=>s.start<first.start?s:first));
+ const visible=ranges.slice(0,compact?1:2).map(({first,end})=>chip(first,end)).join('');
+ const extra=ranges.slice(2);
+ const more=!compact&&extra.length?`<details class="citation-more"><summary class="citation" aria-label="${escapeHTML(label(`展开另外 ${extra.length} 个时段`,`Show ${extra.length} more times`))}">+${extra.length}</summary><span class="citation-extra">${extra.map(({first,end})=>chip(first,end)).join('')}</span></details>`:'';
+ const original=origin&&canPlay?`<button type="button" class="citation-origin" data-locate-sentence="${escapeHTML(ranges[0].first.id)}" title="${escapeHTML(locate)}">${escapeHTML(source)}</button>`:'';
+ return visible+more+original;
 }
 export function sourceHTML(t,claimId,sourceFocus=null){
  const chars=[...t.full],ranges=sourceFocus?.sourceId===t.sourceId&&sourceFocus.sentence?[sourceFocus.sentence]:t.claims.find(c=>c.id===claimId)?.evidence||[];
@@ -38,6 +60,6 @@ export function keyExcerptGroups(source,ids){
 }
 export function keyExcerptsHTML(source,ids,canPlay=false,label=zh=>zh){
  const groups=keyExcerptGroups(source,ids);
- if(!groups.length)return `<p class="key-empty">${escapeHTML(label('本段没有已选关键原话。可读全文；不会用摘要或零碎句子填充。','No excerpts are selected for this section. The full source is available.'))}</p>`;
- return groups.map((g,i)=>`<article class="key-excerpt"><small class="key-excerpt-label">${escapeHTML(label(`原话片段 ${i+1}`,`Excerpt ${i+1}`)+(i?label(' · 与上一片段不连续',' · Separate from previous excerpt'):''))}</small><div class="key-excerpt-text">${g.sentences.map(s=>`<p class="key-text" data-reader-part="key:${escapeHTML(s.id)}" data-key-id="${escapeHTML(s.id)}">${escapeHTML(s.text)}</p>`).join('')}</div>${evidenceActionHTML([g.sentences[0]],canPlay,label)}<details class="key-context"><summary>${escapeHTML(label('对照上下文','View surrounding context'))}</summary><p class="key-context-note">${escapeHTML(label('以下为邻近原文（跳过独立字幕时间行），不代表另选关键句；完整语境请定位来源。','Nearby source text skips standalone subtitle timestamps. Jump to the full source for complete context.'))}</p>${g.before?`<p><small>${escapeHTML(label('前一句','Previous sentence'))}</small>${escapeHTML(g.before.text)}</p>`:''}<blockquote>${g.sentences.map(s=>escapeHTML(s.text)).join('')}</blockquote>${g.after?`<p><small>${escapeHTML(label('后一句','Next sentence'))}</small>${escapeHTML(g.after.text)}</p>`:''}</details></article>`).join('');
+ if(!groups.length)return `<p class="key-empty">${escapeHTML(label('本段暂无关键原话。','No excerpts for this section.'))}</p>`;
+ return groups.map(g=>`<article class="key-excerpt"><div class="key-excerpt-text">${g.sentences.map(s=>`<p class="key-text" data-reader-part="key:${escapeHTML(s.id)}" data-key-id="${escapeHTML(s.id)}">${escapeHTML(s.text)}</p>`).join('')}</div>${evidenceActionHTML(g.sentences,canPlay,label,{compact:true})}<details class="key-context"><summary>${escapeHTML(label('对照上下文','View surrounding context'))}</summary>${g.before?`<p><small>${escapeHTML(label('前一句','Previous sentence'))}</small>${escapeHTML(g.before.text)}</p>`:''}<blockquote>${g.sentences.map(s=>escapeHTML(s.text)).join('')}</blockquote>${g.after?`<p><small>${escapeHTML(label('后一句','Next sentence'))}</small>${escapeHTML(g.after.text)}</p>`:''}</details></article>`).join('');
 }

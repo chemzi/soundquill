@@ -45,16 +45,41 @@ def safe_usage(provider):
     return {key: raw[key] for key in ('prompt_tokens', 'completion_tokens', 'total_tokens')
             if type(raw.get(key)) is int and raw[key] >= 0}
 
+_PROVIDER_FAILURE_CODES = {
+    'rate_limit': 'rate_limited',
+    'authentication': 'authentication_failed',
+    'output_length': 'output_truncated',
+    'output_byte_limit': 'output_budget_exceeded',
+    'http_error': 'api_http_error',
+}
+
+_PROVIDER_FAILURE_MESSAGES = {
+    'invalid_output_json': '分析服务未返回完整有效的 JSON。',
+    'credential_reflection': '回复触发了凭据保护，内容未发布。',
+    'request_timeout': '分析请求超时。请手动重试未完成项。',
+    'rate_limited': '分析服务限流。请稍后手动重试。',
+    'authentication_failed': '分析服务认证或权限校验失败{httpStatus}。请核对分析服务配置。',
+    'output_truncated': '模型达到输出 token 上限，回答未完成。',
+    'input_budget_exceeded': '请求超过输入字节上限，尚未发送。',
+    'output_budget_exceeded': '模型回答超过应用的输出字节上限。',
+    'api_http_error': '分析服务返回 HTTP 错误{httpStatus}。本次请求未自动重试。',
+    'connection_failed': '与分析服务的连接中断或等待数据超时。请手动重试未完成项。',
+    'invalid_sse': '分析服务的响应流格式无效。',
+    'stream_error': '分析服务的响应流报告错误。',
+    'inconsistent_stream': '分析服务返回的响应流与结束标记不一致。',
+    'incomplete_stream': '分析服务的响应流在回答完成前结束。',
+    'oversized_event': '分析服务的单个响应事件超过字节上限。',
+    'oversized_stream': '分析服务的响应流超过字节上限。',
+    'content_filtered': '回答被分析服务的内容过滤机制中止。',
+    'provider_finish_error': '分析服务报告模型未正常完成回答。',
+    'provider_failed': '分析请求失败。可手动重试未完成项。',
+}
+
+
 def failure_code(error):
-    code = getattr(error, 'code', '')
-    # Normalize the existing production provider's HTTP 429 code.
-    code={'rate_limit':'rate_limited','authentication':'authentication_failed','output_length':'output_truncated','http_error':'api_http_error'}.get(code,code)
-    return code if code in {
-        'invalid_output_json', 'credential_reflection', 'request_timeout',
-        'rate_limited', 'authentication_failed', 'output_truncated',
-        'input_budget_exceeded', 'output_budget_exceeded', 'api_http_error',
-        'connection_failed','invalid_sse','stream_error','content_filtered',
-    } else 'provider_failed'
+    raw_code = getattr(error, 'code', '')
+    code = _PROVIDER_FAILURE_CODES.get(raw_code, raw_code)
+    return code if code in _PROVIDER_FAILURE_MESSAGES else 'provider_failed'
 
 def safe_timing(provider):
     raw=getattr(provider,'last_response_diagnostics',None) or {}
@@ -75,11 +100,14 @@ def safe_timing(provider):
 def failure_message(error):
     # Only format trusted numeric fields. Never expose arbitrary exceptions,
     # provider response bodies, source text, or credentials.
-    if failure_code(error) == 'input_budget_exceeded':
+    code = failure_code(error)
+    if code == 'input_budget_exceeded':
         actual = getattr(error, 'actual_input_bytes', None)
         limit = getattr(error, 'input_budget_bytes', None)
         if type(actual) is int and type(limit) is int and actual >= 0 and limit > 0:
-            return (f'输入超限：本次请求 {actual:,} UTF-8 字节，上限 {limit:,} 字节；尚未发送。'
+            return (f'输入超限：本次请求 {actual:,} UTF-8 字节，上限 {limit:,} 字节，尚未发送。'
                     '请在“文件 → 分析服务”调整“输入 UTF-8 字节”，或缩短材料后重试。'
-                    '这不是模型上下文 token 上限；不会自动分块。')
-    return '分析请求失败；可重试此轮未成功项。'
+                    '超出此限制时不会自动分块。')
+    status = getattr(error, 'http_status', None)
+    http_status = f'（HTTP {status}）' if type(status) is int and 100 <= status <= 599 else ''
+    return _PROVIDER_FAILURE_MESSAGES[code].format(httpStatus=http_status)

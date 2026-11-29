@@ -49,7 +49,8 @@ CONCISE_POLICY = dict(
     longUnitChars=800,     # > 800 non-whitespace chars => "long" unit
     targetMinRatio=0.30,
     targetMaxRatio=0.45,
-    maxRatio=0.60,         # hard guard for long units
+    maxRatio=0.60,         # first-attempt guard for long units
+    relaxedMaxRatio=0.85,  # hard limit for the one repair attempt
     minRatio=0.15,         # "non-trivial" floor for long units
     shortMaxRatio=1.0,     # short units: never longer than the source ...
     shortSlackChars=40,    # ... plus a small grace for third-person rewording
@@ -138,7 +139,7 @@ PROMPT_STRINGS = {
             '{{"text":"…","conditionIds":["s…"]}}\n'
             '- 篇幅：{lengthRule}\n'
             '- 保留中心论点、各独立判断、定义、关键论据与数字，以及全部前提、条件、否定、例外和讲者归属。\n'
-            '- 删去重复、寒暄、铺垫、无关闲谈和多余示例；合并相近论点，避免逐句换词。\n'
+            '- 删去寒暄、铺垫和无关闲谈。原文信息密集时，合并同类论证、删减重复举例，避免逐句换词。\n'
             '- 使用连贯段落，正文不加标题、列表或句 ID。\n'
             '- conditionIds：填写正文保留的条件、否定或限定对应的原句 ID；没有则填 []。只用 s1–s{lastIndex}。'
         ),
@@ -191,7 +192,7 @@ PROMPT_STRINGS = {
         'unknown_role': '请使用任务指定的角色。',
         'concise_under_compressed': (
             '精简包含 {textChars} 个非空白字符，占原文 {sourceChars} 字符的 {ratioPct}%；上限为 {maxChars}。'
-            '请压缩到约 {targetMin}–{targetMax}，删去重复、冗余例子及铺垫，保留条件、否定、数字和归属。'
+            '请压缩到约 {targetMin}–{targetMax}，合并同类论证、删减重复举例，保留条件、否定、数字和归属。'
         ),
         'concise_too_short': '精简只有 {textChars} 个非空白字符，请扩至约 {targetMin}–{targetMax}，补齐中心观点、独立论点及条件。',
         'concise_expanded': '精简有 {textChars} 个非空白字符，原文有 {sourceChars} 个；请精简至最多 {maxChars} 个。',
@@ -221,7 +222,12 @@ MESSAGES = {
     },
     'error': {
         'invalid_json': '模型回复未形成完整的 JSON。',
+        'incomplete_fence': '模型回复的代码围栏未闭合。',
         'invalid_structure': '模型回复结构与要求不符。',
+        'expected_object': '模型回复缺少所需的 JSON 对象。',
+        'expected_array': '模型回复的列表字段格式有误。',
+        'expected_id': '模型回复的句子标识格式有误。',
+        'ambiguous_alias': '模型回复重复使用了同一字段的不同写法。',
         'unknown_id': '模型引用了本次未提供的句子。',
         'alias_out_of_range': '模型引用的句子不存在。',
         'duplicate_id': '同一引用中出现了重复句子。',
@@ -229,9 +235,9 @@ MESSAGES = {
         'invalid_text': '生成文字为空或超过长度限制。',
         'invalid_claims': '单元分析的要点数量或结构不符。',
         'unknown_role': '单元分析使用了未定义的角色。',
-        'concise_under_compressed': '精简篇幅超限，当前保留了原文的 {ratioPct}%。',
-        'concise_too_short': '精简篇幅过短，请保留完整要旨和条件。',
-        'concise_expanded': '短单元的精简篇幅超限。',
+        'concise_under_compressed': '精简篇幅超限，当前保留了原文的 {ratioPct}%，本轮上限为 {maxPct}%。',
+        'concise_too_short': '精简篇幅过短，当前保留了原文的 {ratioPct}%，低于 15% 下限。',
+        'concise_expanded': '短单元的精简篇幅超限，实际 {textChars} 字符，上限 {maxChars} 字符。',
         'missing_overview_evidence': '总括缺少可核对的原句依据。',
         'overview_dependency_unready': '正在等待各单元分析结算。',
         'overview_basis_mismatch': '总括依据已变化，可显式重试。',
@@ -1030,26 +1036,32 @@ def concise_budget(unit, policy=None):
     )
 
 
-def check_concise_compression(text, unit, policy=None):
+def check_concise_compression(text, unit, policy=None, *, relaxed_compression=False):
     """Deterministic compression guard (write path only). Returns measurements.
 
-    Long units (> 800 non-whitespace chars) must land in [15%, 60%] of the
-    source; short units only must not grow beyond the source (+ small slack).
+    Long units must retain at least 15% and at most 60% (85% during repair).
+    Short units keep their original allowance for rewording.
     """
-    b = concise_budget(unit, policy)
+    p = policy or CONCISE_POLICY
+    b = concise_budget(unit, p)
     t = nws(text)
+    ratio_pct = round(100 * t / b['sourceChars'], 2) if b['sourceChars'] else 0.0
     measured = dict(sourceChars=b['sourceChars'], textChars=t,
-                    ratioPct=round(100 * t / b['sourceChars']) if b['sourceChars'] else 0,
+                    ratioPct=int(ratio_pct) if ratio_pct.is_integer() else ratio_pct,
                     maxChars=b['maxChars'], targetMin=b['targetMin'], targetMax=b['targetMax'])
     if b['long']:
-        require(t <= b['maxChars'], 'concise_under_compressed', '$.text', measured)
+        measured['maxPct'] = b['maxPct']
+        if relaxed_compression:
+            measured['maxChars'] = math.floor(b['sourceChars'] * p['relaxedMaxRatio'])
+            measured['maxPct'] = round(p['relaxedMaxRatio'] * 100)
+        require(t <= measured['maxChars'], 'concise_under_compressed', '$.text', measured)
         require(t >= b['minChars'], 'concise_too_short', '$.text', measured)
     else:
         require(t <= b['maxChars'], 'concise_expanded', '$.text', measured)
-    return dict(measured, long=b['long'])
+    return dict(measured, long=b['long'], aboveStrictMax=t > b['maxChars'])
 
 
-def validate_concise(value, source, unit, normalizations=None, enforce_compression=True):
+def validate_concise(value, source, unit, normalizations=None, enforce_compression=True, *, relaxed_compression=False):
     """Validate a ``concise`` reply into the canonical v1 source-basis concise value.
 
     ``enforce_compression`` is for fresh model output only; persisted values are
@@ -1062,16 +1074,20 @@ def validate_concise(value, source, unit, normalizations=None, enforce_compressi
     order = _order(unit)
     check = _Collector()
     text = check.run(_text, value.get('text'), LIMITS['conciseText'], '$.text')
+    compression = None
     if text is not None and enforce_compression:
-        check.run(check_concise_compression, text, unit)
+        compression = check.run(check_concise_compression, text, unit, relaxed_compression=relaxed_compression)
     conditions = check.run(table.resolve, _array(value, 'conditionIds', changes), '$.conditionIds', True, changes)
     check.raise_any()
-    return validate(
+    result = validate(
         dict(schema=VERSION, sourceRevision=source['revision'], sourceId=unit['id'],
              inputBasis=CONCISE_INPUT_BASIS, speakerId=unit['speakerId'], text=text,
              conditionIds=sorted(conditions, key=order.__getitem__)),
         'concise', source, unit, source_basis=True,
     )
+    if compression and compression['aboveStrictMax']:
+        _note(changes, 'concise_above_target_accepted')
+    return result
 
 # ---------------------------------------------------------------------------
 # Overview evidence packet

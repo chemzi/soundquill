@@ -9,6 +9,7 @@ import pytest
 from backend import reader_contract as c
 from backend.reader_policy import budget
 from backend.reader_service import ReaderService
+from backend.text_import import parse_source
 import reader_v1_fixture as base
 from reader_fixture import FixtureProvider, wire_stage
 from test_reader_production import make_service, start, wait
@@ -344,6 +345,41 @@ def test_concise_guard_long_unit():
     assert c.validate(lenient, 'concise', src, unit, source_basis=True) == lenient
 
 
+@pytest.mark.parametrize('text_chars, relaxed, error, marked', [
+    (149, False, 'concise_too_short', False),
+    (149, True, 'concise_too_short', False),
+    (150, False, None, False),
+    (150, True, None, False),
+    (151, False, None, False),
+    (599, False, None, False),
+    (600, False, None, False),
+    (600, True, None, False),
+    (601, False, 'concise_under_compressed', False),
+    (601, True, None, True),
+    (849, True, None, True),
+    (850, True, None, True),
+    (851, True, 'concise_under_compressed', False),
+])
+def test_concise_exact_non_whitespace_boundaries(text_chars, relaxed, error, marked):
+    src = c.source_document(parse_source(dict(format='plain', text='请 核对原文中的条件。' * 100)))
+    unit, = src['units']
+    assert c.nws(unit['full']) == 1000
+    reply = dict(text=' '.join('核' * text_chars), conditionIds=[])
+    normalizations = []
+    if error:
+        with pytest.raises(c.ContractError) as caught:
+            c.validate_concise(reply, src, unit, normalizations, relaxed_compression=relaxed)
+        assert caught.value.code == error
+        assert caught.value.detail['textChars'] == text_chars
+        assert caught.value.detail['ratioPct'] == text_chars / 10
+        assert caught.value.detail['maxChars'] == (850 if relaxed else 600)
+        assert caught.value.detail['maxPct'] == (85 if relaxed else 60)
+    else:
+        result = c.validate_concise(reply, src, unit, normalizations, relaxed_compression=relaxed)
+        assert result['text'] == reply['text']
+    assert ('concise_above_target_accepted' in normalizations) is marked
+
+
 def test_concise_guard_short_unit_is_graceful():
     src = c.source_document(SHORT)
     unit = src['units'][0]
@@ -352,8 +388,23 @@ def test_concise_guard_short_unit_is_graceful():
     verbatim = unit['full']
     assert c.validate_concise(dict(text=verbatim + ' In short, it depends.'), src, unit)['text']
     with pytest.raises(c.ContractError) as err:
-        c.validate_concise(dict(text=verbatim + ' ' + verbatim), src, unit)
+        c.validate_concise(dict(text=verbatim + ' ' + verbatim), src, unit, relaxed_compression=True)
     assert err.value.code == 'concise_expanded'
+
+
+def test_concise_relaxation_preserves_source_and_absolute_guards():
+    src = c.source_document(synthetic_transcript())
+    unit = src['units'][0]
+    text = '核' * (c.concise_budget(unit)['maxChars'] + 1)
+    normalizations = []
+    with pytest.raises(c.ContractError) as caught:
+        c.validate_concise(dict(text=text, conditionIds=['s999']), src, unit, normalizations, relaxed_compression=True)
+    assert caught.value.code == 'alias_out_of_range'
+    assert 'concise_above_target_accepted' not in normalizations
+    text = '核' + ' ' * c.LIMITS['conciseText'] + text
+    with pytest.raises(c.ContractError) as caught:
+        c.validate_concise(dict(text=text, conditionIds=[]), src, unit, normalizations, relaxed_compression=True)
+    assert caught.value.code == 'invalid_text'
 
 # ---------------------------------------------------------------------------
 # overview packet
@@ -449,7 +500,7 @@ def test_localization_surface():
     del broken['repair']['unknown_id']
     problems = c.check_string_table(broken)
     assert '$.tasks.concise: placeholders differ' in problems and '$.repair.unknown_id: missing' in problems
-    assert '81' in c.message('concise_under_compressed', detail={'ratioPct': 81})
+    assert '81%' in c.message('concise_under_compressed', detail={'ratioPct': 81, 'maxPct': 60})
     assert 'weird_code' in c.message('weird_code')
     assert c.message('ready', group='status') == c.MESSAGES['status']['ready']
 
@@ -516,7 +567,12 @@ LOCALIZATION_TEMPLATE = {'PROMPT_STRINGS': {'system': '',
                          'failed': '',
                          'cancelled': ''},
               'error': {'invalid_json': '',
+                        'incomplete_fence': '',
                         'invalid_structure': '',
+                        'expected_object': '',
+                        'expected_array': '',
+                        'expected_id': '',
+                        'ambiguous_alias': '',
                         'unknown_id': '',
                         'alias_out_of_range': '',
                         'duplicate_id': '',
@@ -524,9 +580,9 @@ LOCALIZATION_TEMPLATE = {'PROMPT_STRINGS': {'system': '',
                         'invalid_text': '',
                         'invalid_claims': '',
                         'unknown_role': '',
-                        'concise_under_compressed': '{ratioPct}',
-                        'concise_too_short': '',
-                        'concise_expanded': '',
+                        'concise_under_compressed': '{ratioPct} {maxPct}',
+                        'concise_too_short': '{ratioPct}',
+                        'concise_expanded': '{textChars} {maxChars}',
                         'missing_overview_evidence': '',
                         'overview_dependency_unready': '',
                         'overview_basis_mismatch': '',
@@ -583,14 +639,18 @@ def test_read_saved_old_layout_preserves_exact_bytes_and_api_source(tmp_path,mon
         service.shutdown()
 
 
-@pytest.mark.parametrize('repair_succeeds',[True,False])
-def test_production_compression_repair_is_local_and_bounded(tmp_path,repair_succeeds):
+@pytest.mark.parametrize('repair_chars, expected_error', [
+    (680, None), (900, 'concise_under_compressed'), (149, 'concise_too_short'),
+])
+def test_production_compression_repair_is_local_and_bounded(tmp_path, repair_chars, expected_error):
     service,job=make_service(tmp_path)
     config={**service.analysis.configuration(),'request_timeout_seconds':3}
     service.analysis.configuration=lambda:dict(config)
-    from backend.text_import import parse_source
-    job['transcript']=parse_source(dict(format='plain',text='读者需核对适用条件。'*120))
+    job['transcript']=parse_source(dict(format='plain',text='读者需核对适用条件。'*100))
+    unit, = service.source('p')['units']
+    assert c.nws(unit['full']) == 1000
     sent=[]
+    reply = '保留条件和归属。' * 125
 
     class CompressionFixture(FixtureProvider):
         mode='valid';gate=None;calls=[]
@@ -599,8 +659,7 @@ def test_production_compression_repair_is_local_and_bounded(tmp_path,repair_succ
             value=super().generate(messages,cancel)
             if stage=='concise':
                 sent.append(messages[-1]['content'])
-                if len(sent)==1 or not repair_succeeds:
-                    value['text']=job['transcript']['segments'][0]['text']
+                value['text'] = reply[:750 if len(sent) == 1 else repair_chars]
             return value
 
     service.analysis.provider_factory=CompressionFixture
@@ -608,14 +667,36 @@ def test_production_compression_repair_is_local_and_bounded(tmp_path,repair_succ
         start(service)
         doc=wait(service)
         tasks=doc['tasks']
-        concise=next(value for key,value in tasks.items() if key.endswith('/concise'))
+        key = unit['id'] + '/concise'
+        concise = tasks[key]
         assert len(sent)==2 and len(CompressionFixture.calls)==4
         assert '上一次回复未通过校验' not in sent[0] and '精简包含' in sent[1]
-        assert concise['status']==('ready' if repair_succeeds else 'invalid')
-        assert [r['outcome'] for r in concise['attemptDiagnostics']]==['invalid',concise['status']]
-        assert concise['attemptDiagnostics'][0]['error']['code']=='concise_under_compressed'
+        assert '合并同类论证、删减重复举例' in sent[0] and '30–45%' in sent[1] and '上限 600 个（60%）' in sent[1]
+        expected_status = 'invalid' if expected_error else 'ready'
+        assert concise['status'] == expected_status, concise['attemptDiagnostics']
+        first, repair = concise['attemptDiagnostics']
+        assert first['outcome'] == 'invalid' and repair['outcome'] == expected_status
+        assert first['error']['code'] == 'concise_under_compressed'
+        assert first['error']['detail']['ratioPct'] == 75 and first['error']['detail']['maxPct'] == 60
+        if expected_error:
+            assert concise['code'] == expected_error and repair['error']['code'] == expected_error
+            assert repair['error']['detail']['maxPct'] == 85 and repair['error']['detail']['maxChars'] == 850
+            if repair_chars == 900:
+                assert '90%' in concise['message'] and '85%' in concise['message']
+            else:
+                assert '14.9%' in concise['message'] and '15%' in concise['message']
+            assert 'value' not in concise
+        else:
+            assert concise['value']['text'] == reply[:repair_chars]
+            assert 'concise_above_target_accepted' in repair['normalizations']
+            reopened = ReaderService(service.analysis)
+            try:
+                assert reopened.get('p')['analysis']['tasks'][key] == concise
+                assert len(CompressionFixture.calls) == 4
+            finally:
+                reopened.shutdown()
         assert all(row['status']=='ready' for key,row in tasks.items() if not key.endswith('/concise'))
-        assert doc['status']==('completed' if repair_succeeds else 'partial')
+        assert doc['status'] == ('completed' if expected_status == 'ready' else 'partial')
     finally:
         service.shutdown()
 

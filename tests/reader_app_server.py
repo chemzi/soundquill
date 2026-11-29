@@ -32,17 +32,24 @@ class BrowserProvider(FixtureProvider):
             finally:provider.close()
         return super().generate(messages,cancel)
 module.analysis_service.load_preferences()
-BrowserProvider.fingerprint=hashlib.sha256(b'https://fixture.invalid/v1\nsynthetic-local').hexdigest()
-module.analysis_service.provider_factory=BrowserProvider
+provider_class=BrowserProvider
+if '--reader-134' in sys.argv:
+    from reader_134_browser_fixture import Reader134Provider,seed_projects
+    provider_class=Reader134Provider
+provider_class.fingerprint=hashlib.sha256(b'https://fixture.invalid/v1\nsynthetic-local').hexdigest()
+module.analysis_service.provider_factory=provider_class
 if '--unconfigured' not in sys.argv:
     module.analysis_service.api_config=dict(base_url='https://fixture.invalid/v1',model='synthetic-local',api_key='synthetic-test-only')
-    module.analysis_service.approved_destination=BrowserProvider.fingerprint
+    module.analysis_service.approved_destination=provider_class.fingerprint
 if not (evidence/'project-id.txt').exists():
-    paragraphs=[]
-    for i in range(8):
-        paragraphs.append((f'第{i+1}主题：来源与条件。😀相同原句。相同原句。核对文字不是核实结论。只在来源支持的范围内判断。'+('这是公开编写的合成视频讲稿，用于验证连续阅读、等待、取消和历史恢复。讲者指出，例子有助于解释，但不能自动证明一般结论。'*25)))
-    job=module.import_transcript(dict(format='plain',name='应用验收 · 合成讲稿.txt',text='\n\n'.join(paragraphs)))
-    (evidence/'project-id.txt').write_text(job['id'])
+    if '--reader-134' in sys.argv:
+        project_id=seed_projects(module)
+    else:
+        paragraphs=[]
+        for i in range(8):
+            paragraphs.append((f'第{i+1}主题：来源与条件。😀相同原句。相同原句。核对文字不是核实结论。只在来源支持的范围内判断。'+('这是公开编写的合成视频讲稿，用于验证连续阅读、等待、取消和历史恢复。讲者指出，例子有助于解释，但不能自动证明一般结论。'*25)))
+        project_id=module.import_transcript(dict(format='plain',name='应用验收 · 合成讲稿.txt',text='\n\n'.join(paragraphs)))['id']
+    (evidence/'project-id.txt').write_text(project_id)
 import uvicorn
 server=uvicorn.Server(uvicorn.Config(module.app,host='127.0.0.1',port=port,log_level='warning',access_log=False))
 print(f'Owned application QA server: http://127.0.0.1:{port} ; synthetic provider; private user data not read.',flush=True)

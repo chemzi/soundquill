@@ -149,7 +149,7 @@ export default defineLocale({
       tabs: { ai: 'AI 分析', reading: '阅读体验', storage: '存储与引擎' },
       ai: {
         heading: 'AI 分析服务',
-        description: '连接任意兼容 OpenAI 接口的服务，即可解锁精简版、核心要点与要点导图。',
+        description: '使用兼容 OpenAI 接口的服务。',
         baseUrl: '服务地址 (Base URL)',
         baseUrlPlaceholder: 'https://api.deepseek.com/v1',
         model: '模型名称',

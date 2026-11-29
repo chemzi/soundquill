@@ -170,7 +170,7 @@ const en = {
     tabs: { ai: 'AI analysis', reading: 'Reading', storage: 'Storage' },
     ai: {
       heading: 'AI provider',
-      description: 'Connect any OpenAI-compatible provider to unlock Concise, Key Points, and Mind Map.',
+      description: 'Use an OpenAI-compatible provider.',
       baseUrl: 'Base URL',
       baseUrlPlaceholder: 'https://api.example.com/v1',
       model: 'Model',

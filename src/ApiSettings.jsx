@@ -122,7 +122,7 @@ export default function ApiSettings({request,onClose,onKeyDirtyChange,onBusyChan
         </details>
         <h4>{t('settings.advanced.privacyHeading')}</h4>
         <ul className="privacy-list">
-         <li>{b('音视频留在本机。分析只向你配置的服务发送文字。关闭文字分析并保存后停止新请求。','Audio and video stay on this computer. Analysis sends text to your configured provider. Turn text analysis off and save to stop new requests.')}</li>
+         <li>{b('音视频留在本机。分析只向你配置的服务发送文字。','Audio and video stay on this computer. Analysis sends text to your configured provider.')}</li>
          <li>{b('密钥与发送同意仅保留在本次本地服务内存。服务重启需重新输入密钥并确认文字发送。参数下次打开仍保留，阅读说明不会授予发送权限。','The local service keeps the key and text-sending permission in memory for this session. After a restart, enter the key and confirm text sending again. Other settings are retained. Reading this notice does not grant permission.')}</li>
          <li>{b('可填服务根地址、/v1 或完整 /chat/completions，保存时规范化。保存只由本地服务确认，不测试外部连接。','Enter the service root, /v1, or the full /chat/completions URL. The local service normalizes it on save. Saving does not test the external connection.')}</li>
          <li>{b('资源限制不是费用上限。未指定输出 token 上限时，输出费用上界未知。外发前核对 UTF-8 字节，单次请求超限不会自动拆分；合并前核对报告大小，超限不补发压缩请求。失败仅由用户显式重试。','Resource limits do not cap charges. Without an output token limit, the maximum output cost is unknown. UTF-8 bytes are checked before sending. Oversized requests are not automatically split, and merge reports are checked before sending. The app does not send extra compression requests or retry failures automatically.')}</li>

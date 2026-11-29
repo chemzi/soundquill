@@ -7,17 +7,6 @@
   <script type="module" src="/src/reader/entry.js"></script>
 </head>
 <body data-level="full" data-view="reading" data-theme="light" data-font-size="md" data-width="standard">
-<svg id="sprite" xmlns="http://www.w3.org/2000/svg" hidden aria-hidden="true">
-  <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.1" fill="currentColor"/><circle cx="12" cy="12" r="1.1" fill="currentColor"/><circle cx="18.5" cy="12" r="1.1" fill="currentColor"/></symbol>
-  <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
-  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></symbol>
-  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
-  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
-  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
-  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3.5 21 8.5l-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></symbol>
-  <symbol id="i-message" viewBox="0 0 24 24"><path d="M5 5h14a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5h-7.5L7 20v-3.5H5A1.5 1.5 0 0 1 3.5 15V6.5A1.5 1.5 0 0 1 5 5z"/></symbol>
-  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></symbol>
-</svg>
 <header class="bar">
   <div class="bar-left">
     <button class="icon-btn" id="host-files" type="button" data-i18n-attr="aria-label:reader.backTooltip;title:reader.backTooltip"><svg class="i" aria-hidden="true"><use href="#i-arrow-left"/></svg><span data-i18n="reader.back"></span></button>
@@ -34,7 +23,7 @@
   <div class="tools">
     <button class="status-pill" id="open-analysis" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="analysis-panel"><span class="status-dot"></span><span class="pill-label"></span></button>
     <button class="btn is-ghost" id="host-questions" type="button" data-i18n-attr="title:reader.askTooltip"><svg class="i" aria-hidden="true"><use href="#i-message"/></svg><span class="ask-label" data-i18n="reader.ask"></span></button>
-    <button class="icon-btn" id="open-type" type="button" aria-controls="type-panel" aria-haspopup="dialog" aria-expanded="false" data-i18n-attr="aria-label:reader.appearanceTooltip;title:reader.appearanceTooltip">Aa</button>
+    <button class="icon-btn" id="open-type" type="button" aria-controls="type-panel" aria-haspopup="dialog" aria-expanded="false" data-i18n-attr="aria-label:reader.appearanceTooltip;title:reader.appearanceTooltip"><svg class="i" aria-hidden="true"><use href="#i-sliders"/></svg></button>
     <button class="icon-btn" id="open-more" type="button" aria-controls="more-menu" aria-haspopup="menu" aria-expanded="false" data-i18n-attr="aria-label:reader.moreTooltip;title:reader.moreTooltip"><svg class="i" aria-hidden="true"><use href="#i-dots"/></svg></button>
 
     <section class="popover" id="analysis-panel" role="dialog" aria-labelledby="analysis-title" hidden>
@@ -46,7 +35,6 @@
       <ol id="analysis-list"></ol>
       <p id="analysis-details" class="note" hidden></p>
       <div class="popover-foot">
-        <p class="note" data-i18n="status.popover.noAutoRetry"></p>
         <div class="actions">
           <button class="btn" id="analysis-cancel" type="button" data-i18n="status.popover.cancel"></button>
           <button class="btn" id="analysis-apply" type="button" data-i18n="status.popover.apply" hidden></button>
@@ -99,6 +87,8 @@
       <button role="menuitem" type="button" data-act="search"><span data-i18n="overflow.searchSource"></span><kbd>Ctrl K</kbd></button>
       <button role="menuitem" type="button" data-act="info" data-i18n="overflow.fileInfo"></button>
       <button role="menuitem" type="button" id="open-map" data-i18n="reader.layers.topics.label"></button>
+      <button role="menuitem" type="button" id="open-context" hidden></button>
+      <button role="menuitem" type="button" id="open-quotes" hidden></button>
       <button role="menuitem" type="button" id="open-review" data-i18n="drawer.workflow.corrections"></button>
       <hr>
       <button role="menuitem" type="button" id="host-new-analysis"><span data-i18n="sidebar.new"></span><kbd>Ctrl N</kbd></button>
@@ -149,13 +139,11 @@
       <p id="conclusion-line"></p>
       <dl id="orientation-body"></dl>
     </section>
-    <div id="layer-description"></div>
     <div id="point-tools" hidden>
       <label class="toggle"><input type="checkbox" role="switch" id="toggle-explain" checked><span data-i18n="reader.points.showExplanations"></span></label>
     </div>
     <section id="layer-empty" hidden></section>
     <div id="units"></div>
-    <p class="document-note" id="reader-source-note"></p>
   </main>
 
   <main id="overview" tabindex="-1" hidden>
@@ -166,8 +154,8 @@
   <main id="map" tabindex="-1" hidden>
     <div class="map-toolbar" id="map-toolbar">
       <div class="seg" role="group">
-        <button type="button" id="map-design-a" data-i18n="reader.map.design.a"></button>
-        <button type="button" id="map-design-b" data-i18n="reader.map.design.b"></button>
+        <button type="button" id="map-design-a" aria-pressed="true" data-i18n="reader.map.design.a"></button>
+        <button type="button" id="map-design-b" aria-pressed="false" data-i18n="reader.map.design.b"></button>
       </div>
       <span class="badge" id="map-location"></span>
       <div class="actions">
@@ -178,7 +166,7 @@
     </div>
     <section id="map-empty" hidden></section>
     <div id="map-tree"></div>
-    <section id="map-source-note" hidden></section>
+    <p id="map-source-note" hidden><span class="ts"></span><q></q></p>
   </main>
 
   <aside id="context" hidden></aside>

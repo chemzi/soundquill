@@ -7,7 +7,7 @@ function layerTooltip(level){
 const unitPositions=new Map(topics.map((t,index)=>[t.id,index]));
 const visualMode=matchMedia('(max-width: 959px)');
 let appliedReading=null,sourceFocus=null,sourceSearchQuery='';
-const readerIcon=id=>`<svg class="i" aria-hidden="true"><use href="#i-${id}"/></svg>`;
+const readerIcon=opusIcon;
 const padIndex=i=>String(i+1).padStart(2,'0');
 function topicTitle(value){
  const index=unitPositions.get(value.id);
@@ -30,6 +30,8 @@ function renderLabels(){
   button.replaceChildren(label,dot);
  }
  document.title=`${tr('app.name')} · ${data.title}`;
+ $('open-context').textContent=bilingual('旁注','Section notes');
+ $('open-quotes').textContent=bilingual('引用','Quotes');
 }
 function findSourceMatches(query){
  const needle=query.trim().toLocaleLowerCase();
@@ -40,7 +42,7 @@ function searchResultsHTML(matches){
  return matches.slice(0,40).map(({u,s})=>`<button class="search-source-result" data-locate-sentence="${esc(s.id)}"><small>${esc(topicTitle(topic(u.topicId)))}</small><span>${esc(s.text)}</span></button>`).join('')||`<p>${esc(tr('reader.searchNone'))}</p>`;
 }
 function sourceSearchHTML(){
- return sourceSearchQuery.trim()?searchResultsHTML(findSourceMatches(sourceSearchQuery)):`<p>${bilingual('搜索本机完整来源。最多显示前 40 项。','Search the complete local source. Shows the first 40 matches.')}</p>`;
+ return sourceSearchQuery.trim()?searchResultsHTML(findSourceMatches(sourceSearchQuery)):'';
 }
 let inlineMatches=[],inlineMatchIndex=-1;
 function updateInlineSearch(){
@@ -65,7 +67,9 @@ function focusOutlineSearch(){
  updateOutline(true);$('source-search').focus({preventScroll:true});
 }
 
-function evidenceWithActions(sentences,prefix='quote'){return sentences.map(s=>SQReading.evidenceHTML([s],prefix)+SQReading.evidenceActionHTML([s],data.source.canPlay,bilingual)).join('');}
+function evidenceWithActions(sentences){
+ return sentences.map(sentence=>`<div class="evidence-quote">${SQReading.evidenceHTML([sentence])}${SQReading.evidenceActionHTML([sentence],data.source.canPlay,bilingual,{compact:true})}</div>`).join('');
+}
 function locateLocalSentence(sourceId,sentenceId,{focus=true}={}){
  const u=sourceUnits.find(u=>u.id===sourceId),sentence=u?.sentences.find(s=>s.id===sentenceId),t=topics.find(t=>t.sourceId===sourceId);if(!sentence||!t)return;
  go(t.id,'full');finishReadingMotion();finishTopicMotion();sourceFocus={sourceId,sentence};sync();
@@ -73,64 +77,71 @@ function locateLocalSentence(sourceId,sentenceId,{focus=true}={}){
 }
 document.addEventListener('click',event=>{const button=event.target.closest('[data-play-sentence],[data-locate-sentence]');if(!button)return;
  const sid=button.dataset.playSentence||button.dataset.locateSentence,unit=sourceUnits.find(u=>u.sentences.some(s=>s.id===sid));if(!unit)return;
- if(button.dataset.playSentence){sendHost('listen',{sourceId:unit.id,sentenceId:sid});}
+ if(button.dataset.playSentence){sendHost('listen',{sourceId:unit.id,sentenceId:sid,...(button.dataset.endSentence?{endSentenceId:button.dataset.endSentence}:{})});}
  else locateLocalSentence(unit.id,sid);
 });
 const roleNames={问题:'Question',概念:'Concept',观点:'Viewpoint',依据:'Evidence',做法:'Actions',条件:'Conditions'};
 const topic=id=>appliedReading?.get(id)||topics[unitPositions.get(id)],roles=t=>t.roles.map(r=>`<span class="role" data-role="${esc(r)}" data-role-id="${esc(t.id+':'+r)}">${esc(bilingual(r,roleNames[r]||r))}</span>`).join('');
 const layerLabel=repr=>tr(`reader.layers.${repr}.label`);
-let level='full',view='reading',current=topics[0].id,selectedClaim=null,quotes=new Set(),localFull=new Set(),history=[],drawerKind=null,drawerReturn=null,busy=false;
+let level='full',view='reading',current=topics[0].id,selectedClaim=null,history=[],drawerKind=null,drawerReturn=null,busy=false;
 const viewport=()=>{const top=document.querySelector('header.bar').getBoundingClientRect().height+24;return {top,height:innerHeight-top};};
 const canvas=()=>$(view==='reading'?'reader':view==='topics'?'overview':'map'),scrollDelta=d=>window.scrollBy({top:d,behavior:'instant'});
 const capture=()=>captureContentAnchor(canvas(),viewport(),current);
-let mapCursor=null,collapsedMapAnchor=null;
+let mapCursor=null,collapsedMapAnchor=null,mapDesign='a',mapClosed=new Set(),hoveredLeaf=null,focusedLeaf=null;
+document.body.dataset.mapDesign=mapDesign;
+const mapTopic=id=>$('map-topic-'+id);
 function captureMapAnchor(target=null){
  const active=document.activeElement;
- const el=target||(active?.closest('.map-sub')?active:null)||$(mapCursor)||$('map-'+current)?.querySelector('summary');
- if(!el?.getClientRects().length)return null;
- const unit=el.closest('.map-sub');if(!unit)return null;const rect=el.getBoundingClientRect(),v=viewport();
- return {elementId:el.id||null,topicId:unit.dataset.readerUnit,claimId:el.dataset.claim||null,screenFraction:(rect.top-v.top)/v.height};
+ const el=[target,active?.closest('[data-map-topic]')?active:null,$(mapCursor),mapTopic(current)]
+  .find(candidate=>candidate?.getClientRects().length);
+ if(!el)return null;
+ const unit=el.closest('[data-map-topic]');if(!unit)return null;const rect=el.getBoundingClientRect(),v=viewport();
+ return {elementId:el.id,topicId:unit.dataset.mapTopic,claimId:el.dataset.claim||null,screenFraction:(rect.top-v.top)/v.height,scrollTop:$('map-tree').scrollTop,scrollLeft:$('map-tree').scrollLeft};
 }
 function restoreMapAnchor(anchor,{summary=false,focus=true}={}){
  if(!anchor)return;
- const unit=$('map-'+anchor.topicId),candidate=summary?null:$(anchor.elementId);
- const el=candidate?.getClientRects().length?candidate:unit?.querySelector('summary');
+ const candidate=summary?null:$(anchor.elementId);
+ const el=candidate?.getClientRects().length?candidate:mapTopic(anchor.topicId);
  if(!el)return;
+ const scroller=$('map-tree');
+ if(Number.isFinite(anchor.scrollLeft))scroller.scrollLeft=anchor.scrollLeft;
+ if(Number.isFinite(anchor.scrollTop)&&!summary)scroller.scrollTop=anchor.scrollTop;
  const v=viewport(),rect=el.getBoundingClientRect();
  const targetY=Math.max(v.top+8,Math.min(v.top+anchor.screenFraction*v.height,innerHeight-rect.height-16));
- scrollDelta(rect.top-targetY);if(focus)el.focus({preventScroll:true});
+ scroller.scrollTop+=rect.top-targetY;
+ if(focus)el.focus({preventScroll:true});
 }
 function foldMap(expand){
  const anchor=expand?(collapsedMapAnchor||captureMapAnchor()):captureMapAnchor();
  if(!expand)collapsedMapAnchor=anchor;
  if(anchor){current=anchor.topicId;selectedClaim=anchor.claimId||selectedClaim;if(anchor.elementId)mapCursor=anchor.elementId;}
- document.querySelectorAll('.map-sub').forEach(el=>el.open=expand);sync();
+ mapClosed=new Set(expand?[]:topics.map(t=>t.id));sync();
  restoreMapAnchor(anchor,{summary:!expand});
  if(expand)collapsedMapAnchor=null;
+}
+function renderMap(){
+ const leaves=t=>t.claims.map(c=>`<li class="leaf" data-claim-id="${esc(c.id)}"><button class="node claim" type="button" id="node-${esc(c.id)}" data-node="${esc(t.id)}" data-claim="${esc(c.id)}"><span class="label">${esc(c.title)}</span></button></li>`).join('');
+ const sections=topics.map((seed,i)=>{
+  const t=topic(seed.id),id=esc(t.id),title=esc(topicTitle(t)),tint=`style="--tint: var(--tint-${i%6+1})"`;
+  if(mapDesign==='b')return `<section class="map-card" id="map-${id}" data-map-topic="${id}" data-reader-unit="${id}" ${tint}><header><span class="idx">${padIndex(i)}</span><button type="button" id="map-topic-${id}" data-card-topic="${id}">${title}</button></header><ul>${leaves(t)}</ul></section>`;
+  return `<li class="branch" id="map-${id}" data-map-topic="${id}" data-reader-unit="${id}" ${tint}><button class="node topic" id="map-topic-${id}" type="button" data-toggle="${id}" aria-controls="leaves-${id}"><span class="idx">${padIndex(i)}</span><span class="label" data-reader-part="map:${id}">${title}</span><span class="badge count">+${t.claims.length}</span></button><ul class="leaves" id="leaves-${id}">${leaves(t)}</ul></li>`;
+ }).join('');
+ $('map-tree').innerHTML=mapDesign==='a'
+  ?`<div class="tree"><div class="tree-root"><span class="node root"><span class="label">${esc(data.title)}</span></span></div><ul class="tree-branches">${sections}</ul></div>`
+  :`<div class="map-cards">${sections}</div>`;
 }
 function preserve(anchor,fn){userScroll=false;busy=true;fn();requestAnimationFrame(()=>{const measured=restoreContentAnchor(canvas(),anchor,viewport(),scrollDelta);document.body.dataset.anchorPrecision=measured?.precision||'none';requestAnimationFrame(()=>{busy=false;rememberReadingPosition();});});}
 function render(){
  $('timeline').innerHTML=topics.map((t,i)=>`<li><button class="timeline toc-item" data-go="${t.id}" id="nav-${t.id}"><span class="toc-idx">${padIndex(i)}</span><strong class="toc-title">${esc(topicTitle(t))}</strong><span class="status-dot" aria-hidden="true"></span></button></li>`).join('');
  $('units').innerHTML=topics.map((t,i)=>`<section class="unit" id="${t.id}" data-reader-unit="${t.id}" data-source-id="${t.sourceId}" tabindex="-1">
-  <div class="roles">${roles(t)}</div>
   <h2 class="unit-head"><span class="number idx">${padIndex(i)}</span><span class="title">${esc(topicTitle(t))}</span></h2>
   <div class="morph-body">
    <div class="reading-level copy prose" data-representation="full"><p data-reader-part="source:${t.sourceId}">${esc(t.full)}</p></div>
    <div class="reading-level copy prose" data-representation="concise"><p data-reader-part="concise:${t.id}">${esc(t.concise)}</p></div>
    <div class="reading-level keys-list" data-representation="keys">${SQReading.keyExcerptsHTML(sourceUnits[i],t.keys.map(k=>k.id),data.source.canPlay,bilingual)}</div>
-   <div class="reading-level claim-list points-list" data-representation="points">${t.claims.map(c=>`<article class="claim point" id="${c.id}" data-claim-id="${c.id}">
-    <div class="point-body"><h3 class="point-claim">${esc(c.title)}</h3><p class="point-explain" data-reader-part="claim:${c.id}">${esc(c.text)}</p><div class="point-cites">${SQReading.evidenceActionHTML(c.evidence,data.source.canPlay,bilingual)}<button class="source-link" data-source="${t.id}" data-claim="${c.id}">${esc(bilingual('核对来源原句','Check source wording'))} ↗</button></div></div>
+   <div class="reading-level claim-list points-list" data-representation="points">${t.claims.map(c=>`<article class="claim point" id="${c.id}" data-claim-id="${c.id}" tabindex="-1">
+    <div class="point-body"><h3 class="point-claim">${esc(c.title)}</h3><p class="point-explain" data-reader-part="claim:${c.id}">${esc(c.text)}</p><div class="point-cites">${SQReading.evidenceActionHTML(c.evidence,data.source.canPlay,bilingual,{origin:true})}</div></div>
    </article>`).join('')}</div>
-  </div>
-  <div class="unit-actions">
-   <button class="link-btn" id="quote-${t.id}" data-quote="${t.id}" aria-controls="evidence-${t.id}"></button>
-   <button class="link-btn" id="full-${t.id}" data-full="${t.id}"></button>
-   <button class="ts time" data-listen="${t.id}">${esc(tr('reader.playFrom',{time:topicTime(t)}))}</button>
-   <button class="link-btn narrow-context" data-context="${t.id}">${esc(bilingual('旁注','Notes'))} ↗</button>
-  </div>
-  <div class="evidence" id="evidence-${t.id}" hidden>
-   <div class="evidence-head"><span>${esc(bilingual('引用原句 · 节选','Verbatim excerpts'))}</span><span>${esc(bilingual('讲者表述 · 供核对','Speaker’s words · check in context'))}</span></div>
-   <div class="evidence-quotes">${evidenceWithActions(SQReading.evidenceForTopic(t,null))}</div>
   </div>
  </section>`).join('');
  $('cards').innerHTML=topics.map((t,i)=>`<button class="topic-card" id="card-${t.id}" data-card="${t.id}" data-reader-unit="${t.id}" data-tone="${i%6}">
@@ -139,20 +150,17 @@ function render(){
   <p data-reader-part="card:${t.id}">${esc(t.gist===topicSeeds[i].gist?bilingual('主题尚未生成，完整来源可读。','Topics are pending. The complete source is ready.'):t.gist)}</p>
   <span class="meta">${esc(topicTime(t))}</span><span class="roles">${roles(t)}</span>
  </button>`).join('');
- $('map-tree').innerHTML=data.groups.map(g=>`<section class="map-branch" data-group-id="${g.id}"><h2 class="map-group">${esc(bilingual('来源与要点','Source and key points'))}</h2>${g.topicIds.map(id=>{const t=topic(id),i=unitPositions.get(id);return `<details class="map-sub" id="map-${id}" data-reader-unit="${id}" data-tone="${i%6}" open><summary class="node topic"><span class="map-topic-index">${padIndex(i)}</span><b data-reader-part="map:${id}">${esc(topicTitle(t))}</b><span class="map-topic-count">${esc(bilingual(`${t.claims.length} 个要点`,`${t.claims.length} ${t.claims.length===1?'point':'points'}`))}</span></summary><div class="map-claims">${t.claims.map(c=>`<div class="map-claim" data-claim-id="${c.id}"><button class="node claim-node" id="node-${c.id}" data-node="${id}" data-claim="${c.id}">${esc(c.title)}</button><button class="link-btn map-source" id="source-${c.id}" data-map-quote="${c.id}" aria-label="${esc(bilingual('查看原句：','View quote: ')+c.title)}">${esc(bilingual('原句','Quote'))}</button></div>`).join('')}</div></details>`}).join('')}</section>`).join('');
+ renderMap();
  const o=data.orientation;
  $('conclusion-line').textContent=o.gist;
  $('orientation-body').innerHTML=[['domain',o.domain],['question',o.question],['arc',o.about],['view',o.view],['evidence',o.worth]].map(([key,value])=>`<dt>${esc(tr('reader.orientation.'+key))}</dt><dd>${esc(value)}</dd>`).join('');
  $('doc-meta').textContent=tr('reader.sections',{count:topics.length});
  $('overview-count').textContent=tr('reader.sections',{count:topics.length});
- $('reader-source-note').textContent=data.source.sourceType==='asr'
-  ?bilingual('本地转写。可回听原声核对识别与引用。','Transcribed locally. Play the source to check recognition and quotes.')
-  :bilingual('全文保留完整来源；时间沿用来源记录。','Full text preserves the complete local source and its original timestamps.');
  sync();
 }
 function contextHTML(t){
- const note=t.note?`<div class="at">${esc(topicTime(t))}</div><section class="annotation"><h3>${esc(bilingual('条件 · 来源原句','Conditions · verbatim source'))}</h3><p>${esc(t.note)}</p><p class="note-kind">${esc(bilingual('模型选取的适用前提，请结合全文核对。','Conditions selected by AI. Check them against the complete source.'))}</p></section>`:'';
- const relation=t.relation?`<section class="annotation"><h3>${esc(bilingual('内容关系','Related section'))}</h3><button data-go="${t.relation}">${esc(t.relationText)}<br>${esc(topicTime(topic(t.relation)))} ↗</button></section>`:'';
+ const note=t.note?`<section class="annotation"><h3>${esc(bilingual('条件 · 来源原句','Conditions · source'))}</h3><p>${esc(t.note)}</p></section>`:'';
+ const relation=t.relation?`<section class="annotation"><h3>${esc(bilingual('相关段落','Related section'))}</h3><button data-go="${t.relation}">${esc(t.relationText)}</button></section>`:'';
  return note+relation;
 }
 function sync(){
@@ -169,17 +177,7 @@ function sync(){
   const sourcePart=unit.querySelector('[data-representation=full] p');
   const sourceHTML=SQReading.sourceHTML(t,selectedClaim,sourceFocus);
   if(sourcePart.innerHTML!==sourceHTML)sourcePart.innerHTML=sourceHTML;
-  const evidence=$('evidence-'+t.id).querySelector('.evidence-quotes');
-  const evidenceHTML=evidenceWithActions(SQReading.evidenceForTopic(t,selectedClaim));
-  if(evidence.innerHTML!==evidenceHTML)evidence.innerHTML=evidenceHTML;
-  const active=localFull.has(t.id)?'full':level;
-  unit.querySelectorAll('[data-representation]').forEach(el=>el.hidden=el.dataset.representation!==active);
-  $('evidence-'+t.id).hidden=!quotes.has(t.id);
-  $('quote-'+t.id).textContent=quotes.has(t.id)?bilingual('收起段内引用','Hide quotes'):bilingual('展开段内引用','Show quotes');
-  $('quote-'+t.id).setAttribute('aria-expanded',quotes.has(t.id));
-  $('full-'+t.id).hidden=level==='full';
-  $('full-'+t.id).textContent=localFull.has(t.id)?bilingual('收回当前层','Return to this layer'):bilingual('原位读全文','Show full text here');
-  $('full-'+t.id).setAttribute('aria-expanded',localFull.has(t.id));
+  unit.querySelectorAll('[data-representation]').forEach(el=>el.hidden=el.dataset.representation!==level);
   $('nav-'+t.id).setAttribute('aria-current',t.id===current);
   $('card-'+t.id).classList.toggle('current',t.id===current);
  }
@@ -189,25 +187,34 @@ function sync(){
   el.setAttribute('aria-selected',selected);
   el.tabIndex=selected||(!selectedLayer&&el.dataset.level==='full')?0:-1;
  });
- document.querySelectorAll('.claim').forEach(el=>el.classList.toggle('selected',el.id===selectedClaim));
- document.querySelectorAll('.map-claim').forEach(el=>el.classList.toggle('selected',el.dataset.claimId===selectedClaim));
- document.querySelectorAll('.map-sub>summary').forEach(el=>el.setAttribute('aria-current',el.parentElement.dataset.readerUnit===current));
+ document.querySelectorAll('.point,.leaf').forEach(el=>el.classList.toggle('selected',el.dataset.claimId===selectedClaim));
+ for(const branch of $('map-tree').querySelectorAll('[data-map-topic]')){
+  const id=branch.dataset.mapTopic,button=mapTopic(id),open=!mapClosed.has(id);
+  branch.classList.toggle('collapsed',!open);
+  if(mapDesign==='a'){
+   button.classList.toggle('is-current',id===current);
+   button.setAttribute('aria-expanded',open);
+  }else branch.classList.toggle('is-current',id===current);
+  button.setAttribute('aria-current',id===current);
+ }
  $('map-location').textContent=tr('reader.map.location')+' · '+topicTitle(topic(current));
  const index=unitPositions.get(current);
  $('mini-text').textContent=`${index+1} / ${topics.length}`;
  const read=`${100*(index+1)/topics.length}%`;
  $('mini').style.setProperty('--read',read);
  $('progress').style.setProperty('--read',read);
- $('layer-description').textContent=layerTooltip(level);
  $('point-tools').hidden=level!=='points';
  $('back').hidden=!history.length;
- $('back').textContent=history.at(-1)?.view==='topics'?'← '+tr('reader.overview'):history.at(-1)?.view==='map'?'← '+layerLabel('topics'):bilingual('← 返回原阅读位置','← Back to reading position');
+ const backLabel=history.at(-1)?.view==='topics'?tr('reader.overview'):history.at(-1)?.view==='map'?layerLabel('topics'):bilingual('返回原阅读位置','Back to reading position');
+ $('back').innerHTML=readerIcon('arrow-left')+esc(backLabel);
  const t=topic(current);
+ $('open-context').hidden=!t.note&&!t.relation;
+ $('open-quotes').hidden=!t.claims.some(c=>c.evidence.length);
  $('context').innerHTML=contextHTML(t);
  $('context').hidden=(!t.note&&!t.relation)||view!=='reading';
  refreshMapQuote();
 }
-function snapshot(){return {level,view,current,selectedClaim,sourceFocus,quotes:[...quotes],localFull:[...localFull],anchor:capture(),focus:document.activeElement?.id,drawer:drawerKind,mapAnchor:view==='map'?captureMapAnchor():null,mapCursor,collapsedMapAnchor,mapOpen:[...document.querySelectorAll('.map-sub[open]')].map(el=>el.id)};}
+function snapshot(){return {level,view,current,selectedClaim,sourceFocus,anchor:capture(),focus:document.activeElement?.id,drawer:drawerKind,mapAnchor:view==='map'?captureMapAnchor():null,mapCursor,collapsedMapAnchor,mapClosed:[...mapClosed]};}
 function closeDrawer(focus=false){
  if(!drawerKind)return;
  const drawer=$('drawer');drawer.hidden=drawer.inert=$('scrim').hidden=true;drawer.classList.remove('open');
@@ -215,24 +222,29 @@ function closeDrawer(focus=false){
  if(focus)(drawerReturn?.getClientRects().length?drawerReturn:$('open-more'))?.focus({preventScroll:true});
  drawerReturn=null;
 }
-function restore(s){closeDrawer();sourceFocus=s.sourceFocus||null;level=s.level;view=s.view;current=s.current;selectedClaim=s.selectedClaim;mapCursor=s.mapCursor;collapsedMapAnchor=s.collapsedMapAnchor;quotes=new Set(s.quotes);localFull=new Set(s.localFull);document.querySelectorAll('.map-sub').forEach(el=>el.open=s.mapOpen.includes(el.id));if(view==='map'&&s.mapAnchor){sync();requestAnimationFrame(()=>restoreMapAnchor(s.mapAnchor));}else{preserve(s.anchor,()=>sync());requestAnimationFrame(()=>{if(s.drawer)openDrawer(s.drawer);$(s.focus)?.focus({preventScroll:true});});}}
+function restore(s){closeDrawer();sourceFocus=s.sourceFocus||null;level=s.level;view=s.view;current=s.current;selectedClaim=s.selectedClaim;mapCursor=s.mapCursor;collapsedMapAnchor=s.collapsedMapAnchor;mapClosed=new Set(s.mapClosed);if(view==='map'&&s.mapAnchor){sync();requestAnimationFrame(()=>restoreMapAnchor(s.mapAnchor));}else{preserve(s.anchor,()=>sync());requestAnimationFrame(()=>{if(s.drawer)openDrawer(s.drawer);$(s.focus)?.focus({preventScroll:true});});}}
 function back(){finishReadingMotion();const s=history.pop();if(s)restore(s);}
 function switchLevel(next){if(next==='topics')finishReadingMotion();if(next==='topics'){if(view==='topics')return;history.push(snapshot());const a=capture();if(a)current=a.unitId;view='topics';closeDrawer();sync();$('card-'+current).scrollIntoView({block:'center',behavior:'instant'});return;}
  const old=capture();if(view==='reading'&&old)current=old.unitId;
  if(view!=='reading'){history.push(snapshot());view='reading';level=next;sync();$(current).scrollIntoView({block:'start',behavior:'instant'});}else{animateReadingChange(()=>{level=next;sync();},old);}closeDrawer();
 }
-function showMap(){finishReadingMotion();if(view==='map')return;const a=capture();if(view==='reading'&&a)current=a.unitId;history.push(snapshot());view='map';level='points';closeDrawer();$('map-'+current).open=true;sync();$('map-'+current).scrollIntoView({block:'center',behavior:'instant'});}
-function go(id,next=level,claim=null,trigger=null){finishReadingMotion();userScroll=false;const saved=snapshot();if(view==='topics'){saved.current=id;saved.focus='card-'+id;saved.anchor=captureContentAnchor(canvas(),viewport(),id);}else if(view==='map'&&trigger?.closest('.map-sub')){saved.mapAnchor=captureMapAnchor(trigger);saved.current=id;saved.selectedClaim=claim;sourceFocus=null;saved.focus=trigger.id;saved.mapCursor=trigger.id;mapCursor=trigger.id;}history.push(saved);closeDrawer();current=id;view='reading';level=next==='topics'?'concise':next;selectedClaim=claim;sourceFocus=null;localFull.delete(id);sync();busy=true;requestAnimationFrame(()=>{(claim&&next==='points'?$(claim):$(id)).scrollIntoView({block:'start',behavior:'instant'});$(id).focus({preventScroll:true});requestAnimationFrame(()=>{busy=false;rememberReadingPosition();});});}
-function toggle(id,set){const a=captureContentAnchor($('reader'),viewport(),id);set.has(id)?set.delete(id):set.add(id);current=id;preserve(a,()=>sync());}
+function showMap(){if(view!=='map')navigateView('map','points');}
+function go(id,next=level,claim=null,trigger=null){
+ if(view!=='reading'){navigateView('reading',next==='topics'?'concise':next,id,claim,trigger);return;}
+ finishReadingMotion();history.push(topicSnapshot());userScroll=false;closeDrawer();current=id;level=next==='topics'?'concise':next;selectedClaim=claim;sourceFocus=null;sync();
+ const target=claim&&next==='points'?$(claim):$(id);
+ target.scrollIntoView({block:'start',behavior:'instant'});target.focus({preventScroll:true});rememberReadingPosition();
+}
 function openDrawer(kind){
  if(!drawerKind)drawerReturn=document.activeElement;
  drawerKind=kind;
- const titles={search:tr('reader.searchSource'),review:bilingual('可选审读','Review'),context:bilingual('本段旁注','Section notes'),info:tr('fileInfo.title')};
+ const titles={search:tr('reader.searchSource'),review:bilingual('审读','Review'),context:bilingual('旁注','Section notes'),quotes:bilingual('引用','Quotes'),info:tr('fileInfo.title')};
  $('drawer-title').textContent=titles[kind];
  const bodies={
   search:()=>`<input type="search" id="source-search-query" aria-label="${esc(titles.search)}" value="${esc(sourceSearchQuery)}" placeholder="${esc(titles.search)}"><div id="source-search-results">${sourceSearchHTML()}</div>`,
-  review:()=>`<p>${esc(bilingual('在问答中核对逻辑跳跃与证据缺口。','Ask about gaps in logic or evidence.'))}</p><button class="btn" data-drawer-ask>${esc(tr('reader.ask'))}</button>`,
+  review:()=>`<button class="btn" data-drawer-ask>${esc(tr('reader.ask'))}</button>`,
   context:()=>contextHTML(topic(current)),
+  quotes:()=>evidenceWithActions(SQReading.evidenceForTopic(topic(current),selectedClaim)),
   info:()=>`<dl class="info-list"><dt>${esc(tr('fileInfo.name'))}</dt><dd>${esc(data.title)}</dd><dt>${esc(tr('fileInfo.characters'))}</dt><dd>${sourceUnits.reduce((total,u)=>total+[...u.full].length,0).toLocaleString(getLocale())}</dd><dt>${esc(tr('reader.outline'))}</dt><dd>${esc(tr('reader.sections',{count:sourceUnits.length}))}</dd></dl>`,
  };
  const drawer=$('drawer');
@@ -253,17 +265,20 @@ document.addEventListener('click',e=>{
  if(d.level)selectReadingLayer(d.level);
  else if(d.card)go(d.card,'concise');
  else if(d.node)go(d.node,'points',d.claim,button);
- else if(d.source)go(d.source,'full',d.claim,button);
+ else if(d.cardTopic)go(d.cardTopic,'points',null,button);
+ else if(d.toggle){
+  current=d.toggle;
+  if(mapClosed.has(current))mapClosed.delete(current);else mapClosed.add(current);
+  mapCursor=button.id;sync();rememberMapPositions();
+ }
  else if(d.go){go(d.go);if(visualMode.matches)updateOutline(false);}
- else if(d.quote)toggle(d.quote,quotes);
- else if(d.full)toggle(d.full,localFull);
- else if(d.context){current=d.context;openDrawer('context');}
- else if(d.listen){const t=topic(d.listen),sentence=t.claims.find(c=>c.id===selectedClaim)?.evidence[0];sendHost('listen',{sourceId:t.sourceId,sentenceId:sentence?.id});}
  else if('drawerAsk' in d){closeDrawer(true);sendHost('tools');}
 });
 $('open-map').onclick=$('side-map').onclick=showMap;
 $('map-to-list').onclick=()=>switchLevel('points');
 $('open-review').onclick=()=>openDrawer('review');
+$('open-context').onclick=()=>openDrawer('context');
+$('open-quotes').onclick=()=>openDrawer('quotes');
 $('open-overview').onclick=()=>switchLevel('topics');
 $('open-nav').onclick=()=>{
  const mapWasOpen=view==='map';if(mapWasOpen)switchLevel('points');

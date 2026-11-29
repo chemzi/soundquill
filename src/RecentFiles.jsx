@@ -1,4 +1,5 @@
 import React,{useEffect,useRef,useState} from 'react';
+import Icon from './Icon.js';
 import {trashSourceRecord} from './recent-file-actions.js';
 import {bilingual as b,t} from './i18n/index.js';
 
@@ -54,7 +55,7 @@ export default function RecentFiles({items,currentId,active,busy,stageLabels,onS
    const label=stageLabels[item.stage]||item.stage;
    return <div key={item.id} className={`recent-file-row${currentId===item.id?' selected':''}`} onContextMenu={event=>open(event,item)}>
    <button className="recent-file-main" disabled={busy||active&&currentId!==item.id} aria-current={currentId===item.id?'page':undefined} onClick={()=>onSelect(item)} title={item.name}><span className="name">{item.name}</span><small className="meta"><span className="status-dot" data-state={status} aria-hidden="true"/>{label}</small></button>
-   <button className="recent-file-more" aria-label={`${t('common.more')} · ${item.name}`} aria-haspopup="menu" aria-expanded={menu?.job.id===item.id} onClick={event=>open(event,item)} disabled={busy}>⋯</button>
+   <button className="recent-file-more" aria-label={`${t('common.more')} · ${item.name}`} aria-haspopup="menu" aria-expanded={menu?.job.id===item.id} onClick={event=>open(event,item)} disabled={busy}><Icon name="dots"/></button>
    {confirm?.id===item.id&&<div ref={confirmNode} className="file-action-confirm" role="alertdialog" aria-label={t('recent.confirmRemove',{name:item.name})} onKeyDown={event=>{if(event.key==='Escape'){event.preventDefault();event.stopPropagation();if(!working)closeConfirm();}}}>
     <p>{b('删除这条记录？','Remove this library entry?')}</p><p>{b('原文件和已生成文件仍保留。','Original and generated files stay where they are.')}</p>{confirm.error&&<p role="alert">{confirm.error}</p>}
     <div className="actions file-action-buttons"><button className="select" onClick={closeConfirm} disabled={working}>{t('common.cancel')}</button><button className="danger" onClick={removeRecord} disabled={working}>{working?b('正在删除…','Removing…'):t('recent.confirmRemoveAction')}</button></div>
@@ -65,11 +66,11 @@ export default function RecentFiles({items,currentId,active,busy,stageLabels,onS
    {!menu.loading&&source?.message&&<p className="file-menu-note">{source.message}</p>}
    {menu.error&&<p className="file-menu-note error" role="alert">{menu.error}</p>}
    <button role="menuitem" disabled={busy||working||active&&currentId!==menu.job.id} onClick={()=>{const item=menu.job;close();onSelect(item);}}>{t('recent.menu.open')}</button>
-   <button role="menuitem" disabled={!desktop||working||!source?.can_reveal} onClick={()=>act('native_reveal_file')}>{t('recent.menu.reveal')}</button>
-   <button role="menuitem" disabled={!desktop||working||!source?.can_copy} onClick={()=>act('native_copy_path')}>{b('复制原文件路径','Copy original file path')}</button>
+   <button role="menuitem" disabled={!desktop||working||!source?.can_reveal} onClick={()=>act('native_reveal_file')}><Icon name="folder"/>{t('recent.menu.reveal')}</button>
+   <button role="menuitem" disabled={!desktop||working||!source?.can_copy} onClick={()=>act('native_copy_path')}><Icon name="copy"/>{b('复制原文件路径','Copy original file path')}</button>
    <hr/>
-   <button role="menuitem" disabled={working||active&&currentId===menu.job.id} onClick={()=>{const selected=menu.job;close();setConfirm(selected);}}>{t('recent.menu.remove')}…</button>
-   <button role="menuitem" className="danger" disabled={!desktop||working||!source?.can_trash} onClick={trash}>{b('移至回收站并删除记录…','Move to Recycle Bin and remove…')}</button>
+   <button role="menuitem" disabled={working||active&&currentId===menu.job.id} onClick={()=>{const selected=menu.job;close();setConfirm(selected);}}><Icon name="trash"/>{t('recent.menu.remove')}…</button>
+   <button role="menuitem" className="danger" disabled={!desktop||working||!source?.can_trash} onClick={trash}><Icon name="trash"/>{b('移至回收站并删除记录…','Move to Recycle Bin and remove…')}</button>
   </div>}
  </>;
 }

@@ -8,10 +8,10 @@ test('excerpt source order, contiguous runs and context remain distinct',()=>{
  const g=keyExcerptGroups(source,['s4','s2','s1']);assert.deepEqual(g.map(x=>x.sentences.map(s=>s.id)),[['s1','s2'],['s4']]);assert.equal(g[0].before.id,'s0');assert.equal(g[0].after.id,'s3');assert.equal(g[1].after,null);
 });
 test('empty, invalid, duplicate and mismatched selections do not invent quotes',()=>{
- assert.deepEqual(keyExcerptGroups(source,[]),[]);assert.match(keyExcerptsHTML(source,[]),/没有已选/);
+ assert.deepEqual(keyExcerptGroups(source,[]),[]);assert.match(keyExcerptsHTML(source,[]),/class="key-empty"/);
  for(const ids of [['no'],['s1','s1']])assert.throws(()=>keyExcerptGroups(source,ids));
  assert.throws(()=>keyExcerptGroups({...source,full:'bad'},['s1']));
 });
 test('rendered quotes escape source and expose source locator without invented times',()=>{
- const html=keyExcerptsHTML(source,['s4','s1'],true);assert.doesNotMatch(html,/<script>|data-play-sentence/);assert.match(html,/&lt;script&gt;/);assert.match(html,/data-locate-sentence="s1"/);assert.match(html,/与上一片段不连续/);assert.match(html,/对照上下文/);
+ const html=keyExcerptsHTML(source,['s4','s1'],true);assert.doesNotMatch(html,/<script>|data-play-sentence/);assert.match(html,/&lt;script&gt;/);assert.match(html,/data-locate-sentence="s1"/);assert.equal((html.match(/<article class="key-excerpt">/g)||[]).length,2);assert.equal((html.match(/class="citation"/g)||[]).length,2);assert.match(html,/对照上下文/);
 });

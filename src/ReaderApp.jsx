@@ -12,7 +12,7 @@ export default forwardRef(function ReaderApp({
  preferences,analysisConfigured,onOpenSettings,onPreferences,onExport,onCloseOverlay,
 },ref){
  const [source,setSource]=useState(null),[error,setError]=useState(''),[readError,setReadError]=useState(''),[loading,setLoading]=useState(true),[consent,setConsent]=useState(null),[starting,setStarting]=useState(false);
- const autoChecked=useRef(null),startLock=useRef(false),retryId=useRef(null),operationSeq=useRef(0);
+ const autoChecked=useRef(null),startLock=useRef(false),retryId=useRef(null),operationSeq=useRef(0),unplayableRevision=useRef(null);
  const frame=useRef(null),latest=useRef(null),ready=useRef(false),readySource=useRef(null),pendingLocation=useRef(null),active=useRef(true),readSeq=useRef(0),accepted=useRef(0);
  const frameSession=useRef(null),[frameState,setFrameState]=useState({revision:null,phase:'idle'});
  const channel=useMemo(()=>crypto.randomUUID(),[job.id,job.asr_attempt_id]);
@@ -29,16 +29,32 @@ export default forwardRef(function ReaderApp({
  const sendPolicy=()=>{post({action:'policy',mode:autoChecked.current?.mode,configured:analysisConfigured===true,exports:job.exports,fileInfo:{name:job.name,duration:job.duration}});};
  useEffect(sendPreferences,[preferences]);
  useEffect(sendPolicy,[analysisConfigured,job.exports,job.name,job.duration]);
+ const canPlay=current=>current?.mediaAvailable===true&&current.source.revision!==unplayableRevision.current;
  function loadFrame(event,attemptId){
   if(event.currentTarget!==frame.current||!sameReaderSource(source,latest.current?.source))return;
   const identity=frameSession.current?.loaded(attemptId);if(!identity)return;
   ready.current=false;readySource.current=null;
   const target=frame.current.contentWindow;
-  if(target){target.postMessage({channel,action:'initialize-reader',...identity,source:{...source,canPlay:job.input_source?.kind!=='text'},title:job.name},location.origin);frameSession.current?.sent(identity);}
+  if(target){target.postMessage({channel,action:'initialize-reader',...identity,source:{...source,canPlay:canPlay(latest.current)},title:job.name},location.origin);frameSession.current?.sent(identity);}
  }
  function recoverFrame(){if(frameSession.current?.recover()){ready.current=false;readySource.current=null;}}
  function deliverLocation(){const target=pendingLocation.current;if(!target)return false;if(target.sourceRevision!==latest.current?.source?.revision){pendingLocation.current=null;return false;}if(!post({action:'locate',...target}))return false;pendingLocation.current=null;return true;}
- useImperativeHandle(ref,()=>({locateSegment(segmentId){const value=segmentEvidence(latest.current?.source,segmentId);if(!value)return false;pendingLocation.current=value;deliverLocation();return true;},resume(){post({action:'resume-reading'});}}));
+ useImperativeHandle(ref,()=>({
+  locateSegment(segmentId){
+   const value=segmentEvidence(latest.current?.source,segmentId);
+   if(!value)return false;
+   pendingLocation.current=value;deliverLocation();return true;
+  },
+  locateUnavailableMedia(target){
+   const current=latest.current?.source;
+   if(target.sourceRevision!==current?.revision||!target.sentenceId)return false;
+   const value=readerEvidence(current,target.sourceId,target.sentenceId);
+   if(!value)return false;
+   unplayableRevision.current=current.revision;
+   pendingLocation.current={...value,mediaUnavailable:true};deliverLocation();return true;
+  },
+  resume(){post({action:'resume-reading'});}
+ }));
  async function refresh(initial=false){const seq=++readSeq.current;try{const value=await request(`/api/jobs/${job.id}/reader`);if(!active.current||seq!==readSeq.current)return;accepted.current=seq;
   setReadError('');if(!sameReaderSource(latest.current?.source,value.source))pendingLocation.current=null;
   latest.current=value;setSource(previous=>sameReaderSource(previous,value.source)?previous:value.source);post({action:'state',analysis:value.analysis,dispatch:value.dispatch,initial});setLoading(false);
@@ -74,7 +90,13 @@ export default forwardRef(function ReaderApp({
   else if(action==='set-preferences')onPreferences?.(event.data);
   else if(action==='close-overlay')onCloseOverlay?.();
   else if(action==='export'&&['txt','srt','vtt'].includes(event.data.format)&&job.exports?.includes(event.data.format))onExport?.(event.data.format);
-  else if(action==='listen'){const target=readerEvidence(latest.current?.source,event.data.sourceId,event.data.sentenceId);if(target&&job.input_source?.kind!=='text'&&Number.isFinite(target.start))onListen({...target,projectId:job.id,attemptId:job.asr_attempt_id??null});}
+  else if(action==='listen'){
+   const current=latest.current;
+   const target=readerEvidence(current?.source,event.data.sourceId,event.data.sentenceId,event.data.endSentenceId);
+   if(!target)return;
+   if(canPlay(current)&&Number.isFinite(target.start))onListen({...target,projectId:job.id,attemptId:job.asr_attempt_id??null});
+   else post({action:'locate',...target,mediaUnavailable:!canPlay(current)});
+  }
  };window.addEventListener('message',listener);return()=>window.removeEventListener('message',listener);},[channel,source,starting,preferences,analysisConfigured,job.exports,job.name,job.duration,onTools,onFiles,onNewAnalysis,onListen,onOpenSettings,onPreferences,onExport,onCloseOverlay]);
  const currentFrame=source&&frameState.revision===source.revision&&frameState.layout===source.layout;
  const framePending=source&&(!currentFrame||['idle','loading','initializing'].includes(frameState.phase));

@@ -97,7 +97,7 @@ async def lifespan(app):
     project_reads.close()
     app.state.session_capability = None
 
-app = FastAPI(title='SoundQuill', version='1.3.3', lifespan=lifespan)
+app = FastAPI(title='SoundQuill', version='1.3.4', lifespan=lifespan)
 
 @app.exception_handler(sqlite3.OperationalError)
 async def database_error(request, error):
@@ -1283,7 +1283,16 @@ analysis_service.source_identity=project_reads.identity
 from .analysis_workflow import install_workflow
 workflow_service=install_workflow(app,lambda:DATA,lookup,project_folder,analysis_service)
 from .reader_service import install_reader
-reader_service=install_reader(app,analysis_service)
+def reader_media_available(identifier):
+    job=lookup(identifier)
+    if (job.get('input_source') or {}).get('kind')=='text':
+        return False
+    try:
+        return playback_media(project_folder(job),job.get('extension','')).is_file()
+    except AudioIntegrityError:
+        return False
+
+reader_service=install_reader(app,analysis_service,reader_media_available)
 
 if (ROOT/'dist').is_dir():
     app.mount('/',StaticFiles(directory=ROOT/'dist',html=True),name='frontend')

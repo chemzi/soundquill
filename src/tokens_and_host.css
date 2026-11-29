@@ -87,7 +87,6 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.library-sidebar .brand img,
 .library-sidebar .brand svg { flex: none; width: 20px; height: 20px; }
 
 .library-sidebar .new {
@@ -397,6 +396,7 @@
   background: var(--color-bg);
   color: var(--color-ink-3);
 }
+.drop .drop-icon svg { width: 18px; height: 18px; }
 .drop .drop-title,
 .drop > h2 {
   margin: 0;
@@ -1276,30 +1276,7 @@ dialog.confirm-dialog .actions { display: flex; justify-content: flex-end; gap: 
 }
 
 /* React controls and retained document surfaces */
-.icon {
-  display: inline-block;
-  flex: none;
-  width: 16px;
-  height: 16px;
-  background: currentColor;
-  mask: var(--icon-image) center / contain no-repeat;
-  vertical-align: middle;
-}
-.icon-btn .icon { grid-area: 1 / 1; }
 .library-sidebar .brand .icon-btn svg { width: 16px; height: 16px; }
-.library-sidebar .brand:has(.brand-mark)::before {
-  content: "";
-  flex: none;
-  width: 20px;
-  height: 20px;
-  background: var(--color-ink);
-  mask: url("./assets/brand/soundquill-mark.svg") center / contain no-repeat;
-}
-.library-sidebar .brand .brand-mark { display: none; }
-.settings-trigger > .icon {
-  grid-row: span 2;
-  color: var(--color-ink-3);
-}
 .sr-only {
   position: absolute;
   width: 1px;
@@ -1321,7 +1298,7 @@ dialog.confirm-dialog .actions { display: flex; justify-content: flex-end; gap: 
   align-items: start;
   gap: var(--space-2);
 }
-.recent-file-main > .icon {
+.recent-file-main > svg.i {
   margin-top: 2px;
   color: var(--color-ink-3);
 }
@@ -2200,5 +2177,4 @@ summary { cursor: pointer; }
 
 @media (forced-colors: active) {
   :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
-  .icon { forced-color-adjust: none; background: ButtonText; }
 }

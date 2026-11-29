@@ -117,7 +117,7 @@ try {
   await until('iframe preference sets both themes',()=>evaluate(`document.documentElement.dataset.theme==='dark'&&${frame}.body.dataset.theme==='dark'`));
   await evaluate(`(()=>{const el=${frame}.querySelector('#pref-locale');el.value='en';el.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await until('both locales change',()=>evaluate(`document.documentElement.lang==='en'&&${frame}.documentElement.lang==='en'&&${frame}.querySelector('#level-full').textContent.includes('Full')`));
-  assert.match(await evaluate(`${frame}.querySelector('#layer-description').textContent`),/original sections/);
+  assert.match(await evaluate(`${frame}.querySelector('#level-full').title`),/original sections/);
   await click('[data-pref=fontSize] [data-value=lg]',frame);
   await click('[data-pref=width] [data-value=narrow]',frame);
   await click('[data-pref=motion] [data-value=reduced]',frame);

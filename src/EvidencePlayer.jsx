@@ -1,8 +1,9 @@
 import React,{useEffect,useRef,useState} from 'react';
+import Icon from './Icon.js';
 import {playbackTarget} from './reader-evidence.js';
 import {bilingual as b,format,t} from './i18n/index.js';
 
-export default function EvidencePlayer({job,target,sourceRevision,src,track,onClose}){
+export default function EvidencePlayer({job,target,sourceRevision,src,track,onClose,onUnavailable}){
  const video=useRef(null),pending=useRef(null),surface=useRef(null),drag=useRef(null);
  const [error,setError]=useState(''),[position,setPosition]=useState(null);
  const errors={
@@ -31,8 +32,11 @@ export default function EvidencePlayer({job,target,sourceRevision,src,track,onCl
  useEffect(()=>()=>{video.current?.pause();},[]);
  const current=playbackTarget(target,job,sourceRevision);if(!current)return null;
  const caption=job.transcript?.segments?.find(segment=>segment.segment_id===current.segmentId)?.text;
- const timeRange=`${current.start.toFixed(1)}–${Number.isFinite(current.end)?current.end.toFixed(1):'?'}`;
- return <aside ref={surface} style={position||undefined} className="evidence-player" role="region" aria-label={t('player.title')}><header onPointerDown={beginDrag} onPointerMove={move} onLostPointerCapture={()=>{drag.current=null;}}><span>{t('player.title')} · <time className="timestamp" title={b(`${timeRange} 秒`,`${timeRange} seconds`)}>{t('player.at',{time:format.duration(current.start)})}</time></span><button aria-label={t('player.close')} title={t('player.close')} onClick={()=>{video.current?.pause();onClose();}}>×</button></header>
- <video key={job.id+':'+(job.asr_attempt_id??'')} ref={video} src={src} controls preload="metadata" onLoadedMetadata={apply} onError={()=>setError('playback')}>{track&&<track kind="subtitles" src={track} srcLang={job.input_source?.language||'zh'} label={b('来源字幕','Source subtitles')} default/>}</video>
- {caption&&<p>{caption}</p>}{error&&<p role="status">{errors[error]}</p>}<p className="note">{b('播放位置沿用原始段落的时间。','Playback uses the original segment timing.')}</p></aside>;
+ const end=Number.isFinite(current.end)?current.end:null;
+ const seconds=end===null?current.start.toFixed(1):`${current.start.toFixed(1)}–${end.toFixed(1)}`;
+ const startLabel=format.duration(current.start);
+ const rangeLabel=end===null?t('player.at',{time:startLabel}):`${startLabel}–${format.duration(end)}`;
+ return <aside ref={surface} style={position||undefined} className="evidence-player" role="region" aria-label={t('player.title')}><header onPointerDown={beginDrag} onPointerMove={move} onLostPointerCapture={()=>{drag.current=null;}}><span>{t('player.title')} · <time className="timestamp" title={b(`${seconds} 秒`,`${seconds} seconds`)}>{rangeLabel}</time></span><button aria-label={t('player.close')} title={t('player.close')} onClick={()=>{video.current?.pause();onClose();}}><Icon name="x"/></button></header>
+ <video key={job.id+':'+(job.asr_attempt_id??'')} ref={video} src={src} controls preload="metadata" onLoadedMetadata={apply} onError={()=>{if(!onUnavailable?.(current))setError('playback');}}>{track&&<track kind="subtitles" src={track} srcLang={job.input_source?.language||'zh'} label={b('来源字幕','Source subtitles')} default/>}</video>
+ {caption&&<p>{caption}</p>}{error&&<p role="status">{errors[error]}</p>}</aside>;
 }

@@ -86,9 +86,6 @@ function availability(){
    note.textContent=pendingTasks.has(task)?tr('status.popover.apply'):stateName(tasks[task]?.status);
    if(repr==='keys')el.querySelectorAll('.key-empty').forEach(message=>message.hidden=!ready);
   }
-  $('quote-'+t.id).disabled=!bundle||!t.claims.length;
-  unit.querySelector('[data-listen]').hidden=!data.source.canPlay||!Number.isFinite(u.start);
-  unit.querySelector('[data-context]').hidden=!t.note&&!t.relation;
   const stage=u.id+'/'+(level==='concise'?'concise':'bundle');
   $('nav-'+t.id).querySelector('.status-dot').dataset.state=stateDot(tasks[stage]?.status);
  }
@@ -98,7 +95,7 @@ function availability(){
  }
  $('orientation').hidden=!data.orientation.ready||!['concise','points'].includes(level);
  $('setup-banner').hidden=bannerDismissed||!notConfigured();
- const empty=view==='reading'&&level!=='full'&&count[level]===0&&!localFull.size;
+ const empty=view==='reading'&&level!=='full'&&count[level]===0;
  $('layer-empty').hidden=!empty;
  $('units').hidden=empty;
  if(empty)emptyLayer($('layer-empty'),level,count[level]);
@@ -130,7 +127,8 @@ function updateAnalysisStatus(tasks,running){
   const [scope,stage]=key.split('/');
   const u=sourceUnits.find(unit=>unit.id===scope),i=u?unitPositions.get(u.topicId):-1;
   const name=(u?topicTitle(topic(u.topicId))+' · ':'')+(stageNames[stage]?.()||stage);
-  return `<li data-state="${failedTasks.has(task.status)?'failed':task.status}"><span class="idx">${i<0?'':padIndex(i)}</span><span class="name" title="${esc(name)}">${esc(name)}</span><span class="state" title="${esc(task.message||stateName(task.status))}"><span class="status-dot" data-state="${stateDot(task.status)}"></span>${esc(stateName(task.status))}</span></li>`;
+  const failed=failedTasks.has(task.status);
+  return `<li data-state="${failed?'failed':task.status}"><span class="idx">${i<0?'':padIndex(i)}</span><span class="name" title="${esc(name)}">${esc(name)}</span><span class="state"><span class="status-dot" data-state="${stateDot(task.status)}"></span>${esc(stateName(task.status))}</span>${failed&&task.message?`<p class="failure-reason">${esc(task.message)}</p>`:''}</li>`;
  }).join(''));
  $('analysis-list').hidden=!entries.length;
  $('analysis-start').hidden=running||status==='completed';
@@ -224,7 +222,10 @@ window.addEventListener('message',event=>{
   paintedMarkup.delete($('analysis-summary'));
   $('analysis-summary').textContent=event.data.message;showPopover('analysis-panel');
  }
- if(action==='locate')locateLocalSentence(event.data.sourceId,event.data.sentenceId);
+ if(action==='locate'){
+  if(event.data.mediaUnavailable&&data.source.canPlay){data.source.canPlay=false;render();}
+  locateLocalSentence(event.data.sourceId,event.data.sentenceId);
+ }
  if(action==='resume-reading'){
   const saved=lastReturnTarget,button=saved?.element?.isConnected?saved.element:$(saved?.id)||[...document.querySelectorAll('[data-play-sentence]')].find(el=>el.dataset.playSentence===saved?.sentenceId&&el.getClientRects().length);
   (button&&button.getClientRects().length?button:$('open-analysis'))?.focus({preventScroll:true});
@@ -264,7 +265,7 @@ document.addEventListener('keydown',e=>{
  if(key==='escape'){
   if(openPopover)showPopover(null,{focus:true});
   else if(drawerKind)closeDrawer(true);
-  else if(!$('map-source-note').hidden){$('map-source-note').hidden=true;$(mapCursor)?.focus({preventScroll:true});}
+  else if(!$('map-source-note').hidden){hoveredLeaf=focusedLeaf=null;refreshMapQuote();}
   else if(visualMode.matches&&document.body.classList.contains('nav-open')){updateOutline(false);$('open-nav').focus({preventScroll:true});}
   else sendHost('close-overlay');
   e.preventDefault();return;

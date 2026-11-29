@@ -10,6 +10,7 @@ import {bilingual, getLocale, setLocale, t as tr} from '../i18n/index.js';
 import * as SQReading from './reading-projection.js';
 import * as SQData from './reader-data.js';
 import {captureContentAnchor,restoreContentAnchor} from '../content-anchor.js';
+import {opusIcon,opusSprite} from '../opus-icons.js';
 let initialized=null;
 window.addEventListener('message',event=>{
  const message=event.data;
@@ -25,6 +26,6 @@ window.addEventListener('message',event=>{
  try{const data=SQData.readingData(message.source,message.title);initialize(data,message.channel,event.origin,identity);initialized={channel:message.channel,identity};}
  catch{document.body.textContent='阅读来源暂不可用，请返回文档库查看原始记录。';parent.postMessage({channel:message.channel,action:'reader-error',...identity},event.origin);}
 });
-function initialize(data,channel,hostOrigin,frameIdentity){\n${code}\n}\n`;
+function initialize(data,channel,hostOrigin,frameIdentity){\n document.body.insertAdjacentHTML('afterbegin',opusSprite);\n${code}\n}\n`;
 await writeFile(new URL('entry.js',dir),entry);
 await copyFile(new URL('reader.html',dir),new URL('reader.html',root));
