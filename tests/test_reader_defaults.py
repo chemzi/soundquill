@@ -3,7 +3,8 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx,pytest
 from fastapi import HTTPException
 from backend.reader_policy import budget
-from backend.reader_contract import source_document,prompt,validate
+from backend.reader_contract import source_document,validate
+from reader_v1_fixture import prompt
 from backend.reader_service import ReaderService
 from backend.providers import OpenAICompatibleProvider
 from backend.analysis import AnalysisService
@@ -15,7 +16,7 @@ def test_auto_ensure_concurrent_navigation_cancel_and_restart_never_rebill(tmp_p
     try:
         with ThreadPoolExecutor(6) as pool:docs=list(pool.map(lambda _:service.ensure('p'),range(12)))
         assert len({v['analysis']['batchId'] for v in docs})==1
-        assert wait(service)['status']=='completed' and len(FixtureProvider.calls)==4
+        assert wait(service)['status']=='completed' and len(FixtureProvider.calls)==3
         count=len(FixtureProvider.calls);assert service.ensure('p')['automatic']=='existing'
         service.shutdown();reader=ReaderService(service.analysis)
         assert reader.ensure('p')['automatic']=='existing' and len(FixtureProvider.calls)==count
@@ -77,7 +78,7 @@ def test_explicit_fast_to_deep_start_uses_distinct_generation_cache(tmp_path):
         start(service);first=wait(service);before=len(FixtureProvider.calls)
         config['deep_thinking']=True
         start(service);second=wait(service)
-        assert first['cacheKey']!=second['cacheKey'] and len(FixtureProvider.calls)==before+4
+        assert first['cacheKey']!=second['cacheKey'] and len(FixtureProvider.calls)==before+3
     finally:service.shutdown()
 
 def test_settings_defaults_persist_false_and_key_remains_session_only(tmp_path):

@@ -52,10 +52,10 @@ def test_gate_queue_timeout_is_not_reported_as_a_sent_model_request(tmp_path):
             doc=service.get('p')['analysis']
             timed=[t for t in doc['tasks'].values() if t['status']=='timeout']
             assert timed and all(t['code']=='queue_timeout' for t in timed)
-            assert all('provider_started_unix' not in a['providerTiming'] for t in timed for a in t['attemptDiagnostics'])
+            assert all('provider_started_unix' not in a['providerTiming'] for t in timed for a in t.get('attemptDiagnostics',[]))
         doc=wait(service)
-        blocked=[t for t in doc['tasks'].values() if t['status']=='blocked']
-        assert blocked and all(t['requestSent'] is False for t in blocked)
+        assert all(t['status']=='timeout' for t in doc['tasks'].values())
+        assert not any(t.get('value') for t in doc['tasks'].values())
     finally:service.shutdown()
 
 def test_diagnostic_whitelist_excludes_private_text_nonfinite_numbers_and_unknown_fields():
@@ -74,7 +74,7 @@ def test_failed_checkpoint_keeps_saved_results_and_stops_without_new_provider_ca
         monkeypatch.setattr(module,'atomic_json',lambda *args:(_ for _ in ()).throw(OSError(errno.ENOSPC,'synthetic full disk')))
         with pytest.raises(OSError):start(service)
         assert len(FixtureProvider.calls)==count and (tmp_path/'reader-v1.json').read_bytes()==before
-        assert service.runs['p']['cancel'].is_set() and service.runs['p']['doc']['persistenceError']=='storage_unavailable'
+        assert service.get('p')['analysis']==json.loads(before)
     finally:service.shutdown()
 
 def test_revocation_during_gate_observer_prevents_noncooperative_provider_entry():

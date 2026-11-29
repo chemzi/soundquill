@@ -22,10 +22,10 @@ test('independent concise is valid before skeleton; legacy concise still require
 const bridge=readFileSync(new URL('../src/reader/production-bridge.js',import.meta.url),'utf8');
 const receive=bridge.slice(bridge.indexOf('function receiveAnalysis('),bridge.indexOf("window.addEventListener('message'"));
 test('actual bridge queues concise with outline pending or failed, without accepting foreign envelopes',()=>{
- for(const outlineStatus of ['queued','invalid']){
+ for(const [pipelineVersion,outlineStatus] of ['source-dag-v1','source-dag-v2'].flatMap(version=>['queued','invalid'].map(status=>[version,status]))){
   const sandbox={SQData,data:{source},sourceUnits:[unit],sourceBatch:null,lastSequence:-1,documentState:null,pendingTasks:new Map(),appliedTasks:new Map(),applyPending:()=>{},availability:()=>{}};
   vm.createContext(sandbox);vm.runInContext(receive,sandbox);
-  const doc={schema:'reader-v1',sourceRevision:'rev',batchId:'batch',seq:1,pipelineVersion:'source-dag-v1',tasks:{'u/outline':{status:outlineStatus},'u/concise':state}};
+  const doc={schema:'reader-v1',sourceRevision:'rev',batchId:'batch',seq:1,pipelineVersion,tasks:{'u/outline':{status:outlineStatus},'u/concise':state}};
   sandbox.receiveAnalysis(doc);
   assert.equal(sandbox.pendingTasks.get('u/concise'),state);
   sandbox.pendingTasks.clear();sandbox.receiveAnalysis({...doc,seq:2,tasks:{'u/concise':{...state,batchId:'old'}}});

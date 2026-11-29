@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {transformWithOxc} from 'vite';
-import {createReaderFrameSession,READER_FRAME_TIMEOUT_MS,READER_FRAME_TRACE_LIMIT} from '../src/reader-frame-session.js';
+import {createReaderFrameSession,READER_FRAME_TIMEOUT_MS,READER_FRAME_TRACE_LIMIT,sameReaderSource} from '../src/reader-frame-session.js';
 
 export function fakeClock(){
  let now=0,next=0;const tasks=new Map(),all=new Map();
@@ -101,7 +101,7 @@ function componentHarness({withoutAnalysis=false}={}){
  const useEffect=(effect,deps)=>{const index=cursor++,old=slots[index];if(!old||deps.some((v,i)=>!Object.is(v,old.deps[i]))){slots[index]={deps,cleanup:old?.cleanup};effects.push(()=>{slots[index].cleanup?.();slots[index].cleanup=effect();});}};
  const fakeWindow={addEventListener(name,fn){if(name==='message')listeners.add(fn);},removeEventListener(name,fn){if(name==='message')listeners.delete(fn);}};
  const React={createElement:(type,attributes,...children)=>({type,props:{...attributes,children}})};
- const deps={readerAssetUrl,React,useState,useRef,useEffect,useMemo,useImperativeHandle:(target,factory)=>{target.current=factory();},forwardRef:fn=>fn,
+ const deps={readerAssetUrl,React,useState,useRef,useEffect,useMemo,sameReaderSource,useImperativeHandle:(target,factory)=>{target.current=factory();},forwardRef:fn=>fn,
   createReaderFrameSession:options=>createReaderFrameSession({...options,setTimer:clock.setTimeout,clearTimer:clock.clearTimeout,newId:()=>`frame-${++id}`,now:clock.now}),
   readerEvidence:()=>null,segmentEvidence:source=>({sourceRevision:source.revision,sourceId:'u',sentenceId:'s'}),crypto:{randomUUID:()=>`channel-${++id}`},
   location:{origin:'http://127.0.0.1:1420'},window:fakeWindow,setTimeout:clock.setTimeout,clearTimeout:clock.clearTimeout};
@@ -178,6 +178,19 @@ test('an old frame action cannot cross the latest-source update before React com
  h.holder.value=sourceValue('r2');h.clock.advance(1200);await new Promise(resolve=>setImmediate(resolve));
  // GET updated latest.current, but deliberately do not render/commit effects yet.
  await h.emit({...old,action:'files'});assert.equal(h.handled.files,0);h.unmount();
+});
+test('a v1 to v2 layout change reinitializes the frame even at the same source revision',async()=>{
+ const h=componentHarness();h.holder.value.source.layout='source-dag-v1';await h.settle();
+ const old=await h.load(),oldWindow=h.window(),key=h.iframe().props.key;
+ await h.emit({...old,action:'ready'});
+ h.holder.value={...sourceValue('r1'),source:{revision:'r1',layout:'source-dag-v2/test',units:[]}};
+ h.clock.advance(1200);await h.settle();
+ assert.notEqual(h.iframe().props.key,key);
+ assert.equal(h.messages.filter(x=>x.message.action==='state'&&x.window===oldWindow).length,1);
+ const next=await h.load();assert.equal(next.sourceRevision,old.sourceRevision);
+ assert.equal(next.source.layout,'source-dag-v2/test');
+ await h.emit({...old,action:'ready'},{window:oldWindow});assert.equal(h.tree().props['aria-busy'],true);
+ await h.emit({...next,action:'ready'});assert.equal(h.tree().props['aria-busy'],false);h.unmount();
 });
 test('local recovery preserves the prior automatic-admission decision even when history has no analysis',async()=>{
  const h=componentHarness({withoutAnalysis:true});await h.settle();assert.equal(h.calls.filter(x=>x.path.endsWith('/ensure')).length,1);

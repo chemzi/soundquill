@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
+import {sameReaderSource} from '../src/reader-frame-session.js';
 const code=readFileSync(new URL('../src/ReaderApp.jsx',import.meta.url),'utf8');
 const refresh=code.slice(code.indexOf(' async function refresh('),code.indexOf(' useEffect(()=>{active.current=true;'));
-const factory=(...args)=>new Function('request','job','active','readSeq','accepted','latest','autoChecked','setSource','post','setLoading','setConsent','setReadError',refresh+';return refresh;')(...args,()=>{});
+const factory=(...args)=>new Function('sameReaderSource','pendingLocation','request','job','active','readSeq','accepted','latest','autoChecked','setSource','post','setLoading','setConsent','setReadError',refresh+';return refresh;')(sameReaderSource,{current:null},...args,()=>{});
 test('old ensure cannot overwrite a newer GET/batch',async()=>{
  let resolveEnsure;const pending=new Promise(r=>resolveEnsure=r),posted=[],latest={current:null};let reads=0;
  const source={revision:'r'};const active={current:true},accepted={current:0};

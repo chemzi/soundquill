@@ -49,3 +49,6 @@ export function createReaderFrameSession({revision,onChange,setTimer=setTimeout,
   recover(){if(disposed||!['timeout','error'].includes(state.phase))return false;record('recovery_requested');return begin();},
   dispose(){disposed=true;clear();events=[];lastError=null;}};
 }
+export function sameReaderSource(a,b){
+ return !!a&&!!b&&a.revision===b.revision&&a.layout===b.layout;
+}

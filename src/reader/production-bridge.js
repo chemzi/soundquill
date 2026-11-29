@@ -56,7 +56,7 @@ function receiveAnalysis(doc,initial=false,dispatch=null){
  for(const u of sourceUnits){const outlineState=doc.tasks?.[u.id+'/outline'],outline=outlineState?.value;
   const validOutline=SQData.validateReaderTask(outlineState,'outline',data.source,u);
   for(const stage of ['outline','bundle','concise']){const key=u.id+'/'+stage,state=doc.tasks[key];
-   if(state?.batchId!==doc.batchId||state?.sourceRevision!==data.source.revision||state?.scope!==u.id||!SQData.validateReaderTask(state,stage,data.source,u,validOutline?outline:null,doc.pipelineVersion==='source-dag-v1'))continue;
+   if(state?.batchId!==doc.batchId||state?.sourceRevision!==data.source.revision||state?.scope!==u.id||!SQData.validateReaderTask(state,stage,data.source,u,validOutline?outline:null,['source-dag-v1','source-dag-v2'].includes(doc.pipelineVersion)))continue;
    if(JSON.stringify(appliedTasks.get(key)?.value)!==JSON.stringify(state.value))pendingTasks.set(key,state);
   }
  }

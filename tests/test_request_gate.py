@@ -4,7 +4,7 @@ import pytest
 from backend.request_gate import RequestGate,gated,GatePaused
 from backend.providers import AnalysisAPIError
 from backend.text_import import parse_source
-from reader_fixture import FixtureProvider
+from reader_fixture import FixtureProvider, wire_stage
 from test_reader_production import make_service,wait
 
 def experiment(folder,cap,limited=False):
@@ -13,25 +13,29 @@ def experiment(folder,cap,limited=False):
     config={**service.analysis.configuration(),'request_timeout_seconds':5,'reader_concurrency':cap,'adaptive_concurrency':True}
     service.analysis.configuration=lambda:dict(config)
     events=[];guard=threading.Lock();origin=time.monotonic();ready=[];limited_at=[]
+    admitted=threading.Event()
     class Local(FixtureProvider):
         mode='valid';gate=None;calls=[];current=0;peak=0;requests=0
         def generate(self,messages,cancel):
-            stage=json.loads(messages[-1]['content'])['stage']
+            stage=wire_stage(messages)
             with guard:
                 Local.current+=1;Local.requests+=1;n=Local.requests;Local.peak=max(Local.peak,Local.current)
                 events.append(dict(stage=stage,request=n,event='start',at=time.monotonic()-origin))
+                if n==cap:admitted.set()
             try:
+                assert admitted.wait(3), 'initial request slots must fill'
                 if limited and n==1:
-                    time.sleep(.03);limited_at.append(time.monotonic()-origin)
+                    limited_at.append(time.monotonic()-origin)
                     raise AnalysisAPIError('local synthetic 429','rate_limit',True,10,http_status=429)
                 time.sleep(.15)
                 return super().generate(messages,cancel)
             finally:
                 with guard:events.append(dict(stage=stage,request=n,event='end',at=time.monotonic()-origin));Local.current-=1
     service.analysis.provider_factory=Local;emit=service.emit
-    def tracked(run,key,status,**fields):
-        result=emit(run,key,status,**fields)
-        if result and status=='ready':ready.append(dict(stage=key.split('/')[-1],at=time.monotonic()-origin))
+    def tracked(run,keys,status,**fields):
+        result=emit(run,keys,status,**fields)
+        if result and status=='ready':
+            ready.extend(dict(stage=key.split('/')[-1],at=time.monotonic()-origin) for key in keys)
         return result
     service.emit=tracked
     try:
@@ -42,7 +46,7 @@ def experiment(folder,cap,limited=False):
             assert all(e['at']<=limited_at[0] for e in events if e['event']=='start')
             assert service.analysis.request_gate.snapshot()['effective']==max(1,cap//2)
         else:
-            assert doc['status']=='completed' and Local.requests==3*len(service.source('p')['units'])+1
+            assert doc['status']=='completed' and Local.requests==2*len(service.source('p')['units'])+1
             assert Local.peak==cap
         return dict(cap=cap,limited=limited,actualPeak=Local.peak,calls=Local.requests,totalSeconds=time.monotonic()-origin,
             firstReadableSeconds=min((x['at'] for x in ready if x['stage']!='outline'),default=None),events=events,ready=ready,dispatch=service.analysis.request_gate.snapshot(),status=doc['status'])

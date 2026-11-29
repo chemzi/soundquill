@@ -1,21 +1,32 @@
 """History GET validates overview evidence without writes, requests or layer loss."""
 import copy
+import threading
 import pytest
 from backend.reader_service import ReaderService
+from backend.reader_contract import LEGACY_PIPELINE_VERSION, validate
 from reader_fixture import FixtureProvider
-from test_reader_production import make_service,start,wait
+from reader_v1_fixture import prompt
+from test_reader_production import make_service
 
 
 def completed(tmp_path):
     FixtureProvider.mode='valid';FixtureProvider.gate=None;FixtureProvider.calls=[]
-    service,_=make_service(tmp_path);start(service)
-    assert wait(service)['status']=='completed'
-    run=service.runs['p'];unit=run['source']['units'][0]
-    # Deliberately reconstruct the legacy dependency contract, not a new source-based task.
-    run['doc'].pop('pipelineVersion',None)
-    used=run['doc']['tasks'][unit['id']+'/bundle']['value']['claims'][0]['sentenceIds']
-    for field in ('domain','question','about','view','worth'):
-        run['doc']['tasks']['document/overview']['value'][field]['sentenceIds']=used[:]
+    service,_=make_service(tmp_path)
+    source=service.source('p',LEGACY_PIPELINE_VERSION);unit=source['units'][0]
+    def generate(stage,skeleton=None):
+        return FixtureProvider().generate(prompt(stage,source,unit,skeleton),threading.Event())
+    outline=validate(generate('outline'),'outline',source,unit)
+    bundle=validate(generate('bundle',outline),'bundle',source,unit,outline)
+    concise=validate(generate('concise',outline),'concise',source,unit,outline)
+    tasks={unit['id']+'/'+stage:dict(status='ready',value=value) for stage,value in
+           (('outline',outline),('bundle',bundle),('concise',concise))}
+    used=bundle['claims'][0]['sentenceIds']
+    value=dict(schema=source['schema'],sourceRevision=source['revision'],**{
+        field:dict(text='合成总括。',sentenceIds=used[:]) for field in ('domain','question','about','view','worth')})
+    tasks['document/overview']=dict(status='ready',value=value)
+    doc=dict(projectId='p',schema=source['schema'],sourceRevision=source['revision'],status='completed',tasks=tasks)
+    run=dict(doc=doc,source=source,cancel=threading.Event())
+    service.runs['p']=run
     return service,run,unit
 
 

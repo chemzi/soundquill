@@ -1,17 +1,41 @@
 """Bounded structural diagnostics: never retain response text or exception strings."""
 import json, math
 
+def _bounded_detail(detail):
+    out = {}
+    for key, value in list((detail or {}).items())[:8]:
+        if isinstance(value, (int, float)) or (isinstance(value, str) and len(value) <= 32):
+            out[str(key)[:32]] = value
+    return out
+
+
 class ContractError(ValueError):
-    def __init__(self, code, path):
+    """Contract violation. ``detail`` holds bounded numbers/tokens only (safe to log).
+
+    ``related`` carries further independent violations found in the same reply,
+    so the single bounded repair attempt can fix all of them at once.
+    """
+
+    def __init__(self, code, path, detail=None):
         self.code, self.path = code, path
-        super().__init__(code + ' at ' + path)
+        self.detail = _bounded_detail(detail)
+        self.related = []
+        super().__init__(f'{code} at {path}')
+
 
 def issue(error):
+    """Bounded diagnostic row for an exception (never contains prompts or source text)."""
     if isinstance(error, ContractError):
-        return {'code': error.code, 'path': error.path}
+        row = {'code': error.code, 'path': error.path}
+        if error.detail:
+            row['detail'] = dict(error.detail)
+        if error.related:
+            row['related'] = [issue(e) for e in error.related]
+        return row
     if isinstance(error, json.JSONDecodeError):
         return {'code': 'invalid_json', 'path': '$'}
     return {'code': 'invalid_structure', 'path': '$'}
+
 
 def safe_usage(provider):
     raw = (getattr(provider, 'last_response_diagnostics', None) or {}).get('usage')

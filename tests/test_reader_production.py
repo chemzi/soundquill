@@ -1,7 +1,8 @@
 import copy,json,threading,time
 from types import SimpleNamespace
 import pytest
-from backend.reader_contract import source_document,validate,prompt,digest
+from backend.reader_contract import source_document,validate
+from reader_v1_fixture import prompt
 from backend.reader_service import ReaderService
 from reader_fixture import FixtureProvider,sample
 
@@ -48,7 +49,7 @@ def test_persist_reopen_cache_without_provider_and_failed_local_retry(tmp_path):
     FixtureProvider.calls=[];FixtureProvider.gate=None;FixtureProvider.mode='bad'
     service,job=make_service(tmp_path);start(service);doc=wait(service)
     assert doc['tasks'][service.source('p')['units'][0]['id']+'/bundle']['status']=='invalid'
-    assert sum(stage=='bundle' for _,stage in FixtureProvider.calls)==2
+    assert sum(stage=='unit_analysis' for _,stage in FixtureProvider.calls)==2
     concise_calls=sum(stage=='concise' for _,stage in FixtureProvider.calls)
     FixtureProvider.mode='valid';start(service);doc=wait(service)
     assert doc['status']=='completed'

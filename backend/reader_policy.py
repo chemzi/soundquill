@@ -23,7 +23,7 @@ def budget(source):
     count=character_count(source);n=len(source['units'])
     return dict(characters=count,threshold=LIMIT,confirmationRequired=count>LIMIT,
         counting='原始来源正文的非空白 Unicode 字符，含标点；不含字幕序号和时码。不是 token。',
-        normalRequests=3*n+1,maxRequests=6*n+2,price=None)
+        normalRequests=2*n+1,maxRequests=4*n+2,price=None)
 
 def transcript_budget(transcript):
     from .reader_contract import source_document

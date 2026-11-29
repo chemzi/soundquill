@@ -9,7 +9,7 @@ from fastapi import HTTPException
 from backend import reader_service as reader_module
 from backend.reader_service import ReaderService
 from backend.analysis import AnalysisService
-from reader_fixture import FixtureProvider
+from reader_fixture import FixtureProvider, wire_stage
 from test_reader_production import make_service, start, wait
 
 
@@ -25,7 +25,7 @@ def controlled_service(tmp_path, held_stage, repair=False):
         gate = None
 
         def generate(self, messages, cancel):
-            stage = json.loads(messages[-1]['content'])['stage']
+            stage = wire_stage(messages)
             calls.append((stage, config['text_upload_approved']))
             attempt = sum(name == stage for name, _ in calls)
             value = super().generate(messages, cancel)
@@ -43,7 +43,7 @@ def controlled_service(tmp_path, held_stage, repair=False):
 
 
 @pytest.mark.parametrize('stage,repair', [
-    ('bundle', False), ('concise', False), ('overview', False), ('bundle', True)
+    ('unit_analysis', False), ('concise', False), ('overview', False), ('unit_analysis', True)
 ])
 def test_revoke_during_request_or_repair_stops_late_publish_and_followups(tmp_path, stage, repair):
     service, _, config, entered, release, calls = controlled_service(tmp_path, stage, repair)
@@ -76,7 +76,7 @@ def test_revoke_during_request_or_repair_stops_late_publish_and_followups(tmp_pa
 
 @pytest.mark.parametrize('change', ['source', 'destination', 'generation'])
 def test_current_scope_and_authorization_generation_checked_before_publication(tmp_path, change):
-    service, job, config, entered, release, calls = controlled_service(tmp_path, 'bundle')
+    service, job, config, entered, release, calls = controlled_service(tmp_path, 'unit_analysis')
     try:
         start(service)
         assert entered.wait(3)
@@ -117,7 +117,11 @@ def test_revocation_at_cache_boundary_retains_saved_results_without_followup(tmp
             return result
 
         monkeypatch.setattr(reader_module, 'validate', revoke_after_cached_validation)
-        start(service)
+        before=service.path('p').read_bytes()
+        with pytest.raises(HTTPException) as rejected:
+            start(service)
+        assert rejected.value.status_code==409
+        assert service.path('p').read_bytes()==before
         doc = wait(service)
         assert doc['status'] != 'running'
         assert len(calls) == count
@@ -150,21 +154,17 @@ def test_completed_shutdown_and_explicit_cancel_preserve_terminal_history(tmp_pa
 
 def test_revoke_after_invalid_output_does_not_send_format_repair(tmp_path, monkeypatch):
     service, _, config, _, release, calls = controlled_service(tmp_path, 'unused')
-    original_validate = reader_module.validate
+    def reject_and_revoke(*args, **kwargs):
+        config['text_upload_approved'] = False
+        raise ValueError('synthetic invalid output at revocation boundary')
 
-    def reject_and_revoke(value, stage, *args, **kwargs):
-        if stage == 'bundle':
-            config['text_upload_approved'] = False
-            raise ValueError('synthetic invalid output at revocation boundary')
-        return original_validate(value, stage, *args, **kwargs)
-
-    monkeypatch.setattr(reader_module, 'validate', reject_and_revoke)
+    monkeypatch.setattr(reader_module, 'validate_unit_analysis', reject_and_revoke)
     try:
         start(service)
         doc = wait(service)
         assert doc['status'] == 'cancelled'
         assert all(approved for _,approved in calls)
-        assert sum(stage=='bundle' for stage,_ in calls)==1
+        assert sum(stage=='unit_analysis' for stage,_ in calls)==1
         assert next(v for k,v in doc['tasks'].items() if k.endswith('/bundle'))['status']=='cancelled'
     finally:
         release.set()

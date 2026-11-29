@@ -97,7 +97,7 @@ async def lifespan(app):
     project_reads.close()
     app.state.session_capability = None
 
-app = FastAPI(title='SoundQuill', version='1.3.0', lifespan=lifespan)
+app = FastAPI(title='SoundQuill', version='1.3.2', lifespan=lifespan)
 
 @app.exception_handler(sqlite3.OperationalError)
 async def database_error(request, error):
@@ -815,11 +815,11 @@ def health():
     build_commit=build.get('commit') if isinstance(build,dict) else None
     try:
         config,engine_state = runtime_config_state()
-        return {'service_ready':True,'ready':True,'version':'1.3.0','build_commit':build_commit,'providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
+        return {'service_ready':True,'ready':True,'version':app.version,'build_commit':build_commit,'providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE'),**engine_state}
     except Exception as error:
         message=str(error) if isinstance(error,RuntimeSetupError) else '本地转写配置检测失败，请检查已有引擎配置。'
-        return {'service_ready':True,'ready':False,'providers':[],'version':'1.3.0','build_commit':build_commit,'error':message,
+        return {'service_ready':True,'ready':False,'providers':[],'version':app.version,'build_commit':build_commit,'error':message,
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE')}
 
 def require_asr(provider):

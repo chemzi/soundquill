@@ -4,9 +4,10 @@ import json
 import threading
 
 import pytest
-from backend.reader_contract import source_document, prompt, validate
+from backend.reader_contract import source_document, validate
+from reader_v1_fixture import prompt
 from backend.reader_diagnostics import ContractError
-from reader_fixture import FixtureProvider, sample
+from reader_fixture import FixtureProvider, wire_stage, sample
 from test_reader_production import make_service, start, wait
 
 
@@ -45,9 +46,9 @@ def test_zero_claims_does_not_block_source_based_overview(tmp_path):
     class ZeroClaims(FixtureProvider):
         mode='valid';gate=None;calls=[]
         def generate(self,messages,cancel):
-            stage=json.loads(messages[-1]['content'])['stage']
+            stage=wire_stage(messages)
             result=super().generate(messages,cancel)
-            if stage=='outline':result['claims']=[]
+            if stage=='unit_analysis':result['claims']=[]
             return result
     service.analysis.provider_factory=ZeroClaims
     try:

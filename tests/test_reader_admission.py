@@ -6,7 +6,7 @@ import time
 import pytest
 from backend import reader_service as module
 from backend.providers import AnalysisAPIError
-from reader_fixture import FixtureProvider
+from reader_fixture import FixtureProvider, wire_stage
 from test_reader_production import make_service, wait
 from test_reader_parallel import run
 
@@ -21,19 +21,19 @@ def test_429_during_message_preparation_blocks_initial_and_repair_send(tmp_path,
     def held(stage,*args,**kwargs):
         # errors is the last positional prompt argument. Gate the repair rather
         # than its already admitted first attempt in the second test case.
-        if stage=='outline' and (not repair or args[-1] is not None):
+        if stage=='unit_analysis' and (not repair or args[-1] is not None):
             entered.set();assert release.wait(2)
         return original_prompt(stage,*args,**kwargs)
     monkeypatch.setattr(module,'prompt',held)
     class Local(FixtureProvider):
         mode='valid';gate=None
         def generate(self,messages,cancel):
-            stage=json.loads(messages[-1]['content'])['stage']
+            stage=wire_stage(messages)
             with service.lock:calls.append((stage,service.runs['p']['rate_limited']))
             if stage=='concise':
                 assert entered.wait(2)
                 raise AnalysisAPIError('synthetic local 429','rate_limit',True,10,http_status=429)
-            if stage=='outline' and repair:return {'invalid':'local fixture'}
+            if stage=='unit_analysis' and repair:return {'invalid':'local fixture'}
             return super().generate(messages,cancel)
     service.analysis.provider_factory=Local
     try:
@@ -47,7 +47,7 @@ def test_429_during_message_preparation_blocks_initial_and_repair_send(tmp_path,
         release.set();doc=wait(service)
         assert doc['status']=='partial'
         assert not any(limited for _,limited in calls)
-        assert sum(stage=='outline' for stage,_ in calls)==int(repair)
+        assert sum(stage=='unit_analysis' for stage,_ in calls)==int(repair)
         assert len(calls)==1+int(repair)
         outline=next(v for k,v in doc['tasks'].items() if k.endswith('/outline'))
         assert outline['status']=='deferred' and 'value' not in outline

@@ -6,10 +6,10 @@ import time
 
 import pytest
 from fastapi import HTTPException
-from backend.reader_contract import prompt, validate, PIPELINE_VERSION
+from backend.reader_contract import prompt, validate_concise, validate, PIPELINE_VERSION
 from backend.reader_service import ReaderService
 from backend.providers import AnalysisAPIError
-from reader_fixture import FixtureProvider
+from reader_fixture import FixtureProvider, wire_stage
 from test_reader_production import make_service, wait
 
 
@@ -29,14 +29,15 @@ def timeline_run(folder,concurrency):
     class Timed(FixtureProvider):
         mode='valid';gate=None;calls=[];live=0;peak=0
         def generate(self,messages,cancel):
-            stage=json.loads(messages[-1]['content'])['stage'];event(stage,'request_start')
-            time.sleep({'concise':.15,'outline':.30,'overview':.20,'bundle':.20}[stage])
+            stage=wire_stage(messages);event(stage,'request_start')
+            time.sleep({'concise':.15,'unit_analysis':.30,'overview':.20}[stage])
             value=super().generate(messages,cancel);event(stage,'provider_end');return value
     service.analysis.provider_factory=Timed
     emit=service.emit
-    def logged(run,key,status,**fields):
-        published=emit(run,key,status,**fields)
-        if published and status=='ready':event(key.split('/')[-1],'ready')
+    def logged(run,keys,status,**fields):
+        published=emit(run,keys,status,**fields)
+        if published and status=='ready':
+            for key in keys:event(key.split('/')[-1],'ready')
         return published
     service.emit=logged
     try:
@@ -45,11 +46,11 @@ def timeline_run(folder,concurrency):
         starts={e['stage']:e['seconds'] for e in events if e['event']=='request_start'}
         ends={e['stage']:e['seconds'] for e in events if e['event']=='provider_end'}
         ready={e['stage']:e['seconds'] for e in events if e['event']=='ready'}
-        assert len(starts)==4 and len(Timed.calls)==4
-        assert starts['bundle']>=ready['outline']
+        assert len(starts)==3 and len(Timed.calls)==3
+        assert ready['bundle']>=ready['outline']>=ends['unit_analysis']
         if concurrency==2:
-            assert starts['outline']<ends['concise'] and starts['concise']<ends['outline']
-            assert starts['overview']<ends['outline']  # not gated by skeleton or bundle
+            assert starts['unit_analysis']<ends['concise'] and starts['concise']<ends['unit_analysis']
+            assert starts['overview']<ends['unit_analysis']  # not gated by skeleton or bundle
             assert ready['concise']<ready['outline']
         else:
             ordered=sorted(starts,key=starts.get)
@@ -68,37 +69,40 @@ def test_actual_provider_intervals_overlap_and_total_time_falls(tmp_path):
 
 def test_independent_concise_contract_preserves_local_identity_and_conditions(tmp_path):
     service,_=make_service(tmp_path);source=service.source('p');unit=source['units'][0]
-    messages=prompt('concise',source,unit,source_basis=True)
-    wire=json.loads(messages[-1]['content']);assert wire['skeleton'] is None
-    assert wire['source']['sentences']==[{k:s[k] for k in ('id','text')} for s in unit['sentences']] and 'full' not in wire['source']
+    messages=prompt('concise',source,unit)
+    wire=messages[-1]['content']
+    assert 'skeleton' not in wire and 'sourceRevision' not in wire
+    assert wire.split('</source>',1)[0].splitlines()[1:]==[
+        f"[s{i}] {row['text']}" for i,row in enumerate(unit['sentences'],1)]
     FixtureProvider.mode='valid';FixtureProvider.gate=None
     value=FixtureProvider().generate(messages,threading.Event())
-    assert validate(value,'concise',source,unit,source_basis=True)['conditionIds']
+    value=validate_concise(value,source,unit)
+    assert value['conditionIds'] and value['inputBasis']=='source-v1'
     for field,bad in [('conditionIds',['foreign']),('sourceId','foreign'),('speakerId','invented'),('inputBasis','legacy')]:
         corrupted={**value,field:bad}
         with pytest.raises(ValueError):validate(corrupted,'concise',source,unit,source_basis=True)
     service.shutdown()
 
 
-def test_outline_failure_only_blocks_bundle_and_retry_reuses_independent_results(tmp_path):
+def test_unit_analysis_failure_keeps_independent_results_for_explicit_retry(tmp_path):
     service,_=make_service(tmp_path)
-    class BadOutline(FixtureProvider):
+    class BadAnalysis(FixtureProvider):
         mode='valid';gate=None;calls=[];broken=True
         def generate(self,messages,cancel):
             value=super().generate(messages,cancel)
-            if json.loads(messages[-1]['content'])['stage']=='outline' and self.broken:return {'invalid':True}
+            if wire_stage(messages)=='unit_analysis' and self.broken:return {'invalid':True}
             return value
-    service.analysis.provider_factory=BadOutline
+    service.analysis.provider_factory=BadAnalysis
     try:
         run(service);doc=wait(service);uid=service.source('p')['units'][0]['id']
         assert doc['status']=='partial'
         assert doc['tasks'][uid+'/outline']['status']=='invalid'
-        assert doc['tasks'][uid+'/bundle']['status']=='blocked'
+        assert doc['tasks'][uid+'/bundle']['status']=='invalid'
         assert doc['tasks'][uid+'/concise']['status']=='ready'
         assert doc['tasks']['document/overview']['status']=='ready'
-        before=BadOutline.calls[:];BadOutline.broken=False
+        before=BadAnalysis.calls[:];BadAnalysis.broken=False
         run(service);assert wait(service)['status']=='completed'
-        assert [stage for _,stage in BadOutline.calls[len(before):]]==['outline','bundle']
+        assert [stage for _,stage in BadAnalysis.calls[len(before):]]==['unit_analysis']
     finally:service.shutdown()
 
 
@@ -160,7 +164,7 @@ def test_multiple_source_units_keep_global_provider_cap(cap,tmp_path):
         count=len(service.source('p')['units']);assert count>=2
         run(service,cap);doc=wait(service)
         assert doc['status']=='completed' and Concurrent.maximum==cap
-        assert len(Concurrent.calls)==3*count+1
+        assert len(Concurrent.calls)==2*count+1
     finally:service.shutdown()
 
 
