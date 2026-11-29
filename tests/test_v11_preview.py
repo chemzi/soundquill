@@ -202,14 +202,18 @@ def test_revised_running_opening_cannot_commit_even_if_provider_ignores_cancel(w
 
 def test_revised_queued_opening_never_reaches_provider_and_is_not_reserved_again(workflow):
     w,_,identifier,current,calls,payload,*_=workflow
-    w.slots.acquire();w.slots.acquire()
+    reserved_slots = 0
+    while w.slots.acquire(blocking=False):
+        reserved_slots += 1
     try:
         current[0]=value('甲'*1000+'。');w.arm(identifier,payload())
         assert w.load(identifier)['phases']['opening']['state']=='queued'
         current[0]=value('乙'*1000+'。');w.tick(identifier)
         entry=w.load(identifier)['phases']['opening']
         assert entry['source_expired'] and entry['reserved'] and entry['state']=='superseded'
-    finally:w.slots.release();w.slots.release()
+    finally:
+        for _ in range(reserved_slots):
+            w.slots.release()
     time.sleep(.03);w.tick(identifier);assert calls==[]
 
 def test_arm_detail_snapshot_is_validated_and_sent_to_both_phases(workflow,monkeypatch):

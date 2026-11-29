@@ -1,6 +1,6 @@
 # 听见：短交接
 
-2026-11-29：当前独立 Windows 安装候选为 1.3.2。参见 [分层阅读 v2 契约](openspec/reader-pipeline-v2-20261129.md) 和沿用的 [1.3.1 输入限额契约](openspec/input-budget-upgrade-20261115.md)。本轮验证范围为合成离线测试和独立构建。下方记录对应历史 Web 部署。
+2026-11-29：独立 Windows 安装候选升级为 1.3.3，安装身份为 SoundQuill R11 Candidate。工作台、设置和阅读器支持明暗配色及中英实时切换。参见 [1.3.3 界面契约](openspec/ui-redesign-133-20261129.md)、[分层阅读 v2](openspec/reader-pipeline-v2-20261129.md) 和 [输入限额](openspec/input-budget-upgrade-20261115.md)。验证范围为隔离的合成材料和独立构建。下方记录对应历史 Web 部署。
 
 当前版本/入口以 [README.md](README.md) 为唯一导航。2026-11-02 按用户授权启用已完成的加载诊断版；没有追加产品实现或模型请求。
 

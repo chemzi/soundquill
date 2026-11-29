@@ -1,14 +1,12 @@
 import ReaderApp from './ReaderApp.jsx';
 import SubtitleChoice from './SubtitleChoice.jsx';
-import React,{useState,useEffect,useRef} from 'react';
+import React,{useState,useEffect,useRef,useSyncExternalStore} from 'react';
 import {createRoot} from 'react-dom/client';
 import {invoke,isTauri} from '@tauri-apps/api/core';
-import './style.css';
+import './tokens_and_host.css';
 import {responseJSON} from './http-response.js';
-import './fluent.css';
 import AnalysisPanel from './AnalysisPanel';
 import EvidencePlayer from './EvidencePlayer.jsx';
-import './unified-workspace.css';
 import {SourceReferencesProvider} from './SourceReferenceText.js';
 import WorkflowPanel from './WorkflowPanel';
 import {CorrectionParts} from './WorkflowContent.js';
@@ -19,7 +17,7 @@ import SubtitleImport from './SubtitleImport';
 import {classifySelectedFile} from './import-file.js';
 import {bootstrapLocalSession} from './session-bootstrap.js';
 import StorageSettings from './StorageSettings';
-import ApiSettings from './ApiSettings';
+import SettingsDialog from './SettingsDialog.jsx';
 import TrialEngineSetup from './TrialEngineSetup';
 import Icon from './Icon';
 import StageProgress from './StageProgress';
@@ -29,15 +27,20 @@ import RecentFiles from './RecentFiles';
 import {ProductTerms} from './ProductWelcome';
 import {exportFilename,saveDesktopExport} from './desktop-files.js';
 import {recoveryDeadline,pollRecovery} from './asr-recovery';
-import {engineStatusText} from './engine-status';
 import {protectedFileUrl} from './subtitle-reading.js';
 import brandMark from './assets/brand/soundquill-mark.svg';
-import './r7-layout.css';
-import './analysis-reader.css';
-import './mature.css';
-import './understanding-v11.css';
 import {apiUrl as API,trialBuild,asrJobUrl} from './asr-options';
-const stages={queued:'已加入队列',probing:'正在检查媒体',checking_audio:'正在核对已有音轨',checking_audio_integrity:'正在校验完整音频时间轴',recovering_media:'正在准备完整播放副本',checking_playback:'正在核对播放首尾',checking_playback_integrity:'正在核对完整播放音轨',extracting:'正在准备16kHz单声道音轨',waiting_gpu:'等待转写',starting_worker:'正在启动本地转写',transcribing:'正在听见与对齐',completed:'文字已就绪',cancelled:'已取消',cancelling:'正在停止',failed:'处理失败'};
+import {bilingual as l,t} from './i18n/index.js';
+import {preferences} from './preferences.js';
+
+const stageCopy={
+ queued:['已加入队列','Queued'],probing:['正在检查媒体','Checking media'],checking_audio:['正在核对已有音轨','Checking existing audio'],
+ checking_audio_integrity:['正在校验完整音频时间轴','Checking the audio timeline'],recovering_media:['正在准备完整播放副本','Preparing a playable copy'],
+ checking_playback:['正在核对播放首尾','Checking playback boundaries'],checking_playback_integrity:['正在核对完整播放音轨','Checking playback audio'],
+ extracting:['正在准备16kHz单声道音轨','Preparing 16 kHz mono audio'],waiting_gpu:['等待转写','Waiting to transcribe'],
+ starting_worker:['正在启动本地转写','Starting local transcription'],transcribing:['正在听见与对齐','Transcribing and aligning'],
+ completed:['文字已就绪','Text ready'],cancelled:['已取消','Cancelled'],cancelling:['正在停止','Stopping'],failed:['处理失败','Processing failed'],
+};
 let sessionPromise;
 let desktopInstance;
 async function ensureDesktop(){if(!isTauri())return;const status=await invoke('backend_status');if(!status.ready||!status.instance)throw Error(status.error||'桌面后端尚未就绪，请重新打开应用。');if(desktopInstance&&desktopInstance!==status.instance)throw Error('桌面后端已更换，请重新打开应用。');desktopInstance=status.instance;}
@@ -47,12 +50,19 @@ async function authorizedFetch(path,options={},retry=true){await ensureDesktop()
 async function request(path,options){if(path==='/api/health')return readHealth();return responseJSON(await authorizedFetch(path,options));}
 function clock(s){return `${Math.floor(s/60).toString().padStart(2,'0')}:${Math.floor(s%60).toString().padStart(2,'0')}`;}
 function App(){
+ const prefs=useSyncExternalStore(preferences.subscribe,preferences.getSnapshot);
+ const stages=Object.fromEntries(Object.entries(stageCopy).map(([key,copy])=>[key,l(...copy)]));
  const [panel,setPanel]=useState(null),[toolsVisited,setToolsVisited]=useState(false),[playTarget,setPlayTarget]=useState(null);
+ const [settingsOpen,setSettingsOpen]=useState(false),[sidebarCollapsed,setSidebarCollapsed]=useState(false);
+ const [pasteOpen,setPasteOpen]=useState(false),[dropActive,setDropActive]=useState(false);
+ const [pastedText,setPastedText]=useState(null),[pasteReset,setPasteReset]=useState(0);
+ const dropButton=useRef(null);
  const readerHost=useRef(null);
  const [readerRevision,setReaderRevision]=useState(null);
  const [health,setHealth]=useState(null),[file,setFile]=useState(null),[history,setHistory]=useState([]),[job,setJob]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[provider,setProvider]=useState('nano'),[localUrl,setLocalUrl]=useState('');
  useEffect(()=>{setPanel(null);setToolsVisited(false);setPlayTarget(null);},[job?.id,job?.asr_attempt_id]);
  const input=useRef(),selectionEpoch=useRef(0);
+ const intakeLock=useRef(false);
  const [sourceFile,setSourceFile]=useState(null);
  const [terms,setTerms]=useState(false),[fileNotice,setFileNotice]=useState(''),[saveStatus,setSaveStatus]=useState(null);
  const exportLock=useRef(false);
@@ -60,7 +70,6 @@ function App(){
  const [subtitleChoice,setSubtitleChoice]=useState(null);
  const workflowValue=useWorkflow(job,request,authorizedFetch),analysisDestination=useAnalysisDestination(request);
  const [analysisMode,setAnalysisMode]=useState('manual');
- const [importKind,setImportKind]=useState('media');
  useEffect(()=>{setAnalysisMode('manual');setReaderRevision(null);},[job?.id,job?.asr_attempt_id]);
  const resumeLock=useRef(false),jobIdentity=useRef(null),jobAttempt=useRef(null),recoveryWatch=useRef(null),viewEpoch=useRef(0);
  jobIdentity.current=job?.id;
@@ -81,24 +90,47 @@ function App(){
  useEffect(()=>{const epoch=healthEpoch.current;request('/api/health').then(value=>{if(epoch===healthEpoch.current)setHealth(value);}).catch(e=>{if(epoch===healthEpoch.current)setHealth({ready:false,error:isTauri()?e.message:'本地服务尚未启动。请运行启动脚本。'});});request('/api/jobs').then(value=>{if(epoch===healthEpoch.current)setHistory(value);}).catch(e=>{if(isTauri()&&epoch===healthEpoch.current)setError(e.message);});},[]);
  useEffect(()=>{setLocalUrl('');if(!(file instanceof Blob))return;const url=URL.createObjectURL(file);setLocalUrl(url);return()=>URL.revokeObjectURL(url);},[file]);
  useEffect(()=>{if(!job||job.state==='failed'&&job.asr_recovery?.status==='checking')return;let mounted=true,timer,requestTimer,controller;const id=job.id,epoch=viewEpoch.current;async function refresh(){controller=new AbortController();requestTimer=setTimeout(()=>controller.abort(),2500);try{const value=await request(`/api/jobs/${id}`,{signal:controller.signal});if(mounted&&viewEpoch.current===epoch&&jobIdentity.current===id){setJob(value);if(active&&['completed','failed','cancelled'].includes(value.state))request('/api/jobs').then(setHistory);}}catch(e){if(mounted&&viewEpoch.current===epoch&&jobIdentity.current===id)setError(e.name==='AbortError'?'本地状态读取超时，请重新选择任务或检查本地服务。':e.message);}finally{clearTimeout(requestTimer);if(mounted&&viewEpoch.current===epoch&&(active||proxyPending))timer=setTimeout(refresh,700);}}refresh();return()=>{mounted=false;clearTimeout(timer);clearTimeout(requestTimer);controller?.abort();};},[job?.id,active,proxyPending,job?.asr_recovery?.status,viewGeneration]);
- function newAnalysis(){if(active||busy)return;selectionEpoch.current++;setSourceFile(null);invalidateView();setJob(null);setFile(null);setExperimentalCuts(false);setImportKind('media');setPanel(null);setError('');}
+ function newAnalysis(){
+  if(active||busy||intakeLock.current)return;
+  selectionEpoch.current++;setSourceFile(null);invalidateView();setJob(null);setFile(null);
+  setExperimentalCuts(false);setPanel(null);setError('');setPasteOpen(false);setPastedText(null);
+  setPasteReset(value=>value+1);setFileNotice('');setSaveStatus(null);
+  requestAnimationFrame(()=>dropButton.current?.focus());
+ }
  async function choose(next){
-  if(active||busy||!next)return;const selection=++selectionEpoch.current,viewAtSelection=viewEpoch.current;setError('');
+  if(active||busy||intakeLock.current||!next)return;const selection=++selectionEpoch.current,viewAtSelection=viewEpoch.current;setError('');
   try{
    const selected=next.nativePath?{kind:'media',file:next}:await classifySelectedFile(next);
-   if(selection!==selectionEpoch.current||viewAtSelection!==viewEpoch.current)return;
-   if(next.nativePath&&!/\.(mp4|mkv|mov|mp3|wav)$/i.test(next.name))throw Error('请选择支持的音视频文件。');
+   if(selection!==selectionEpoch.current||viewAtSelection!==viewEpoch.current||intakeLock.current)return;
+   if(next.nativePath&&!/\.(mp4|mkv|mov|mp3|wav)$/i.test(next.name))throw Error(t('intake.drop.unsupported'));
    invalidateView();setSubtitleChoice(null);setExperimentalCuts(false);setJob(null);
-   if(selected.kind==='text'){setFile(null);setSourceFile(next);setImportKind('text');}
-   else{setSourceFile(null);setFile(next);setImportKind('media');}
+   if(selected.kind==='text'){setFile(null);setPastedText(null);setSourceFile(next);setPasteOpen(true);}
+   else{setSourceFile(null);setFile(next);}
   }catch(error){if(selection===selectionEpoch.current&&viewAtSelection===viewEpoch.current)setError(String(error?.message||error));}
  }
- async function chooseFromDisk(){if(active||busy)return;if(!isTauri()){input.current?.click();return;}try{const selected=await invoke('native_pick_media');if(selected?.status==='selected')choose({name:selected.name,nativePath:selected.path});}catch(error){setError(String(error?.message||error));}}
+ async function chooseFromDisk(){
+  if(active||busy||intakeLock.current)return;
+  if(!isTauri()){input.current?.click();return;}
+  try{
+   const selected=await invoke('native_pick_media',{locale:prefs.locale});
+   if(selected?.status!=='selected')return;
+   const next=selected.text_bytes
+    ?new File([Uint8Array.from(selected.text_bytes)],selected.name)
+    :{name:selected.name,nativePath:selected.path,size:selected.byte_length};
+   await choose(next);
+  }catch(error){setError(String(error?.message||error));}
+ }
  function removeHistory(id){setHistory(items=>items.filter(item=>item.id!==id));if(jobIdentity.current===id){invalidateView();setJob(null);setFile(null);setSaveStatus(null);}}
- async function start(){setBusy(true);setError('');try{
+ function beginIntake(){
+  if(active||intakeLock.current)return false;
+  intakeLock.current=true;setBusy(true);
+  return true;
+ }
+ function finishIntake(){intakeLock.current=false;setBusy(false);}
+ async function start(){if(!file||!beginIntake())return;setError('');try{
   let value;if(file.nativePath){value=await request('/api/jobs/import-media',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path:file.nativePath,provider,...(subtitleChoice?.mode==='subtitle'?{subtitle:subtitleChoice.subtitle}:{}),input_boundary_policy:trialBuild&&experimentalCuts&&provider==='nano'?'pause-safe-v1':'fixed20'})});}else{const form=new FormData();form.append('file',file);value=await request(asrJobUrl(provider,trialBuild&&experimentalCuts),{method:'POST',body:form});}setJob(value);setFile(null);setExperimentalCuts(false);request('/api/jobs').then(setHistory);
   try{await request(`/api/jobs/${value.id}/analysis-workflow/ensure-opening`,{method:'POST'});}catch(e){setError('转写已开始；预分析状态暂不可用：'+e.message);}
- }catch(e){setError(e.message);}finally{setBusy(false);}}
+ }catch(e){setError(e.message);}finally{finishIntake();}}
  async function cancel(){try{setJob(await request(`/api/jobs/${job.id}/cancel`,{method:'POST'}));}catch(e){setError(e.message);}}
  useEffect(()=>{setRecoveryPaused(false);if(job?.state!=='failed'||job.asr_recovery?.status!=='checking')return;const id=job.id,attempt=job.asr_attempt_id,epoch=viewEpoch.current;recoveryWatch.current=recoveryDeadline(recoveryWatch.current,`${id}:${attempt}`,job.asr_recovery);return pollRecovery({deadline:recoveryWatch.current.deadline,read:signal=>request(`/api/jobs/${id}`,{signal}),accept:value=>{if(viewEpoch.current!==epoch||jobIdentity.current!==id||jobAttempt.current!==attempt||value.asr_attempt_id!==attempt)return false;setJob(value);if(value.asr_recovery?.status!=='checking')request('/api/jobs').then(setHistory).catch(()=>{});return true;},onError:()=>{if(viewEpoch.current===epoch)setError('安全状态读取暂时失败。请重新选择此任务读取最新状态；不会据此解除门禁。');},onStop:reason=>{if(['deadline','read_failed'].includes(reason)&&viewEpoch.current===epoch&&jobIdentity.current===id&&jobAttempt.current===attempt)setRecoveryPaused(true);}});},[job?.id,job?.asr_attempt_id,job?.state,job?.asr_recovery?.status,viewGeneration]);
  useEffect(()=>{setResumeInfo(null);if(!job||!['failed','cancelled'].includes(job.state))return;let mounted=true;const id=job.id,attempt=job.asr_attempt_id,epoch=viewEpoch.current;request(`/api/jobs/${id}/resume-info`).then(value=>{if(mounted&&viewEpoch.current===epoch&&jobIdentity.current===id&&jobAttempt.current===attempt)setResumeInfo(value);}).catch(()=>{});return()=>{mounted=false;};},[job?.id,job?.asr_attempt_id,job?.state,job?.asr_recovery?.status,job?.asr_recovery?.can_start_new_task,viewGeneration]);
@@ -120,55 +152,210 @@ function App(){
  const source=job?fileUrl(`/api/jobs/${job.id}/media`):localUrl;
  const continuous=job?.state==='completed'&&segments.length>0;
 
- return <SourceReferencesProvider segments={segments}><div className={(job?'shell sq-paper sq-mature is-workbench':'shell sq-paper sq-mature')+(continuous?' sq-reading-mode':'')+' unified-workspace'}>
-  <aside className="library-sidebar" aria-label="文件与设置" hidden={continuous&&panel!=='files'} inert={continuous&&panel!=='files'?true:undefined}>
-   {continuous&&<button className="drawer-close" onClick={()=>{setPanel(null);readerHost.current?.resume();}}>关闭文件与设置 ×</button>}
-   <div className="brand"><img src={brandMark} className="brand-mark" alt=""/><div>听见<small>SoundQuill</small></div></div>
-   <div className="local">从内容到理解</div>
-    <button className="new" disabled={active||busy} onClick={newAnalysis}><Icon name="add"/>导入内容</button>
-   <div className="label">最近文件</div>
-   <RecentFiles items={history} currentId={job?.id} active={active} busy={busy||saveStatus?.status==='saving'} stageLabels={stages} onSelect={h=>{if(!active){invalidateView();setJob(h);setFile(null);setExperimentalCuts(false);setError('');setFileNotice('');setSaveStatus(null);}}} onRemoved={removeHistory} onNotice={setFileNotice} request={request} invoke={invoke} desktop={isTauri()}/>
-   <div className="sidebar-settings">{trialBuild&&<TrialEngineSetup request={request} onConfigured={recheckEngine} health={health}/>}<ApiSettings request={request}/><StorageSettings request={request}/></div>
-   <button className="sidebar-help" onClick={()=>setTerms(true)}>使用说明</button>
+ const readyAi=analysisDestination?.configured===true&&analysisDestination?.text_upload_approved===true;
+ const sidebarHidden=continuous?panel!=='files':sidebarCollapsed;
+ function closePanel(){setPanel(null);readerHost.current?.resume();}
+ function toggleLibrary(toggle=false){
+  if(continuous){
+   if(toggle&&panel==='files')closePanel();
+   else setPanel('files');
+  }else setSidebarCollapsed(value=>!value);
+ }
+ function openQuestions(toggle=false){
+  if(!job)return;
+  if(toggle&&panel==='questions'){closePanel();return;}
+  setToolsVisited(true);setAnalysisMode(continuous?'manual':'workflow');setPanel('questions');
+ }
+ function closeOverlay(){
+  if(panel)closePanel();
+  else if(playTarget){setPlayTarget(null);readerHost.current?.resume();}
+ }
+ useEffect(()=>{
+  function onKeyDown(event){
+   if(settingsOpen||terms||event.defaultPrevented)return;
+   if(event.key==='Escape'){closeOverlay();return;}
+   if(!event.ctrlKey||event.altKey||event.metaKey)return;
+   if(event.key.toLowerCase()==='n'){event.preventDefault();newAnalysis();}
+   else if(event.key===','){event.preventDefault();setSettingsOpen(true);}
+   else if(event.key==='\\'){event.preventDefault();toggleLibrary(true);}
+   else if(event.key.toLowerCase()==='j'&&job){event.preventDefault();openQuestions(true);}
+  }
+  window.addEventListener('keydown',onKeyDown);
+  return()=>window.removeEventListener('keydown',onKeyDown);
+ });
+ const exportActions=job?.state==='completed'&&<div className="exports">
+  {['txt','srt','vtt'].map(ext=><button className="select" disabled={saveStatus?.status==='saving'||!job.exports?.includes(ext)} key={ext} onClick={()=>download(ext)}>
+   {ext.toUpperCase()}{['srt','vtt'].includes(ext)&&readingLayout&&readingLayout.status!=='ready'?l('（原段）',' (original)'):''}<Icon name="arrow_download"/>
+  </button>)}
+  <details className="legacy-summary"><summary>{l('导出与字幕详情','Export and subtitle details')}</summary>
+   {job.exports?.includes('json')&&<button className="select" onClick={()=>download('json',true)}>{l('原始 JSON','Original JSON')}</button>}
+   {['srt','vtt'].filter(ext=>job.exports?.includes(ext)).map(ext=><button className="select" key={ext} onClick={()=>download(ext,true)}>{l('原始','Original')} {ext.toUpperCase()}</button>)}
+   {readingLayout?.warnings?.map((warning,index)=><p key={index}>{warning}</p>)}
+   <p>{l('按句字幕保留原文段引用。近似时间的下载文件名会标注“近似时间”。','Sentence subtitles preserve original segment references. Approximate timings are marked in the export filename.')}</p>
+  </details>
+ </div>;
+ const documentOverview=job&&<>
+  <div className="task-heading"><div><h1 title={job.name}>{job.name}</h1><p>
+   {job.input_boundary_policy==='pause-safe-v1'&&l('按停顿分段 · ','Pause-based sections · ')}
+   {stages[job.stage]||job.stage}{segments.length>0&&l(` · ${segments.length} 条原文`,` · ${segments.length} source segments`)}
+   {duration>0&&` · ${clock(duration)}`}{job.elapsed_s&&l(` · 已用 ${job.elapsed_s.toFixed(1)} 秒`,` · ${job.elapsed_s.toFixed(1)}s elapsed`)}
+  </p></div><div className="task-actions">
+   {active&&<button className="select" disabled={job.state==='cancelling'} onClick={cancel}>{job.state==='cancelling'?stages.cancelling:t('processing.cancel')}</button>}{exportActions}
+  </div></div>
+  {job.input_source?.kind==='media-subtitle'&&<p className="notice">{l('文字来源','Text source')} · {job.input_source.label} · {job.input_source.language} · {l('已跳过转写。字幕时间可回听核对。','Transcription skipped. Listen back to verify subtitle timing.')}</p>}
+  {active&&<StageProgress label={stages[job.stage]||l('正在处理','Processing')} completed={job.progress?.completed_chunks} total={job.progress?.total_chunks} stopping={job.state==='cancelling'}/>}
+  <AudioProxyStatus value={job.audio_proxy} onCancel={!active?cancel:undefined}/>
+  <ASRRecoveryStatus job={job} paused={recoveryPaused} onRefresh={refreshRecovery}/>
+  {resumeInfo?.available&&<div className="notice"><p>{resumeInfo.message}{resumeInfo.legacy_unrecoverable_chunks>0&&l(
+   ` 旧版本有 ${resumeInfo.legacy_unrecoverable_chunks} 段未落盘，不能恢复文字。`,
+   ` ${resumeInfo.legacy_unrecoverable_chunks} segments were never saved by the older version and cannot be recovered.`,
+  )}</p><button className="select" disabled={resuming||!health?.ready||job.asr_recovery?.can_start_new_task===false} onClick={resume}>
+   {resuming?l('正在继续…','Resuming…'):resumeInfo.durable_chunks>0?l(
+    `继续剩余转写（保留 ${resumeInfo.durable_chunks} 段）`,`Continue transcription (keep ${resumeInfo.durable_chunks} segments)`,
+   ):resumeInfo.audio_available?l('复用音轨重新识别','Transcribe the saved audio'):l('重新检查转写','Check transcription again')}
+  </button></div>}
+  {job.warnings?.map(warning=><div className="notice" key={warning}>{warning}</div>)}
+ </>;
+ const closeSettings=()=>{setSettingsOpen(false);if(continuous&&panel!=='files')readerHost.current?.resume();};
+ const openSettings=()=>setSettingsOpen(true);
+ const sourceImported=(value,warning)=>{
+  invalidateView();setSourceFile(null);setFile(null);setJob(value);setError(warning);
+  request('/api/jobs').then(setHistory).catch(error=>setFileNotice(error.message));
+ };
+ const selectHistory=item=>{
+  if(active||busy||intakeLock.current)return;
+  selectionEpoch.current++;invalidateView();setJob(item);setFile(null);setSourceFile(null);
+  setExperimentalCuts(false);setError('');setFileNotice('');setSaveStatus(null);setPanel(null);
+ };
 
-   {continuous&&<section className="file-details" aria-label="当前文件与导出">   <div className="task-heading"><div><h1 title={job.name}>{job.name}</h1><p>{job.input_boundary_policy==='pause-safe-v1'?'按停顿分段 · ':''}{stages[job.stage]||job.stage}{segments.length>0?` · ${segments.length} 条原文`:''}{duration>0?` · ${clock(duration)}`:''}{job.elapsed_s?` · 已用 ${job.elapsed_s.toFixed(1)} 秒`:''}</p></div><div className="task-actions">{active&&<button className="select" disabled={job.state==='cancelling'} onClick={cancel}>{job.state==='cancelling'?'正在停止…':'取消转写'}</button>}{job.state==='completed'&&<div className="exports">{['txt','srt','vtt'].map(ext=><button className="select" disabled={saveStatus?.status==="saving"||!job.exports.includes(ext)} key={ext} onClick={()=>download(ext)}>{ext.toUpperCase()}{['srt','vtt'].includes(ext)&&readingLayout&&readingLayout.status!=='ready'?'（原段）':''}<Icon name="arrow_download"/></button>)}<details className="legacy-summary"><summary>导出与字幕详情</summary>{job.exports.includes('json')&&<button className="select" onClick={()=>download('json',true)}>原始 JSON</button>}{['srt','vtt'].filter(ext=>job.exports.includes(ext)).map(ext=><button className="select" key={ext} onClick={()=>download(ext,true)}>原始 {ext.toUpperCase()}</button>)}{readingLayout?.warnings?.map((warning,index)=><p key={index}>{warning}</p>)}<p>按句字幕保留原文段引用。近似时间的下载文件名会标注“近似时间”。</p></details></div>}</div></div>
-   {job.input_source?.kind==='media-subtitle'&&<p className="notice">文字来源：{job.input_source.label} · {job.input_source.language} · 已跳过 ASR。字幕时间与原声是否一致仍需回听核对。</p>}
-   {active&&<StageProgress label={stages[job.stage]||'正在处理'} completed={job.progress?.completed_chunks} total={job.progress?.total_chunks} stopping={job.state==='cancelling'}/>}
-   <AudioProxyStatus value={job.audio_proxy} onCancel={!active?cancel:undefined}/>
-    <ASRRecoveryStatus job={job} paused={recoveryPaused} onRefresh={refreshRecovery}/>{resumeInfo?.available&&<div className="notice"><p>{resumeInfo.message}{resumeInfo.legacy_unrecoverable_chunks>0?` 旧版本有 ${resumeInfo.legacy_unrecoverable_chunks} 段未落盘，不能恢复文字。`:''}</p><button className="select" disabled={resuming||!health?.ready||job.asr_recovery?.can_start_new_task===false} onClick={resume}>{resuming?'正在继续…':resumeInfo.durable_chunks>0?`继续剩余转写（保留 ${resumeInfo.durable_chunks} 段）`:resumeInfo.audio_available?'复用音轨重新识别':'重新检查转写'}</button></div>}{job.warnings?.map(w=><div className="notice" key={w}>{w}</div>)}
-</section>}
+ return <SourceReferencesProvider segments={segments}>
+ <div className={'shell unified-workspace'+(continuous?' sq-reading-mode':'')} data-sidebar={sidebarHidden&&!continuous?'collapsed':'expanded'}>
+  <aside className={'library-sidebar'+(continuous&&!sidebarHidden?' is-open':'')} aria-label={t('reader.back')} hidden={sidebarHidden} inert={sidebarHidden||undefined}>
+   <div className="brand">
+    <img src={brandMark} className="brand-mark" alt=""/>
+    <span className="brand-name">{t('app.name')}</span>
+    <button className="icon-btn" title={t('sidebar.collapse')} aria-label={t('sidebar.collapse')} onClick={()=>toggleLibrary(true)}>⇤</button>
+   </div>
+   <button className="new" title={t('sidebar.newTooltip')} disabled={active||busy} onClick={newAnalysis}><Icon name="add"/><span>{t('sidebar.new')}</span><kbd>Ctrl N</kbd></button>
+   <RecentFiles items={history} currentId={job?.id} active={active} busy={busy||saveStatus?.status==='saving'} stageLabels={stages}
+    onSelect={selectHistory} onRemoved={removeHistory} onNotice={setFileNotice} request={request} invoke={invoke} desktop={isTauri()}/>
+   {continuous&&<details className="file-details"><summary>{t('fileInfo.title')}</summary>{documentOverview}</details>}
+   <div className="sidebar-footer">
+    <button className="settings-trigger" title={t('sidebar.settingsTooltip')} onClick={openSettings}>
+     <Icon name="settings"/><span className="label">{t('sidebar.settings')}</span>
+     <span className="ai-status" data-state={readyAi?'ready':'setup'}><i className="status-dot" aria-hidden="true" data-state={readyAi?'ready':'setup'}/><span>{t(readyAi?'settings.status.ready':'settings.status.setup')}</span></span>
+    </button>
+    <button className="icon-btn" aria-label={t('a11y.toggleTheme')} title={t('sidebar.theme')}
+     onClick={()=>preferences.update({theme:prefs.theme==='dark'?'light':'dark'})}>{prefs.theme==='dark'?'☀':'☾'}</button>
+    <button className="icon-btn lang-toggle" aria-label={t('a11y.switchLanguage')} title={t('sidebar.language')}
+     onClick={()=>preferences.update({locale:prefs.locale==='zh'?'en':'zh'})}>{prefs.locale==='zh'?'EN':'中'}</button>
+   </div>
   </aside>
-  <main>
-  {!continuous&&<header className="app-toolbar"><span>{health?.build_commit&&<small title={health.build_commit}>阅读版 {health.build_commit.slice(0,7)} · </small>}听见</span><span className="chip" aria-label="本地引擎配置状态" title="仅表示引擎配置检查结果；是否允许转写以任务安全状态为准。">{engineStatusText(health)}</span></header>}
-  {(error||!continuous&&importKind==='media'&&health&&!health.ready)&&<div className="alert" role="alert">{error||health.error}{error&&<button className="text-action" onClick={()=>setError('')}>收起提示</button>}{health&&!health.ready&&<><p>{health.service_ready?'文字服务已连接，可导入字幕/文本并配置在线分析。本地转写暂不可用。':'本地服务尚未连接，请检查启动状态。'} 重新检测不会发送分析文字。</p><button className="select" disabled={checking||busy} onClick={recheckEngine}>{checking?'正在重新检测…':'重新检测本地转写'}</button></>}</div>}
-  {fileNotice&&<div className="export-feedback" role="status">{fileNotice}<button className="text-action" onClick={()=>setFileNotice('')}>关闭</button></div>}
-  {saveStatus&&<div className={`export-feedback ${saveStatus.status}`} role={saveStatus.status==='error'?'alert':'status'}>{saveStatus.status==='saving'?'正在保存…':saveStatus.status==='saved'?<><span>已保存</span><span className="export-feedback-path">{saveStatus.path}</span><button className="select" onClick={revealExport}>打开文件夹</button></>:saveStatus.message}</div>}
-  {!job?<><div className="import-kind" role="group" aria-label="内容类型"><button aria-pressed={importKind==='media'} onClick={()=>setImportKind('media')}>视频 / 音频</button><button aria-pressed={importKind==='text'} onClick={()=>setImportKind('text')}>字幕 / 文本</button></div>{importKind==='text'?<SubtitleImport sourceFile={sourceFile} request={request} destination={analysisDestination} onImported={(value,warning)=>{invalidateView();setJob(value);setError(warning);request('/api/jobs').then(setHistory);}}/>:<>
-   <section className="intro"><div className="eyebrow">内容工作台</div><h1>看懂一份内容，从这里开始</h1><p>转写、阅读要点，随时回到原文。</p></section>
-   <div className="drop" onDragOver={e=>e.preventDefault()} onDrop={e=>{e.preventDefault();choose(e.dataTransfer.files[0]);}}><div className="drop-icon"><Icon name="document"/></div><h2>{file?file.name:'将文件放到这里'}</h2><p>{file?`${Number.isFinite(file.size)?(file.size/1024/1024).toFixed(1)+' MB · ':''}准备就绪`:'拖入文件，或从电脑选择一份内容。'}</p><button className="select" disabled={busy} onClick={chooseFromDisk}>{file?'换一份内容':'选择文件'}</button><input ref={input} type="file"  hidden onChange={e=>choose(e.target.files[0])}/><div className="formats">音视频进入转写 · 字幕与文本自动识别</div></div>
-   {file&&<SubtitleChoice path={file.nativePath} request={request} onChange={setSubtitleChoice} disabled={busy}/>}
-<div className="bottom-row"><label>转写方式<select value={provider} onChange={e=>{setProvider(e.target.value);if(e.target.value!=='nano')setExperimentalCuts(false);}}><option value="nano">中文与真实字幕 · Nano</option><option value="sensevoice">快速文字 · SenseVoice（无字幕）</option></select></label><button className="primary" disabled={!file||busy||(subtitleChoice?.mode==='subtitle'?!subtitleChoice.ready||!health?.service_ready:!health?.ready||file?.nativePath&&subtitleChoice?.mode!=='asr')} onClick={start}>{busy?'正在导入…':subtitleChoice?.mode==='subtitle'?(subtitleChoice.warning?'仍使用有提示字幕并阅读':'使用字幕开始阅读'):'开始本地识别'}<Icon name="chevron_right"/></button></div>
-   {trialBuild&&<details className="legacy-summary" aria-label="转写选项"><summary>转写选项</summary><label><input type="checkbox" checked={experimentalCuts} disabled={busy||provider!=='nano'} onChange={e=>setExperimentalCuts(e.target.checked)}/>按停顿分段</label><p>仅用于本次 Nano 转写。完成后显示全文。</p></details>}
-   <div className="promise"><span>本地转写</span><span>可靠时间轴</span><span>多格式导出</span></div>
-</>}</>:continuous?<ReaderApp buildCommit={health?.build_commit} ref={readerHost} key={job.id+':'+job.asr_attempt_id} job={job} request={request} onSourceRevision={setReaderRevision} onFiles={()=>setPanel('files')} onNewAnalysis={newAnalysis} onTools={()=>{setToolsVisited(true);setAnalysisMode('manual');setPanel('questions');}} onListen={target=>{if(target.projectId===jobIdentity.current&&target.attemptId===(jobAttempt.current??null))setPlayTarget({...target,play:true});}}/>:<section className="processing-document" aria-label="当前内容处理">
-   <div className="task-heading"><div><h1 title={job.name}>{job.name}</h1><p>{job.input_boundary_policy==='pause-safe-v1'?'按停顿分段 · ':''}{stages[job.stage]||job.stage}{segments.length>0?` · ${segments.length} 条原文`:''}{duration>0?` · ${clock(duration)}`:''}{job.elapsed_s?` · 已用 ${job.elapsed_s.toFixed(1)} 秒`:''}</p></div><div className="task-actions">{active&&<button className="select" disabled={job.state==='cancelling'} onClick={cancel}>{job.state==='cancelling'?'正在停止…':'取消转写'}</button>}{job.state==='completed'&&<div className="exports">{['txt','srt','vtt'].map(ext=><button className="select" disabled={saveStatus?.status==="saving"||!job.exports.includes(ext)} key={ext} onClick={()=>download(ext)}>{ext.toUpperCase()}{['srt','vtt'].includes(ext)&&readingLayout&&readingLayout.status!=='ready'?'（原段）':''}<Icon name="arrow_download"/></button>)}<details className="legacy-summary"><summary>导出与字幕详情</summary>{job.exports.includes('json')&&<button className="select" onClick={()=>download('json',true)}>原始 JSON</button>}{['srt','vtt'].filter(ext=>job.exports.includes(ext)).map(ext=><button className="select" key={ext} onClick={()=>download(ext,true)}>原始 {ext.toUpperCase()}</button>)}{readingLayout?.warnings?.map((warning,index)=><p key={index}>{warning}</p>)}<p>按句字幕保留原文段引用。近似时间的下载文件名会标注“近似时间”。</p></details></div>}</div></div>
-   {job.input_source?.kind==='media-subtitle'&&<p className="notice">文字来源：{job.input_source.label} · {job.input_source.language} · 已跳过 ASR。字幕时间与原声是否一致仍需回听核对。</p>}
-   {active&&<StageProgress label={stages[job.stage]||'正在处理'} completed={job.progress?.completed_chunks} total={job.progress?.total_chunks} stopping={job.state==='cancelling'}/>}
-   <AudioProxyStatus value={job.audio_proxy} onCancel={!active?cancel:undefined}/>
-    <ASRRecoveryStatus job={job} paused={recoveryPaused} onRefresh={refreshRecovery}/>{resumeInfo?.available&&<div className="notice"><p>{resumeInfo.message}{resumeInfo.legacy_unrecoverable_chunks>0?` 旧版本有 ${resumeInfo.legacy_unrecoverable_chunks} 段未落盘，不能恢复文字。`:''}</p><button className="select" disabled={resuming||!health?.ready||job.asr_recovery?.can_start_new_task===false} onClick={resume}>{resuming?'正在继续…':resumeInfo.durable_chunks>0?`继续剩余转写（保留 ${resumeInfo.durable_chunks} 段）`:resumeInfo.audio_available?'复用音轨重新识别':'重新检查转写'}</button></div>}{job.warnings?.map(w=><div className="notice" key={w}>{w}</div>)}
-
-   {stableProgress?.text&&<section className="partial-source"><h2>已保存原文 · 尚未完成</h2><p className="plain-text">{stableProgress.text}</p></section>}
-   <button className="select" onClick={()=>{setToolsVisited(true);setPanel('questions');}}>查看预分析与历史</button>
-  </section>}
+  <main className="workspace-main">
+   {!continuous&&sidebarCollapsed&&<button className="icon-btn sidebar-reveal" aria-label={t('sidebar.expand')} title={t('sidebar.expand')} onClick={()=>toggleLibrary()}>⇥</button>}
+   {(job&&error||!continuous&&health&&!health.service_ready)&&<div className="alert" role="alert">
+    {job&&error||health?.error}{job&&error&&<button className="text-action" onClick={()=>setError('')}>{t('common.close')}</button>}
+    {health&&!health.service_ready&&<button className="select" disabled={checking||busy} onClick={recheckEngine}>{checking?t('settings.status.checking'):l('重新检测本地服务','Check local service again')}</button>}
+   </div>}
+   {fileNotice&&<div className="export-feedback" role="status">{fileNotice}<button className="text-action" onClick={()=>setFileNotice('')}>{t('common.close')}</button></div>}
+   {saveStatus&&<div className={`export-feedback ${saveStatus.status}`} role={saveStatus.status==='error'?'alert':'status'}>
+    {saveStatus.status==='saving'?t('common.saving'):saveStatus.status==='saved'?<>
+     <span>{t('common.saved')}</span><span className="export-feedback-path">{saveStatus.path}</span><button className="select" onClick={revealExport}>{t('settings.storage.open')}</button>
+    </>:saveStatus.message}
+    {saveStatus.status!=='saving'&&<button className="text-action" onClick={()=>setSaveStatus(null)}>{t('common.close')}</button>}
+   </div>}
+   {!job?<section className="intake-stage" onPaste={event=>{
+    if(intakeLock.current||event.defaultPrevented||event.target.closest('input,textarea,[contenteditable]'))return;
+    const text=event.clipboardData.getData('text/plain');
+    if(!text.trim())return;
+    event.preventDefault();selectionEpoch.current++;setSourceFile(null);setPastedText({text});setPasteOpen(true);
+    const stage=event.currentTarget;
+    requestAnimationFrame(()=>stage.querySelector('textarea')?.focus());
+   }}>
+    <h1>{t('intake.headline')}</h1>
+    <div className={`drop${file?' has-file':''}${dropActive?' is-dragover':''}`}
+     onClick={event=>{if(!file&&!event.target.closest('button,input'))chooseFromDisk();}}
+     onDragOver={event=>{event.preventDefault();if(!busy)setDropActive(true);}}
+     onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget))setDropActive(false);}}
+     onDrop={event=>{event.preventDefault();setDropActive(false);choose(event.dataTransfer.files[0]);}}>
+     <input ref={input} type="file" accept=".mp4,.mkv,.mov,.mp3,.wav,.txt,.md,.srt,.vtt" hidden
+      onChange={event=>{const selected=event.target.files[0];event.target.value='';choose(selected);}}/>
+     {file?<>
+      <div className="file-chip"><span className="file-icon"><Icon name="video"/></span><div><strong className="file-name" title={file.nativePath||file.name}>{file.name}</strong>
+       <span className="file-meta">{Number.isFinite(subtitleChoice?.duration)&&subtitleChoice.duration>0?`${clock(subtitleChoice.duration)} · `:''}{Number.isFinite(file.size)?`${(file.size/1024/1024).toFixed(1)} MB`:l('本机文件','Local file')}</span></div></div>
+      <div className="media-options">
+       <label>{t('intake.media.engine')}<select value={provider} disabled={busy} onChange={event=>{setProvider(event.target.value);if(event.target.value!=='nano')setExperimentalCuts(false);}}>
+        <option value="nano">{l('中文与真实字幕 · Nano','Chinese with timestamps · Nano')}</option>
+        <option value="sensevoice">{l('快速文字 · SenseVoice（无字幕）','Fast text · SenseVoice (no subtitles)')}</option>
+       </select></label>
+       <p className="field-help">{t('intake.media.engineHint')}</p>
+       <SubtitleChoice path={file.nativePath} request={request} onChange={setSubtitleChoice} disabled={busy}/>
+       {health?.service_ready&&!health?.ready&&<p className="notice">{l('本地转写暂不可用，仍可导入字幕或文本。','Local transcription is unavailable. You can still import subtitles or text.')} <button className="text-action" disabled={checking||busy} onClick={recheckEngine}>{t('common.retry')}</button></p>}
+       {trialBuild&&<details className="legacy-summary"><summary>{l('转写选项','Transcription options')}</summary><label>
+        <input type="checkbox" checked={experimentalCuts} disabled={busy||provider!=='nano'} onChange={event=>setExperimentalCuts(event.target.checked)}/>{l('按停顿分段','Split at pauses')}
+       </label></details>}
+      </div>
+      <div className="intake-actions">
+       <button ref={dropButton} className="select" disabled={busy} onClick={chooseFromDisk}>{t('intake.media.chooseAnother')}</button>
+       <button className="primary" disabled={busy||(subtitleChoice?.mode==='subtitle'?!subtitleChoice.ready||!health?.service_ready:!health?.ready||file.nativePath&&subtitleChoice?.mode!=='asr')} onClick={start}>
+        {busy?l('正在导入…','Importing…'):subtitleChoice?.mode==='subtitle'?(subtitleChoice.warning?l('确认并使用字幕','Confirm and use subtitles'):t('intake.media.useSubtitles')):t('intake.media.cta')}<Icon name="chevron_right"/>
+       </button>
+      </div>
+     </>:<>
+      <span className="drop-icon"><Icon name="arrow_download"/></span>
+      <h2>{t(dropActive?'intake.drop.active':'intake.drop.title')}</h2>
+      <button ref={dropButton} className="select" disabled={busy} onClick={chooseFromDisk}>{t('intake.drop.choose')}</button>
+      <p className="formats">MP3, WAV, MP4, MKV, MOV · SRT, VTT · TXT, MD</p>
+     </>}
+    </div>
+    {error&&<p className="drop-error" role="alert">{error} <button className="text-action" onClick={()=>setError('')}>{t('common.close')}</button></p>}
+    <details className="intake-paste" open={pasteOpen} onToggle={event=>setPasteOpen(event.currentTarget.open)}>
+     <summary>{t('intake.paste.toggle')}</summary>
+     <SubtitleImport key={pasteReset} sourceFile={sourceFile} pastedText={pastedText} request={request} onImported={sourceImported}
+      busy={busy} beginIntake={beginIntake} finishIntake={finishIntake}/>
+    </details>
+    <div className="capability-strip">
+     <span>{t('intake.capabilities.local')}</span><span>{t('intake.capabilities.layered')}</span><span>{t('intake.capabilities.citations')}</span>
+    </div>
+   </section>:continuous?
+    <ReaderApp buildCommit={health?.build_commit} ref={readerHost} key={job.id+':'+job.asr_attempt_id} job={job} request={request} onSourceRevision={setReaderRevision}
+     preferences={prefs} onPreferences={preferences.update} analysisConfigured={readyAi} onOpenSettings={openSettings} onCloseOverlay={closeOverlay}
+     onFiles={toggleLibrary} onNewAnalysis={newAnalysis} onTools={openQuestions} onExport={download}
+     onListen={target=>{if(target.projectId===jobIdentity.current&&target.attemptId===(jobAttempt.current??null))setPlayTarget({...target,play:true});}}/>
+    :<section className="processing-document" aria-label={l('当前内容处理','Document processing')}>
+     {documentOverview}
+     {stableProgress?.text&&<section className="partial-source"><h2>{t('processing.partialPreview')}</h2><p className="plain-text">{stableProgress.text}</p></section>}
+     <button className="select" onClick={()=>openQuestions()}>{l('查看预分析与历史','View workflow and history')}</button>
+    </section>}
   </main>
-  {job&&toolsVisited&&<aside className="question-drawer" hidden={panel!=='questions'} inert={panel!=='questions'?true:undefined} aria-label="问答与历史分析"><header><h2>问答与历史分析</h2><button onClick={()=>{setPanel(null);readerHost.current?.resume();}}>收起 ×</button></header><nav><button aria-pressed={analysisMode==='manual'} onClick={()=>setAnalysisMode('manual')}>问答 / 摘要</button><button aria-pressed={analysisMode!=='manual'} onClick={()=>setAnalysisMode('workflow')}>预分析 / 纠错记录</button></nav>
-   {continuous&&<div hidden={analysisMode!=='manual'}><AnalysisPanel key={job.id} projectId={job.id} request={request} authorizedFetch={authorizedFetch} seek={seek}/></div>}
-   <div hidden={analysisMode==='manual'&&continuous}><WorkflowPanel key={job.id} job={job} value={workflowValue} destination={analysisDestination} seek={seek}/>{workflowValue.corrections?.view?.length>0&&<details className="accepted-corrections"><summary>已接受纠错的展示文本（原始来源不变）</summary>{segments.map(segment=><p key={segment.segment_id}><CorrectionParts segment={segment} view={workflowValue.corrections.view}/></p>)}</details>}</div>
-   {['queued','running','cancelling'].includes(job.summary_status)&&<button onClick={cancelSummary}>取消历史摘要任务</button>}
-   {job.summary?.points?.length>0&&<details><summary>已保存的历史摘要</summary><UnderstandingView result={job.summary} seek={seek} scope="unknown" label="历史摘要"/></details>}
+  {panel==='questions'&&<button className="question-drawer-scrim" aria-label={t('drawer.close')} onClick={closePanel}/>}
+  {job&&toolsVisited&&<aside className="question-drawer" data-open={panel==='questions'} hidden={panel!=='questions'} inert={panel!=='questions'||undefined} aria-label={t('drawer.title')}>
+   <header><h2>{t('drawer.title')}</h2><button className="icon-btn" aria-label={t('drawer.close')} onClick={closePanel}>×</button></header>
+   {continuous&&<nav aria-label={t('drawer.title')}>
+    <button aria-pressed={analysisMode==='manual'} onClick={()=>setAnalysisMode('manual')}>{t('drawer.tabs.manual')}</button>
+    <button aria-pressed={analysisMode==='workflow'} onClick={()=>setAnalysisMode('workflow')}>{t('drawer.tabs.workflow')}</button>
+   </nav>}
+   <div className="drawer-body">
+    {continuous&&<div hidden={analysisMode!=='manual'}><AnalysisPanel key={job.id} projectId={job.id} request={request} authorizedFetch={authorizedFetch} seek={seek}/></div>}
+    <div hidden={analysisMode==='manual'&&continuous}>
+     <WorkflowPanel key={job.id} job={job} value={workflowValue} destination={analysisDestination} seek={seek}/>
+     {workflowValue.corrections?.view?.length>0&&<details className="accepted-corrections"><summary>{l('已接受的纠错','Accepted corrections')}</summary>
+      {segments.map(segment=><p key={segment.segment_id}><CorrectionParts segment={segment} view={workflowValue.corrections.view}/></p>)}
+     </details>}
+    </div>
+    {['queued','running','cancelling'].includes(job.summary_status)&&<button onClick={cancelSummary}>{l('取消历史摘要任务','Cancel the summary task')}</button>}
+    {job.summary?.points?.length>0&&<details><summary>{l('已保存的历史摘要','Saved summary')}</summary><UnderstandingView result={job.summary} seek={seek} scope="unknown" label={l('历史摘要','Saved summary')}/></details>}
+   </div>
   </aside>}
-  {job&&playTarget&&<EvidencePlayer sourceRevision={readerRevision} job={job} target={playTarget} src={source} track={job.exports?.includes('vtt')?fileUrl(`/api/jobs/${job.id}/export/vtt${readingLayout?.status==='ready'?'?layout=reading':''}`):undefined} onClose={()=>{setPlayTarget(null);readerHost.current?.resume();}}/>}
-  {continuous&&panel==='files'&&<button className="file-drawer-backdrop" aria-label="收起文件与设置" onClick={()=>{setPanel(null);readerHost.current?.resume();}}/>}
-  {terms&&<ProductTerms onClose={()=>setTerms(false)}/>}</div></SourceReferencesProvider>;
+  {job&&playTarget&&<EvidencePlayer sourceRevision={readerRevision} job={job} target={playTarget} src={source}
+   track={job.exports?.includes('vtt')?fileUrl(`/api/jobs/${job.id}/export/vtt${readingLayout?.status==='ready'?'?layout=reading':''}`):undefined}
+   onClose={()=>{setPlayTarget(null);readerHost.current?.resume();}}/>}
+  {continuous&&panel==='files'&&<button className="file-drawer-backdrop" aria-label={t('sidebar.collapse')} onClick={closePanel}/>}
+  {settingsOpen&&<SettingsDialog request={request} onClose={closeSettings}>
+   <StorageSettings request={request}/>{trialBuild&&<TrialEngineSetup request={request} onConfigured={recheckEngine} health={health}/>}
+   <button className="text-action" onClick={()=>setTerms(true)}>{l('使用说明与服务提示','Product and service information')}</button>
+  </SettingsDialog>}
+  {terms&&<ProductTerms onClose={()=>setTerms(false)}/>}
+ </div></SourceReferencesProvider>;
 }
 createRoot(document.getElementById('root')).render(<App/>);

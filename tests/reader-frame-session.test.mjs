@@ -2,6 +2,7 @@ import {readerAssetUrl} from '../src/reader-asset-url.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {bilingual,t} from '../src/i18n/index.js';
 import {transformWithOxc} from 'vite';
 import {createReaderFrameSession,READER_FRAME_TIMEOUT_MS,READER_FRAME_TRACE_LIMIT,sameReaderSource} from '../src/reader-frame-session.js';
 
@@ -91,7 +92,7 @@ test('diagnostic retention is bounded and payload-free; snapshots cannot mutate 
 const componentSource=await readFile(new URL('../src/ReaderApp.jsx',import.meta.url),'utf8');
 const componentCode=(await transformWithOxc(componentSource.replace(/^import[^\n]*\n/gm,''),'ReaderApp.jsx',{jsx:{runtime:'classic'}})).code.replace('export default','const ReaderApp =');
 const sourceValue=revision=>({source:{revision,units:[]},analysis:{batchId:'saved-batch',status:'partial',seq:1,tasks:{}},dispatch:{active:0,waiting:0}});
-function componentHarness({withoutAnalysis=false}={}){
+function componentHarness({withoutAnalysis=false,extraProps={}}={}){
  const clock=fakeClock(),slots=[],effects=[],listeners=new Set(),calls=[],messages=[];let cursor=0,dirty=true,id=0,mounted=true,tree,iframe,element=null,ref=null;
  const holder={value:sourceValue('r1')},imperative={current:null},handled={files:0};
  if(withoutAnalysis)holder.value.analysis=null;
@@ -101,12 +102,12 @@ function componentHarness({withoutAnalysis=false}={}){
  const useEffect=(effect,deps)=>{const index=cursor++,old=slots[index];if(!old||deps.some((v,i)=>!Object.is(v,old.deps[i]))){slots[index]={deps,cleanup:old?.cleanup};effects.push(()=>{slots[index].cleanup?.();slots[index].cleanup=effect();});}};
  const fakeWindow={addEventListener(name,fn){if(name==='message')listeners.add(fn);},removeEventListener(name,fn){if(name==='message')listeners.delete(fn);}};
  const React={createElement:(type,attributes,...children)=>({type,props:{...attributes,children}})};
- const deps={readerAssetUrl,React,useState,useRef,useEffect,useMemo,sameReaderSource,useImperativeHandle:(target,factory)=>{target.current=factory();},forwardRef:fn=>fn,
+ const deps={readerAssetUrl,React,useState,useRef,useEffect,useMemo,sameReaderSource,l:bilingual,t,useImperativeHandle:(target,factory)=>{target.current=factory();},forwardRef:fn=>fn,
   createReaderFrameSession:options=>createReaderFrameSession({...options,setTimer:clock.setTimeout,clearTimer:clock.clearTimeout,newId:()=>`frame-${++id}`,now:clock.now}),
   readerEvidence:()=>null,segmentEvidence:source=>({sourceRevision:source.revision,sourceId:'u',sentenceId:'s'}),crypto:{randomUUID:()=>`channel-${++id}`},
   location:{origin:'http://127.0.0.1:1420'},window:fakeWindow,setTimeout:clock.setTimeout,clearTimeout:clock.clearTimeout};
  const Component=Function(...Object.keys(deps),componentCode+';return ReaderApp;')(...Object.values(deps));
- const props={job:{id:'synthetic',asr_attempt_id:'attempt',name:'合成',input_source:{kind:'text'}},request:async(path,options)=>{calls.push({path,options});if(withoutAnalysis&&path.endsWith('/ensure'))return {...holder.value,automatic:'disabled'};assert.equal(options?.method??'GET','GET','local recovery must never generate or ensure');assert.ok(path.endsWith('/reader'));return holder.value;},onTools(){},onFiles(){handled.files++;},onSourceRevision(){},onListen(){assert.fail('no video in text fixture');}};
+ const props={job:{id:'synthetic',asr_attempt_id:'attempt',name:'合成',input_source:{kind:'text'}},request:async(path,options)=>{calls.push({path,options});if(withoutAnalysis&&path.endsWith('/ensure'))return {...holder.value,automatic:'disabled'};assert.equal(options?.method??'GET','GET','local recovery must never generate or ensure');assert.ok(path.endsWith('/reader'));return holder.value;},onTools(){},onFiles(){handled.files++;},onSourceRevision(){},onListen(){assert.fail('no video in text fixture');},...extraProps};
  function all(value){if(Array.isArray(value))return value.flatMap(all);if(!value||typeof value!=='object')return [];return [value,...all(value.props?.children)];}
  function text(value){if(Array.isArray(value))return value.map(text).join('');return value&&typeof value==='object'?text(value.props.children):String(value??'');}
  function render(){
@@ -122,6 +123,25 @@ function componentHarness({withoutAnalysis=false}={}){
   notices:()=>all(tree).filter(x=>['status','alert'].includes(x.props?.role)),button:label=>all(tree).find(x=>x.type==='button'&&text(x)===label),
   unmount(){mounted=false;for(const slot of slots)slot?.cleanup?.();if(ref)ref.current=null;},isMounted:()=>mounted};
 }
+test('preferences and settings use the ready reader identity for both directions',async()=>{
+ const seen=[];
+ const preferences={theme:'dark',themePreference:'system',locale:'en',fontSize:'lg',width:'wide',motion:'reduced'};
+ const h=componentHarness({extraProps:{preferences,onOpenSettings:()=>seen.push('settings'),onPreferences:message=>seen.push(message.locale)}});
+ await h.settle();const init=await h.load();
+ const patch={...init,action:'set-preferences',locale:'zh'};
+ await h.emit(patch);
+ assert.deepEqual(seen,[]);
+ assert.ok(!h.messages.some(({message})=>message.action==='preferences'));
+ await h.emit({...init,action:'ready'});
+ assert.deepEqual(h.messages.find(({message})=>message.action==='preferences').message,{
+  channel:init.channel,action:'preferences',...preferences,frameAttempt:init.frameAttempt,initId:init.initId,sourceRevision:init.sourceRevision,
+ });
+ await h.emit({...patch,initId:'stale'});
+ await h.emit({...init,action:'open-settings'},{window:{}});
+ assert.deepEqual(seen,[]);
+ await h.emit(patch);await h.emit({...init,action:'open-settings'});
+ assert.deepEqual(seen,['zh','settings']);h.unmount();
+});
 test('actual host retains a rendered loading status after source GET and until exact reader ready',async()=>{
  const h=componentHarness();await h.settle();assert.match(h.notices().map(h.text).join(''),/正在打开阅读页面/);assert.equal(h.tree().props['aria-busy'],true);
  const init=await h.load();assert.match(h.notices().map(h.text).join(''),/正在准备阅读内容/);
@@ -203,7 +223,7 @@ const generated=await readFile(new URL('../src/reader/entry.js',import.meta.url)
 const entryPrefix=generated.slice(0,generated.indexOf('function initialize(')).replace(/^import[^\n]*\n/gm,'');
 function entryHarness({fail=false}={}){
  let handler,initializations=0;const sent=[],parent={postMessage:(data,origin)=>sent.push({data,origin})},document={body:{textContent:''}};
- Function('window','parent','location','SQData','document','initialize',entryPrefix)({addEventListener:(_name,fn)=>{handler=fn;}},parent,{origin:'http://127.0.0.1:1420'},{readingData:source=>source},document,(_data,channel,origin,identity)=>{initializations++;if(fail)throw Error('PRIVATE-ERROR');parent.postMessage({channel,action:'ready',...identity},origin);});
+ Function('window','parent','location','SQData','document','bilingual','initialize',entryPrefix)({addEventListener:(_name,fn)=>{handler=fn;}},parent,{origin:'http://127.0.0.1:1420'},{readingData:source=>source},document,bilingual,(_data,channel,origin,identity)=>{initializations++;if(fail)throw Error('PRIVATE-ERROR');parent.postMessage({channel,action:'ready',...identity},origin);});
  const data={action:'initialize-reader',channel:'ch',sourceRevision:'r',frameAttempt:'a',initId:'i',source:{revision:'r'}};
  return {data,sent,document,count:()=>initializations,emit:(value=data,options={})=>handler({source:options.source??parent,origin:options.origin??'http://127.0.0.1:1420',data:value})};
 }

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
+import {bilingual,t} from '../src/i18n/index.js';
 import {fitKnowledgeTransform,layoutKnowledgeGraph,recenterKnowledgeTransform,zoomKnowledgeTransform} from '../src/knowledge-model.js';
 
 const tree=(count,deep=false)=>({nodes:Array.from({length:count},(_,index)=>({id:`n${index}`,parentId:index?deep?`n${index-1}`:'n0':null,title:`公开主题${index}`,points:[{id:'point-1',number:1}]})),relations:[]});
@@ -34,7 +35,7 @@ test('pane pointer cancellation/lost capture prevent late resizing and keyboard 
  const useRef=initial=>{const index=cursor++;return slots[index]??=( {current:initial} );};
  const useState=initial=>{const index=cursor++;if(!(index in slots))slots[index]=initial;return [slots[index],value=>{slots[index]=typeof value==='function'?value(slots[index]):value;}];};
  const React={createElement:(type,props,...children)=>({type,props:{...props,children}})};
- const dependencies={React,createContext:()=>({Provider:'provider'}),useCallback:value=>value,useContext:()=>null,useEffect:effect=>effects.push(effect),useMemo:factory=>factory(),useRef,useState,createPortal:value=>value,ResizeObserver:class{constructor(callback){measure=callback;}observe(){}disconnect(){}}};
+ const dependencies={React,b:bilingual,t,createContext:()=>({Provider:'provider'}),useCallback:value=>value,useContext:()=>null,useEffect:effect=>effects.push(effect),useMemo:factory=>factory(),useRef,useState,createPortal:value=>value,ResizeObserver:class{constructor(callback){measure=callback;}observe(){}disconnect(){}}};
  const Component=Function(...Object.keys(dependencies),source+';return KnowledgePane;')(...Object.values(dependencies));
  const render=()=>{cursor=0;return Component({activeKey:'saved-answer',onActivate(){},children:null});};
  const all=value=>!value||typeof value!=='object'?[]:Array.isArray(value)?value.flatMap(all):[value,...all(value.props?.children)];

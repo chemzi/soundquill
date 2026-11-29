@@ -25,7 +25,7 @@ function transitionTopicView(commit){
  if(view==='reading'){const a=stableReadingPosition();restoreMorphPosition(a);}
  const before=new Map(topics.map(t=>{const el=topicSurface(t.id);return [t.id,{rect:el.getBoundingClientRect(),clone:cloneTopicSurface(el)}];}));
  const from=view;commit();rememberMapPositions();topicMotionFocus=document.activeElement?.id;userScroll=false;
- const duration=reducedMotion.matches?0:motionDuration;
+ const duration=allowReaderMotion()?motionDuration:0;
  topicMotionLog.push({event:'start',from,to:view,current,duration});
  if(!duration){document.body.dataset.topicMotion='reduced';document.body.dataset.topicMotionSample=JSON.stringify({from,to:view,current,frames:0,elapsed:0,duration:0,overlayCount:0});document.body.dataset.topicMotionLog=JSON.stringify(topicMotionLog.slice(-20));return;}
  const epoch=++topicMotionEpoch,cut=viewport().top;
@@ -33,12 +33,12 @@ function transitionTopicView(commit){
   if(!old||end.height===0||old.rect.height===0)continue;
   if(t.id!==current&&!(old.rect.bottom>cut&&old.rect.top<innerHeight&&end.bottom>cut&&end.top<innerHeight))continue;
   const overlay=document.createElement('div');overlay.className='topic-morph-overlay';overlay.inert=true;overlay.setAttribute('aria-hidden','true');
-  Object.assign(overlay.style,{position:'fixed',zIndex:'25',pointerEvents:'none',overflow:'hidden',background:'var(--paper, #fafbf6)',borderRadius:'8px',boxSizing:'border-box'});
+  Object.assign(overlay.style,{position:'fixed',zIndex:'25',pointerEvents:'none',overflow:'hidden',background:'var(--color-bg)',borderRadius:'8px',boxSizing:'border-box'});
   const incoming=cloneTopicSurface(target);for(const clone of [old.clone,incoming])Object.assign(clone.style,{position:'absolute',inset:'0 auto auto 0',margin:'0',width:'100%',maxWidth:'none',boxSizing:'border-box',transform:'none'});
   incoming.style.opacity='0';overlay.append(old.clone,incoming);document.body.append(overlay);
   const visibility=target.style.visibility;target.style.visibility='hidden';topicMotionItems.push({overlay,target,visibility,old:old.clone,incoming,start:old.rect,end});
  }
- busy=true;document.body.dataset.topicMotion='running';$('motion-state').hidden=false;const names={reading:'当前段落',topics:'主题',map:'要点导图'};$('motion-state').textContent=names[from]+' → '+names[view]+' · 同一内容';
+ busy=true;document.body.dataset.topicMotion='running';$('motion-state').hidden=false;const names={reading:bilingual('当前段落','Reading'),topics:tr('reader.overview'),map:layerLabel('topics')};$('motion-state').textContent=names[from]+' → '+names[view];
  const start=performance.now();let frames=0;
  function tick(now){if(epoch!==topicMotionEpoch)return;const p=Math.min(1,(now-start)/duration),e=p*p*(3-2*p);
   for(const x of topicMotionItems){for(const k of ['left','top','width','height'])x.overlay.style[k]=(x.start[k]+(x.end[k]-x.start[k])*e)+'px';x.old.style.opacity=String(Math.max(0,1-p*3));x.incoming.style.opacity=String(Math.max(0,Math.min(1,(p-.34)/.5)));}
@@ -100,4 +100,3 @@ document.addEventListener('toggle',e=>{if(e.target.matches?.('#map-tree .map-sub
 document.addEventListener('wheel',()=>finishTopicMotion('wheel'),{passive:true});document.addEventListener('touchstart',()=>finishTopicMotion('touch'),{passive:true});window.addEventListener('resize',()=>finishTopicMotion('resize'));
 document.addEventListener('keydown',e=>{if(['Escape','ArrowDown','ArrowUp','PageDown','PageUp','Home','End'].includes(e.key))finishTopicMotion('keyboard');});
 reducedMotion.addEventListener('change',()=>{if(reducedMotion.matches)finishTopicMotion('reduced-motion');});
-document.addEventListener('change',e=>{if(e.target.id==='motion-speed'&&!motionDuration)finishTopicMotion('disabled');});

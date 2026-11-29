@@ -32,10 +32,11 @@ class BrowserProvider(FixtureProvider):
             finally:provider.close()
         return super().generate(messages,cancel)
 module.analysis_service.load_preferences()
-module.analysis_service.api_config=dict(base_url='https://fixture.invalid/v1',model='synthetic-local',api_key='synthetic-test-only')
 BrowserProvider.fingerprint=hashlib.sha256(b'https://fixture.invalid/v1\nsynthetic-local').hexdigest()
-module.analysis_service.approved_destination=BrowserProvider.fingerprint
 module.analysis_service.provider_factory=BrowserProvider
+if '--unconfigured' not in sys.argv:
+    module.analysis_service.api_config=dict(base_url='https://fixture.invalid/v1',model='synthetic-local',api_key='synthetic-test-only')
+    module.analysis_service.approved_destination=BrowserProvider.fingerprint
 if not (evidence/'project-id.txt').exists():
     paragraphs=[]
     for i in range(8):

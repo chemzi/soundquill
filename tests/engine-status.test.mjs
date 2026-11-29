@@ -38,10 +38,11 @@ test('engine configuration and resolved task scope remain separate for all healt
  assert.doesNotMatch(engineStatusText({ready:true}),/可以开始|可转写|转写已就绪/);
 });
 
-test('real toolbar uses the configuration label and keeps the independent safety component',()=>{
+test('intake shows unavailable engine feedback and keeps the independent safety component',()=>{
  const source=readFileSync(new URL('../src/main.jsx',import.meta.url),'utf8');
- assert.match(source,/aria-label="本地引擎配置状态"[^>]*>\{engineStatusText\(health\)\}/);
- assert.match(source,/是否允许转写以任务安全状态为准/);
+ assert.match(source,/health\?\.service_ready&&!health\?\.ready/);
+ assert.match(source,/本地转写暂不可用，仍可导入字幕或文本/);
+ assert.doesNotMatch(source,/app-toolbar|阅读版 \{/);
  assert.match(source,/<ASRRecoveryStatus job=\{job\}/);
  assert.doesNotMatch(source,/本地转写已就绪/);
 });

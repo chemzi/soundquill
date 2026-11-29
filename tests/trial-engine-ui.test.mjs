@@ -2,14 +2,15 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {transformWithOxc} from 'vite';
+import {bilingual,t} from '../src/i18n/index.js';
 
 const source=await readFile(new URL('../src/TrialEngineSetup.jsx',import.meta.url),'utf8');
-const compiled=(await transformWithOxc(source.replace(/^import[^\n]+\n/,''),'TrialEngineSetup.jsx',{jsx:{runtime:'classic'}})).code;
+const compiled=(await transformWithOxc(source.replace(/^import[^\n]+\n/gm,''),'TrialEngineSetup.jsx',{jsx:{runtime:'classic'}})).code;
 function harness(next,{postError=false,postDeferred=null}={}){
  const state=[];let cursor=0,checks=0,requests=0;
  const React={createElement:(type,props,...children)=>({type,props:{...props,children}})};
  const useState=initial=>{const index=cursor++;if(!(index in state))state[index]=initial;return [state[index],value=>{state[index]=typeof value==='function'?value(state[index]):value;}];};
- const Component=Function('React','useState',compiled.replace('export default function','function')+';return TrialEngineSetup;')(React,useState);
+ const Component=Function('React','useState','b','t',compiled.replace('export default function','function')+';return TrialEngineSetup;')(React,useState,bilingual,t);
  const props={health:{ready:false},request:async()=>{requests++;if(postError)throw Error('Nano 模型目录不存在');return postDeferred?postDeferred.promise:{note:'路径已保存。'};},onConfigured:async()=>{checks++;return next;}};
  const render=()=>{cursor=0;return Component(props);};
  function all(value){if(Array.isArray(value))return value.flatMap(all);if(!value||typeof value!=='object')return [];return [value,...all(value.props?.children)];}

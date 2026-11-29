@@ -1,32 +1,45 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {readImportText} from './import-file.js';
-export default function SubtitleImport({request,destination,onImported,sourceFile=null}){
- const [format,setFormat]=useState('auto'),[text,setText]=useState(''),[name,setName]=useState(''),[busy,setBusy]=useState(false),[reading,setReading]=useState(false),[error,setError]=useState(''),[filename,setFilename]=useState('');
- const lock=useRef(false),selection=useRef(0),mounted=useRef(true);
+import {bilingual as b,t} from './i18n/index.js';
+
+export default function SubtitleImport({request,onImported,sourceFile=null,pastedText=null,busy,beginIntake,finishIntake}){
+ const [format,setFormat]=useState('auto'),[text,setText]=useState(''),[name,setName]=useState(''),[reading,setReading]=useState(false),[error,setError]=useState(''),[filename,setFilename]=useState('');
+ const [selectedSource,setSelectedSource]=useState(null);
+ const selection=useRef(0),mounted=useRef(true);
  useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;selection.current++;};},[]);
  async function loadFile(file){
-  if(!file)return;
-  const version=++selection.current;setReading(true);setError('');setText('');setFilename('');setName(file.name||'');setFormat('auto');
-  try{const content=await readImportText(file);if(mounted.current&&selection.current===version){setText(content);setFilename(file.name||'');}}
+  const version=++selection.current;setSelectedSource(null);setReading(true);setError('');setText('');setFilename('');setName(file.name||'');setFormat('auto');
+  try{const content=await readImportText(file);if(mounted.current&&selection.current===version){setText(content);setFilename(file.name||'');setSelectedSource({text:content,name:file.name||'',filename:file.name||'',format:'auto',version});}}
   catch(e){if(mounted.current&&selection.current===version)setError(e.message);}
   finally{if(mounted.current&&selection.current===version)setReading(false);}
  }
- useEffect(()=>{if(sourceFile)loadFile(sourceFile);else{selection.current++;setReading(false);}},[sourceFile]);
- async function importSource(){
-  if(lock.current||reading)return;lock.current=true;setBusy(true);setError('');
+ useEffect(()=>{if(sourceFile)loadFile(sourceFile);else{selection.current++;setSelectedSource(null);setReading(false);}},[sourceFile]);
+ useEffect(()=>{if(!pastedText)return;selection.current++;setSelectedSource(null);setReading(false);setError('');setFilename('');setText(pastedText.text);},[pastedText]);
+ useEffect(()=>{
+  if(!selectedSource||busy||reading||selectedSource.version!==selection.current)return;
+  setSelectedSource(null);
+  importSource(selectedSource);
+ },[selectedSource,busy,reading]);
+ async function importSource(source={format,text,name,filename}){
+  if(reading||!beginIntake())return;
+  setError('');
   const version=selection.current;
   try{
-   if(new TextEncoder().encode(text).length>16*1024*1024||[...text].length>2000000)throw Error('来源超过保护上限；不会截断分析。');
+   const {text,name,filename,format}=source;
+   if(new TextEncoder().encode(text).length>16*1024*1024||[...text].length>2000000)throw Error(b('来源超过保护上限；不会截断分析。','The source exceeds the import limit. The app keeps the text intact.'));
    const job=await request('/api/jobs/import-transcript',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({format,text,name,...(filename?{source_filename:filename}:{})})});
    if(mounted.current&&selection.current===version)onImported(job,'');
-  }catch(e){if(mounted.current&&selection.current===version)setError(e.message);}finally{lock.current=false;if(mounted.current)setBusy(false);}
+  }catch(e){if(mounted.current&&selection.current===version)setError(e.message);}finally{finishIntake();}
  }
- return <section className="text-import"><div className="eyebrow">已有字幕与文本</div><h1>直接阅读与分析已有文字</h1><p>按完整内容自动识别 SRT、VTT 或普通文本。有时间就保留原时间，没有时间就按片段引用，不估算时间戳。</p>
-  <label>选择字幕或文本文件<input type="file" accept=".txt,.srt,.vtt,text/plain,text/vtt,application/x-subrip" disabled={busy} onChange={event=>{const file=event.target.files?.[0];event.target.value='';loadFile(file);}}/></label>
-  {reading&&<p role="status">正在完整读取文件…</p>}{filename&&!reading&&<p role="status">已读取 {filename}，导入时自动核对内容格式。</p>}
-  <label>资料名称<input value={name} disabled={busy||reading} onChange={e=>setName(e.target.value)} placeholder="可选名称"/></label>
-  <label>识别方式<select value={format} disabled={busy||reading} onChange={e=>setFormat(e.target.value)}><option value="auto">自动识别（推荐）</option><option value="srt">明确作为 SRT 字幕</option><option value="vtt">明确作为 VTT 字幕</option><option value="plain">明确作为普通文本（无时间戳）</option></select></label>
-  <label>完整字幕或文本<textarea value={text} disabled={busy||reading} onChange={e=>{setText(e.target.value);setFilename('');}} rows={9} placeholder="选择文件，或粘贴完整文字。无需先判断有没有时间戳。"/></label>
-  {error&&<p className="alert" role="alert">{error}</p>}<button className="primary" disabled={busy||reading||!text.trim()} onClick={importSource}>{busy?'正在保存来源…':'导入并阅读'}</button>
- </section>;
+ const count=Array.from(text.replace(/\s/gu,'')).length;
+ const canRead=filename?count>0:count>=20;
+ return <form className="text-import paste-form" aria-busy={busy||reading} onSubmit={event=>{event.preventDefault();if(canRead)importSource();}}>
+  {reading&&<p role="status">{b('正在完整读取文件…','Reading the complete file…')}</p>}
+  {filename&&!reading&&<p role="status" className="field-help">{b(`已读取 ${filename}，导入时自动核对内容格式。`,`Read ${filename}. The format is checked on import.`)}</p>}
+  <label className="field">{t('intake.paste.titleLabel')}<input value={name} disabled={busy||reading} onChange={e=>setName(e.target.value)} placeholder={t('intake.paste.titlePlaceholder')}/></label>
+  <label className="field">{t('intake.paste.bodyLabel')}<textarea value={text} disabled={busy||reading} onChange={e=>{setText(e.target.value);setFilename('');}} rows={8} placeholder={t('intake.paste.bodyPlaceholder')}/></label>
+  <details className="paste-format"><summary>{b('识别格式','Source format')}</summary><label className="field">{b('识别方式','Detect as')}<select value={format} disabled={busy||reading} onChange={e=>setFormat(e.target.value)}><option value="auto">{b('自动识别（推荐）','Automatic (recommended)')}</option><option value="srt">SRT</option><option value="vtt">VTT</option><option value="plain">{b('普通文本（无时间戳）','Plain text (no timestamps)')}</option></select></label></details>
+  {error&&<p className="alert" role="alert">{error}</p>}
+  <div className="paste-footer"><small className="paste-counter">{t('intake.paste.count',{count})}</small><button className="primary" type="submit" disabled={busy||reading||!canRead}>{busy?b('正在保存来源…','Saving source…'):t('intake.paste.cta')}</button></div>
+ </form>;
 }

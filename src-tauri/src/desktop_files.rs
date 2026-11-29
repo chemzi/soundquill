@@ -9,12 +9,16 @@ pub struct FileResult {
     path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text_bytes: Option<Vec<u8>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    byte_length: Option<u64>,
 }
 impl FileResult {
-    fn cancelled() -> Self { Self { status: "cancelled", path: None, name: None } }
+    fn cancelled() -> Self { Self { status: "cancelled", path: None, name: None, text_bytes: None, byte_length: None } }
     fn at(status: &'static str, path: &Path) -> Result<Self, String> {
         let value = path.to_str().ok_or("文件路径含有无法显示的字符，请改用有效的 Unicode 路径。")?;
-        Ok(Self { status, path: Some(value.into()), name: path.file_name().and_then(|v| v.to_str()).map(str::to_owned) })
+        Ok(Self { status, path: Some(value.into()), name: path.file_name().and_then(|v| v.to_str()).map(str::to_owned), text_bytes: None, byte_length: None })
     }
 }
 
@@ -88,9 +92,9 @@ pub async fn native_save_export(window: tauri::WebviewWindow, filename: String, 
 }
 
 #[tauri::command]
-pub async fn native_pick_media(window: tauri::WebviewWindow) -> Result<FileResult, String> {
-    #[cfg(windows)] { native_call(window, windows::pick).await }
-    #[cfg(not(windows))] { let _ = window; Err("当前系统不支持 Windows 原生文件选择。".into()) }
+pub async fn native_pick_media(window: tauri::WebviewWindow, locale: Option<String>) -> Result<FileResult, String> {
+    #[cfg(windows)] { native_call(window, move |owner| windows::pick(owner, locale.as_deref() == Some("en"))).await }
+    #[cfg(not(windows))] { let _ = (window, locale); Err("当前系统不支持 Windows 原生文件选择。".into()) }
 }
 
 #[tauri::command]
@@ -170,17 +174,37 @@ mod windows {
         write_export(&path, bytes)?;
         FileResult::at("saved", &path)
     }
-    pub fn pick(owner: isize) -> Result<FileResult, String> {
+    pub fn pick(owner: isize, english: bool) -> Result<FileResult, String> {
+        use std::io::Read;
         let mut buffer = vec![0u16; 32768];
-        let filter = wide("音视频文件\0*.mp4;*.mkv;*.mov;*.mp3;*.wav\0");
-        let title = wide("选择音视频文件");
+        let label = if english { "Audio, video, subtitles, and text" } else { "音频、视频、字幕和文本" };
+        let filter = wide(&format!("{label}\0*.mp4;*.mkv;*.mov;*.mp3;*.wav;*.txt;*.md;*.srt;*.vtt\0"));
+        let title = wide(if english { "Choose a file" } else { "选择文件" });
         let mut dialog = OPENFILENAMEW { lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
             hwndOwner: owner as HWND, lpstrFilter: filter.as_ptr(), nFilterIndex: 1,
             lpstrFile: buffer.as_mut_ptr(), nMaxFile: buffer.len() as u32, lpstrTitle: title.as_ptr(),
             Flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST,
             ..Default::default() };
         if unsafe { GetOpenFileNameW(&mut dialog) } == 0 { return dialog_cancel(); }
-        FileResult::at("selected", &dialog_path(&buffer)?)
+        let path = dialog_path(&buffer)?;
+        let extension = path.extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase();
+        if !matches!(extension.as_str(), "txt" | "md" | "srt" | "vtt") {
+            let mut selected = FileResult::at("selected", &path)?;
+            selected.byte_length = fs::metadata(&path).ok().map(|meta| meta.len());
+            return Ok(selected);
+        }
+        // Read only the explicitly selected text file, with the same byte ceiling as web import.
+        const TEXT_LIMIT: u64 = 16 * 1024 * 1024;
+        let mut bytes = Vec::new();
+        fs::File::open(&path).and_then(|file| file.take(TEXT_LIMIT + 1).read_to_end(&mut bytes))
+            .map_err(|_| if english { "Could not read the selected text file." } else { "无法读取所选文字文件。" })?;
+        if bytes.len() as u64 > TEXT_LIMIT {
+            return Err(if english { "The text file exceeds the 16 MiB import limit." } else { "文字来源超过 16 MiB 保护上限。" }.into());
+        }
+        let mut result = FileResult::at("selected", &path)?;
+        result.path = None;
+        result.text_bytes = Some(bytes);
+        Ok(result)
     }
     pub fn reveal(path: &Path) -> Result<FileResult, String> {
         if !path.is_file() { return Err(format!("文件已不存在或不可访问：{}", path.display())); }

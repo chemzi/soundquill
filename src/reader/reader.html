@@ -1,9 +1,198 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>听见 · 连续阅读</title><style>__CSS__</style><body data-level="concise" data-view="reading"><header class="bar"><span class="brand"><i aria-hidden="true"></i>听见</span><button class="narrow-nav" id="open-nav" aria-label="展开阅读菜单">☰</button><span class="file">当前文档</span><span class="demo">本地全文先读</span><div class="switch" role="group" aria-label="五层阅读"><button data-level="full" id="level-full">全文</button><button data-level="concise" id="level-concise" aria-pressed="true">精简正文</button><button data-level="keys" id="level-keys">关键句</button><button data-level="points" id="level-points">要点</button><button data-level="topics" id="level-topics">主题</button></div><div class="tools"><button id="open-map">导图</button><button class="help" id="open-review">审读</button><button id="open-type" aria-label="阅读排版与说明">Aa</button></div></header>
-<div class="layout"><aside class="left"><p class="side-eyebrow">主题与来源时间</p><button class="source-search-open" data-drawer="search">搜索完整原文</button><nav id="timeline" aria-label="主题目录"></nav><div class="mini"><div class="mini-title"><span>同一份内容</span><span>五层</span></div><div class="mini-lines" id="mini"></div><button data-level="topics">看主题全貌 ↗</button><button id="side-map">看要点导图 ↗</button></div></aside>
-<main id="reader"><header class="paper-head"><p class="eyebrow">来源原文与模型归纳分层阅读</p><h1>当前文档</h1><div class="meta"><span>原始段落时间</span><span></span><span id="layer-description">精简正文 · 忠实改写，不是原话</span></div><details class="orientation" id="orientation"><summary><span><b>先看结论</b><small>等待全篇定调</small></span><p id="conclusion-line"></p><i>展开领域、内容与讲者观点</i></summary><div class="orientation-body" id="orientation-body"></div></details></header><div class="point-view-tools" id="point-tools" hidden><span>要点按来源顺序</span><button aria-pressed="true">列表</button><button data-map="true">导图</button></div><div id="units"></div><p class="document-note">全文保留完整来源；关键句从来源逐字选取；精简正文和要点为模型归纳。切换不发生成请求，引用匹配不等于事实已核实。</p></main>
-<main id="overview" hidden><header class="topics-head"><p class="eyebrow">第五层 / 主题</p><h1>先看全貌，再读具体</h1><p>同一组来源、同一套主题身份。卡片只给具体要旨；点击后展开对应内容，返回时保留这张卡的位置。</p></header><div id="cards"></div></main>
-<main id="map" hidden><header class="topics-head"><p class="eyebrow">第四层 / 要点 · 同一数据的导图</p><h1>当前文档</h1><p>按主题分组 · 编号和颜色区分主题 · 点击要点阅读，点击原句核对</p><div class="map-designs" aria-label="导图布局"><button id="map-design-a" aria-pressed="true">层级导图</button><button id="map-design-b" aria-pressed="false">主题卡片</button><small>同一套内容 · 可随时切换</small></div><div class="map-controls"><button id="map-to-list">切回要点列表</button><button id="expand-map">展开全部要点</button><button id="collapse-map">全部收起</button><span id="map-location" aria-live="polite"></span><span>点击子主题展开节点；点击要点或来源进入正文，可一键返回。</span></div></header><div class="map-root">来源与要点<small>归属结构 / 非因果</small></div><div id="map-tree"></div><div id="map-source-note" hidden></div></main>
-<aside class="context" id="context" aria-label="当前段落旁注"></aside></div><button class="back" id="back" hidden>← 返回原位置</button><div class="progress" id="progress"></div><div id="motion-state" role="status" hidden></div><div class="scrim" id="scrim" hidden></div><aside class="drawer" id="drawer" hidden aria-label="阅读辅助"><button class="close" id="close-drawer" aria-label="关闭辅助面板">×</button><div id="drawer-content"></div></aside><script>const data=__DATA__;const channel=__CHANNEL__;
-__ANCHORS__
-__SCRIPT__
-</script></body></html>
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-motion="full">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>听见 · 连续阅读</title>
+  <script type="module" src="/src/reader/entry.js"></script>
+</head>
+<body data-level="full" data-view="reading" data-theme="light" data-font-size="md" data-width="standard">
+<svg id="sprite" xmlns="http://www.w3.org/2000/svg" hidden aria-hidden="true">
+  <symbol id="i-dots" viewBox="0 0 24 24"><circle cx="5.5" cy="12" r="1.1" fill="currentColor"/><circle cx="12" cy="12" r="1.1" fill="currentColor"/><circle cx="18.5" cy="12" r="1.1" fill="currentColor"/></symbol>
+  <symbol id="i-arrow-left" viewBox="0 0 24 24"><path d="M19 12H5M11 6l-6 6 6 6"/></symbol>
+  <symbol id="i-panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3.5 21 8.5l-9 5-9-5z"/><path d="m3 13 9 5 9-5"/></symbol>
+  <symbol id="i-message" viewBox="0 0 24 24"><path d="M5 5h14a1.5 1.5 0 0 1 1.5 1.5v8.5a1.5 1.5 0 0 1-1.5 1.5h-7.5L7 20v-3.5H5A1.5 1.5 0 0 1 3.5 15V6.5A1.5 1.5 0 0 1 5 5z"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></symbol>
+</svg>
+<header class="bar">
+  <div class="bar-left">
+    <button class="icon-btn" id="host-files" type="button" data-i18n-attr="aria-label:reader.backTooltip;title:reader.backTooltip"><svg class="i" aria-hidden="true"><use href="#i-arrow-left"/></svg><span data-i18n="reader.back"></span></button>
+    <button class="icon-btn" id="open-nav" type="button" aria-controls="outline-rail" aria-expanded="true" data-i18n-attr="aria-label:reader.outlineToggle;title:reader.outlineToggle"><svg class="i" aria-hidden="true"><use href="#i-panel"/></svg></button>
+    <div class="file" id="file-title"></div>
+  </div>
+  <nav class="switch" role="tablist" data-i18n-attr="aria-label:reader.viewsLabel">
+    <button role="tab" type="button" id="level-concise" data-level="concise" aria-controls="reader"></button>
+    <button role="tab" type="button" id="level-full" data-level="full" aria-controls="reader"></button>
+    <button role="tab" type="button" id="level-keys" data-level="keys" aria-controls="reader"></button>
+    <button role="tab" type="button" id="level-points" data-level="points" aria-controls="reader"></button>
+    <button role="tab" type="button" id="level-topics" data-level="topics" aria-controls="map"></button>
+  </nav>
+  <div class="tools">
+    <button class="status-pill" id="open-analysis" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="analysis-panel"><span class="status-dot"></span><span class="pill-label"></span></button>
+    <button class="btn is-ghost" id="host-questions" type="button" data-i18n-attr="title:reader.askTooltip"><svg class="i" aria-hidden="true"><use href="#i-message"/></svg><span class="ask-label" data-i18n="reader.ask"></span></button>
+    <button class="icon-btn" id="open-type" type="button" aria-controls="type-panel" aria-haspopup="dialog" aria-expanded="false" data-i18n-attr="aria-label:reader.appearanceTooltip;title:reader.appearanceTooltip">Aa</button>
+    <button class="icon-btn" id="open-more" type="button" aria-controls="more-menu" aria-haspopup="menu" aria-expanded="false" data-i18n-attr="aria-label:reader.moreTooltip;title:reader.moreTooltip"><svg class="i" aria-hidden="true"><use href="#i-dots"/></svg></button>
+
+    <section class="popover" id="analysis-panel" role="dialog" aria-labelledby="analysis-title" hidden>
+      <div class="popover-head">
+        <h2 id="analysis-title" data-i18n="status.popover.title"></h2>
+        <button class="icon-btn" id="analysis-close" type="button" data-i18n-attr="aria-label:common.close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
+      <p id="analysis-summary" role="status"></p>
+      <ol id="analysis-list"></ol>
+      <p id="analysis-details" class="note" hidden></p>
+      <div class="popover-foot">
+        <p class="note" data-i18n="status.popover.noAutoRetry"></p>
+        <div class="actions">
+          <button class="btn" id="analysis-cancel" type="button" data-i18n="status.popover.cancel"></button>
+          <button class="btn" id="analysis-apply" type="button" data-i18n="status.popover.apply" hidden></button>
+          <button class="primary" id="analysis-start" type="button"></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="popover" id="type-panel" role="dialog" aria-labelledby="type-title" hidden>
+      <div class="popover-head type-heading">
+        <h2 id="type-title" data-i18n="appearance.title"></h2>
+      </div>
+      <div class="pref-row"><span data-i18n="appearance.theme"></span>
+        <div class="seg" data-pref="theme" role="group" data-i18n-attr="aria-label:appearance.theme">
+          <button type="button" data-value="light" data-i18n="appearance.themes.light"></button>
+          <button type="button" data-value="dark" data-i18n="appearance.themes.dark"></button>
+          <button type="button" data-value="system" data-i18n="appearance.themes.system"></button>
+        </div>
+      </div>
+      <div class="pref-row"><span data-i18n="appearance.fontSize"></span>
+        <div class="seg" data-pref="fontSize" role="group" data-i18n-attr="aria-label:appearance.fontSize">
+          <button type="button" class="size-sm" data-value="sm" data-i18n="appearance.fontSizes.sm"></button>
+          <button type="button" data-value="md" data-i18n="appearance.fontSizes.md"></button>
+          <button type="button" class="size-lg" data-value="lg" data-i18n="appearance.fontSizes.lg"></button>
+        </div>
+      </div>
+      <div class="pref-row"><span data-i18n="appearance.width"></span>
+        <div class="seg" data-pref="width" role="group" data-i18n-attr="aria-label:appearance.width">
+          <button type="button" data-value="narrow" data-i18n="appearance.widths.narrow"></button>
+          <button type="button" data-value="standard" data-i18n="appearance.widths.standard"></button>
+          <button type="button" data-value="wide" data-i18n="appearance.widths.wide"></button>
+        </div>
+      </div>
+      <label class="pref-row"><span data-i18n="appearance.language"></span>
+        <select id="pref-locale"><option value="zh">简体中文</option><option value="en">English</option></select>
+      </label>
+      <div class="pref-row"><span data-i18n="appearance.motion"></span>
+        <div class="seg" data-pref="motion" role="group" data-i18n-attr="aria-label:appearance.motion">
+          <button type="button" data-value="full" data-i18n="appearance.motions.full"></button>
+          <button type="button" data-value="reduced" data-i18n="appearance.motions.reduced"></button>
+        </div>
+      </div>
+    </section>
+
+    <div class="menu" id="more-menu" role="menu" hidden>
+      <button role="menuitem" type="button" data-export="txt" data-i18n="overflow.exportTxt"></button>
+      <button role="menuitem" type="button" data-export="srt" data-i18n="overflow.exportSrt"></button>
+      <button role="menuitem" type="button" data-export="vtt" data-i18n="overflow.exportVtt"></button>
+      <hr>
+      <button role="menuitem" type="button" data-act="search"><span data-i18n="overflow.searchSource"></span><kbd>Ctrl K</kbd></button>
+      <button role="menuitem" type="button" data-act="info" data-i18n="overflow.fileInfo"></button>
+      <button role="menuitem" type="button" id="open-map" data-i18n="reader.layers.topics.label"></button>
+      <button role="menuitem" type="button" id="open-review" data-i18n="drawer.workflow.corrections"></button>
+      <hr>
+      <button role="menuitem" type="button" id="host-new-analysis"><span data-i18n="sidebar.new"></span><kbd>Ctrl N</kbd></button>
+    </div>
+  </div>
+  <div id="progress"></div>
+</header>
+
+<div class="layout">
+  <aside class="left" id="outline-rail">
+    <div class="outline-head">
+      <h2 data-i18n="reader.outline"></h2>
+      <button class="icon-btn" id="open-overview" type="button" data-i18n-attr="aria-label:reader.overview;title:reader.overview"><svg class="i" aria-hidden="true"><use href="#i-grid"/></svg></button>
+    </div>
+    <div class="search-wrap">
+      <label class="source-search-open">
+        <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+        <input type="search" id="source-search" autocomplete="off" data-i18n-attr="placeholder:reader.searchSource;aria-label:reader.searchSource;title:reader.searchNext">
+        <kbd>Ctrl K</kbd>
+      </label>
+      <div class="search-status" id="search-status" hidden>
+        <span id="search-count"></span>
+        <button class="link-btn" type="button" id="search-clear" data-i18n="reader.searchClear"></button>
+      </div>
+    </div>
+    <ol id="timeline" data-i18n-attr="aria-label:reader.outline"></ol>
+    <div id="inline-search-results" hidden></div>
+    <div id="side-map" hidden></div>
+    <div id="mini"><span id="mini-text"></span><div class="mini-bar"><span></span></div></div>
+  </aside>
+
+  <main id="reader" tabindex="-1">
+    <div class="paper-head">
+      <h1 id="doc-title"></h1>
+      <div class="paper-meta" id="doc-meta"></div>
+    </div>
+    <div class="setup-banner" id="setup-banner" role="status" hidden>
+      <svg class="i" aria-hidden="true"><use href="#i-info"/></svg>
+      <p data-i18n="reader.banner.noAi"></p>
+      <button class="primary" type="button" id="banner-setup" data-i18n="reader.banner.setup"></button>
+      <button class="icon-btn" type="button" id="banner-dismiss" data-i18n-attr="aria-label:reader.banner.dismiss;title:reader.banner.dismiss"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+    </div>
+    <section id="orientation" data-expanded="false" hidden>
+      <div class="orientation-head">
+        <h2 data-i18n="reader.orientation.title"></h2>
+        <button class="btn is-ghost" type="button" id="orientation-toggle" aria-expanded="false" aria-controls="orientation-body"></button>
+      </div>
+      <p id="conclusion-line"></p>
+      <dl id="orientation-body"></dl>
+    </section>
+    <div id="layer-description"></div>
+    <div id="point-tools" hidden>
+      <label class="toggle"><input type="checkbox" role="switch" id="toggle-explain" checked><span data-i18n="reader.points.showExplanations"></span></label>
+    </div>
+    <section id="layer-empty" hidden></section>
+    <div id="units"></div>
+    <p class="document-note" id="reader-source-note"></p>
+  </main>
+
+  <main id="overview" tabindex="-1" hidden>
+    <div class="overview-head"><h1 data-i18n="reader.overview"></h1><span class="badge" id="overview-count"></span></div>
+    <div id="cards"></div>
+  </main>
+
+  <main id="map" tabindex="-1" hidden>
+    <div class="map-toolbar" id="map-toolbar">
+      <div class="seg" role="group">
+        <button type="button" id="map-design-a" data-i18n="reader.map.design.a"></button>
+        <button type="button" id="map-design-b" data-i18n="reader.map.design.b"></button>
+      </div>
+      <span class="badge" id="map-location"></span>
+      <div class="actions">
+        <button class="btn is-ghost" type="button" id="map-to-list" data-i18n="reader.map.toList"></button>
+        <button class="btn is-ghost" type="button" id="expand-map" data-i18n="reader.map.expandAll"></button>
+        <button class="btn is-ghost" type="button" id="collapse-map" data-i18n="reader.map.collapseAll"></button>
+      </div>
+    </div>
+    <section id="map-empty" hidden></section>
+    <div id="map-tree"></div>
+    <section id="map-source-note" hidden></section>
+  </main>
+
+  <aside id="context" hidden></aside>
+  <button class="back" id="back" type="button" hidden></button>
+</div>
+
+<div id="scrim" hidden></div>
+<aside id="drawer" class="drawer" aria-labelledby="drawer-title" hidden inert>
+  <div class="drawer-head">
+    <h2 id="drawer-title"></h2>
+    <button class="icon-btn" type="button" id="close-drawer" data-i18n-attr="aria-label:common.close"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+  </div>
+  <div id="drawer-content"></div>
+</aside>
+<div id="motion-state" role="status" aria-live="polite" hidden></div>
+</body>
+</html>

@@ -1,5 +1,6 @@
 import React,{createContext,useCallback,useContext,useEffect,useMemo,useRef,useState} from 'react';
 import {createPortal} from 'react-dom';
+import {bilingual as b} from './i18n/index.js';
 const h=React.createElement,PaneContext=createContext(null);
 export const workflowKnowledgeKey=(workflow,phase)=>`${workflow?.workflow_id||'workflow'}:${phase}:${workflow?.phases?.[phase]?.generation_id||'pending'}`;
 export function useKnowledgePane(){return useContext(PaneContext);}
@@ -11,9 +12,9 @@ export function KnowledgePortal({ownerKey,children,scopeLabel}){
   if(!eligible||!pane.host)return;
   pane.mount(ownerKey);return()=>pane.unmount(ownerKey);
  },[eligible,pane?.host,ownerKey,pane?.mount,pane?.unmount]);
- if(!pane)return children?h('details',{className:'inline-knowledge'},h('summary',null,'展开知识图'),children):null;
+ if(!pane)return children?h('details',{className:'inline-knowledge'},h('summary',null,b('展开知识图','Show knowledge map')),children):null;
  if(!eligible||!pane.host)return null;
- return createPortal(children||h('div',{className:'knowledge-empty',role:'status'},h('strong',null,scopeLabel||'当前阅读内容'),h('p',null,'本条内容未保存可用的知识图。')),pane.host,ownerKey);
+ return createPortal(children||h('div',{className:'knowledge-empty',role:'status'},h('strong',null,scopeLabel||b('当前阅读内容','Current reading')),h('p',null,b('本条内容未保存可用的知识图。','This result has no saved knowledge map.'))),pane.host,ownerKey);
 }
 
 export default function KnowledgePane({activeKey,onActivate,children}){
@@ -31,11 +32,11 @@ export default function KnowledgePane({activeKey,onActivate,children}){
  function endResize(event){dragging.current=null;if(event.currentTarget.hasPointerCapture(event.pointerId))event.currentTarget.releasePointerCapture(event.pointerId);}
  function resizeKey(event){if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();setPreferred(event.key==='Home'?340:event.key==='End'?maxWidth:Math.max(340,Math.min(maxWidth,paneWidth+(event.key==='ArrowLeft'?16:-16))));}
  return h(PaneContext.Provider,{value:context},h('div',{ref:root,className:'knowledge-layout','data-docked':docked,'data-pane-open':open,style:{'--knowledge-width':`${paneWidth}px`},onKeyDownCapture:event=>{if(event.key==='Escape'&&!docked&&open){event.preventDefault();event.stopPropagation();dismiss();}}},
-  available&&h('div',{className:'knowledge-panel-entry'},h('button',{ref:trigger,type:'button',className:'select',onClick:()=>setOpen(value=>!value),'aria-expanded':visible},visible?'收起知识图':'展开知识图')),
+  available&&h('div',{className:'knowledge-panel-entry'},h('button',{ref:trigger,type:'button',className:'select',onClick:()=>setOpen(value=>!value),'aria-expanded':visible},visible?b('收起知识图','Hide knowledge map'):b('展开知识图','Show knowledge map'))),
   h('div',{className:'knowledge-reading'},children),
-  h('div',{ref:separator,className:'knowledge-pane-separator',role:'separator',tabIndex:docked?0:-1,'aria-label':'调整正文与知识图宽度','aria-orientation':'vertical','aria-valuemin':340,'aria-valuemax':Math.round(maxWidth),'aria-valuenow':Math.round(paneWidth),hidden:!docked,onKeyDown:resizeKey,onDoubleClick:()=>setPreferred(null),onPointerDown:event=>{if(event.button!==0)return;event.preventDefault();event.currentTarget.focus({preventScroll:true});dragging.current=event.pointerId;event.currentTarget.setPointerCapture(event.pointerId);},onPointerMove:resize,onPointerUp:endResize,onPointerCancel:endResize,onLostPointerCapture:()=>{dragging.current=null;}},h('span')),
-  h('aside',{className:'knowledge-pane',hidden:!visible,'aria-label':'独立知识图'},
-   h('div',{className:'knowledge-panel-close'},h('strong',null,'知识图'),h('button',{ref:close,type:'button',className:'text-action',onClick:dismiss},'关闭知识图')),
+  h('div',{ref:separator,className:'knowledge-pane-separator',role:'separator',tabIndex:docked?0:-1,'aria-label':b('调整正文与知识图宽度','Resize the reading and map panes'),'aria-orientation':'vertical','aria-valuemin':340,'aria-valuemax':Math.round(maxWidth),'aria-valuenow':Math.round(paneWidth),hidden:!docked,onKeyDown:resizeKey,onDoubleClick:()=>setPreferred(null),onPointerDown:event=>{if(event.button!==0)return;event.preventDefault();event.currentTarget.focus({preventScroll:true});dragging.current=event.pointerId;event.currentTarget.setPointerCapture(event.pointerId);},onPointerMove:resize,onPointerUp:endResize,onPointerCancel:endResize,onLostPointerCapture:()=>{dragging.current=null;}},h('span')),
+  h('aside',{className:'knowledge-pane',hidden:!visible,'aria-label':b('独立知识图','Knowledge map pane')},
+   h('div',{className:'knowledge-panel-close'},h('strong',null,b('知识图','Knowledge map')),h('button',{ref:close,type:'button',className:'text-action',onClick:dismiss},b('关闭知识图','Close knowledge map'))),
    h('div',{ref:setHost,className:'knowledge-pane-host'}),
-   mountedOwner!==activeKey&&h('div',{className:'knowledge-empty',role:'status'},'当前阅读内容没有可用的知识图。'))));
+   mountedOwner!==activeKey&&h('div',{className:'knowledge-empty',role:'status'},b('当前阅读内容没有可用的知识图。','The current reading has no knowledge map.')))));
 }

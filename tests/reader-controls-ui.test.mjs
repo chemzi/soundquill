@@ -15,6 +15,7 @@ import SummaryLengthControl from '../src/SummaryLengthControl.js';
 import {phaseResult} from '../src/workflow-client.js';
 import {workflowKnowledgeKey} from '../src/KnowledgePane.js';
 import {sourceLocatorLabel,sourceReferenceText} from '../src/source-reference-labels.js';
+import {bilingual,t,tList} from '../src/i18n/index.js';
 
 async function compile(file){
  const source=await readFile(new URL('../src/'+file,import.meta.url),'utf8');
@@ -29,7 +30,7 @@ function harness(code,name,dependencies,props){
  const useRef=initial=>{const index=cursor++;if(!(index in slots))slots[index]={current:initial};return slots[index];};
  const useEffect=(effect,deps)=>{const index=cursor++,before=slots[index];if(!before||!deps||deps.some((value,i)=>!Object.is(value,before.deps?.[i]))){slots[index]={deps};effects.push(effect);}};
  const mockReact={createElement:(type,attributes,...children)=>({type,props:{...attributes,children}}),Fragment:Symbol('fragment'),useLayoutEffect:useEffect};
- const deps={React:mockReact,useState,useRef,useEffect,useMemo:factory=>factory(),useLayoutEffect:useEffect,window:fakeWindow,KnowledgePane:empty,workflowKnowledgeKey,phaseResult,externalStatusMessage,SourceReferenceText:({text})=>sourceReferenceText(text),useSourceLocatorLabel:()=>sourceLocatorLabel,useKnowledgePane:()=>null,...dependencies};
+ const deps={React:mockReact,useState,useRef,useEffect,useMemo:factory=>factory(),useLayoutEffect:useEffect,window:fakeWindow,KnowledgePane:empty,workflowKnowledgeKey,phaseResult,externalStatusMessage,SourceReferenceText:({text})=>sourceReferenceText(text),useSourceLocatorLabel:()=>sourceLocatorLabel,useKnowledgePane:()=>null,b:bilingual,bilingual,t,tList,...dependencies};
  const Component=Function(...Object.keys(deps),code+`;return ${name};`)(...Object.values(deps));
  const render=()=>{cursor=0;return Component(props);};
  function all(value){if(Array.isArray(value))return value.flatMap(all);if(!value||typeof value!=='object')return [];return [value,...all(value.props?.children)];}
@@ -105,7 +106,7 @@ test('changing summary length sends nothing until one explicit generation binds 
  const generated=calls.filter(call=>call.path.endsWith('/preview')||call.path.endsWith('/turns')&&call.options?.method==='POST');assert.equal(generated.length,2);
  for(const call of generated){const body=JSON.parse(call.options.body);assert.equal(body.detail_level,'short');assert.equal(Object.hasOwn(body,'max_output_tokens'),false);assert.equal(Object.hasOwn(body,'request_timeout_seconds'),false);}
 });
-const TurnAnswer=Function('React','UnderstandingView','CitationDiagnostics','phaseFailure',analysisCode+';return TurnAnswer;')(React,UnderstandingView,CitationDiagnostics,phaseFailure);
+const TurnAnswer=Function('React','UnderstandingView','CitationDiagnostics','phaseFailure','b','t',analysisCode+';return TurnAnswer;')(React,UnderstandingView,CitationDiagnostics,phaseFailure,bilingual,t);
 test('manual failed raw JSON is folded and a legacy sidecar still shows unknown completion',()=>{
  const Component=TurnAnswer;
  const html=renderToStaticMarkup(React.createElement(Component,{turn:{state:'failed',local_revalidation:{result:{points:[]}},partial_result:{draft:{text:'<script>synthetic</script>'}}},seek(){}}));

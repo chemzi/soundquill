@@ -5,10 +5,11 @@ import {transformWithOxc} from 'vite';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {hasReadProductIntro,markProductIntroRead,PRODUCT_INTRO_VERSION,PRODUCT_INTRO_STORAGE_KEY} from '../src/product-welcome-state.js';
+import {bilingual,t} from '../src/i18n/index.js';
 
 const source=await readFile(new URL('../src/ProductWelcome.jsx',import.meta.url),'utf8');
 const code=(await transformWithOxc(source.replace(/^import[^\n]*\n/gm,'').replace(/^export \{[^\n]*\n/gm,''),'ProductWelcome.jsx',{jsx:{runtime:'classic'}})).code.replace(/export default function /g,'function ').replace(/export function /g,'function ');
-function components(mark=()=>{}){return Function('React','useRef','useEffect','markProductIntroRead','PRODUCT_INTRO_VERSION',code+';return {ProductWelcome,ProductTerms};')(React,React.useRef,React.useEffect,mark,PRODUCT_INTRO_VERSION);}
+function components(mark=()=>{}){return Function('React','useRef','useEffect','markProductIntroRead','PRODUCT_INTRO_VERSION','l','t',code+';return {ProductWelcome,ProductTerms};')(React,React.useRef,React.useEffect,mark,PRODUCT_INTRO_VERSION,bilingual,t);}
 test('introduction read state is versioned and writes only one local read flag',()=>{
  const data=new Map(),writes=[],storage={getItem:key=>data.get(key),setItem:(key,value)=>{writes.push([key,value]);data.set(key,value);}};
  assert.equal(hasReadProductIntro(storage),false);data.set(PRODUCT_INTRO_STORAGE_KEY,'old-version');assert.equal(hasReadProductIntro(storage),false);

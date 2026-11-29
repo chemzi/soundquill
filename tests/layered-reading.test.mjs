@@ -13,6 +13,7 @@ import KnowledgeMap from '../src/KnowledgeMap.js';
 import {KnowledgePortal} from '../src/KnowledgePane.js';
 import SourceReferenceText from '../src/SourceReferenceText.js';
 import {analysisReadingStatus} from '../src/analysis-reader-state.js';
+import {bilingual,t} from '../src/i18n/index.js';
 
 const value={schema:'understanding-v2',overview:{point_index:0},points:[
  {claim:'合成总述只出现一次。',citations:[{segment_id:'s1',quote:'保留来源。',start:0,end:5}]},
@@ -25,7 +26,7 @@ function harness(result){
  const useState=initial=>{const at=cursor++;if(!(at in slots))slots[at]=initial;return [slots[at],value=>{slots[at]=typeof value==='function'?value(slots[at]):value;}];};
  const useRef=initial=>{const at=cursor++;return slots[at]??={current:initial};};
  const useLayoutEffect=effect=>effects.push(effect);
- const dependencies={React,useState,useRef,useId:()=> 'reader-test',useMemo:fn=>fn(),useEffect:()=>{},useLayoutEffect,AnalysisContent,buildUnderstandingModel,shortExcerpt,attributionLabel,buildKnowledgeModel,readingNavigation,captureReadingAnchor,restoreReadingAnchor,SynthesisOverview,KnowledgeMap,KnowledgePortal,useKnowledgePane:()=>null,SourceReferenceText,useSourceLocatorLabel:()=>()=> '原文'};
+ const dependencies={React,b:bilingual,t,useState,useRef,useId:()=> 'reader-test',useMemo:fn=>fn(),useEffect:()=>{},useLayoutEffect,AnalysisContent,buildUnderstandingModel,shortExcerpt,attributionLabel,buildKnowledgeModel,readingNavigation,captureReadingAnchor,restoreReadingAnchor,SynthesisOverview,KnowledgeMap,KnowledgePortal,useKnowledgePane:()=>null,SourceReferenceText,useSourceLocatorLabel:()=>()=> '原文'};
  const source=readFileSync(new URL('../src/UnderstandingView.js',import.meta.url),'utf8').replace(/^import[^\n]*\n/gm,'').replace('export default function UnderstandingView','function UnderstandingView');
  const Component=Function(...Object.keys(dependencies),source+';return UnderstandingView;')(...Object.values(dependencies));
  const seeks=[];

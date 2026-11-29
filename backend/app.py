@@ -97,7 +97,7 @@ async def lifespan(app):
     project_reads.close()
     app.state.session_capability = None
 
-app = FastAPI(title='SoundQuill', version='1.3.2', lifespan=lifespan)
+app = FastAPI(title='SoundQuill', version='1.3.3', lifespan=lifespan)
 
 @app.exception_handler(sqlite3.OperationalError)
 async def database_error(request, error):

@@ -17,7 +17,7 @@ test('Late file reads require matching selection and full UTF8 reader',()=>{
  assert.match(source,/useEffect\(\(\)=>\{if\(sourceFile\)loadFile\(sourceFile\)/);
 });
 test('Submit preserves explicit source filename and is guarded while reading',()=>{
- assert.match(source,/if\(lock\.current\|\|reading\)return/);
+ assert.match(source,/if\(reading\|\|!beginIntake\(\)\)return/);
  assert.match(source,/source_filename:filename/);
  assert.match(source,/setText\(e\.target\.value\);setFilename\(''\)/);
 });
