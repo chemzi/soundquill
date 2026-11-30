@@ -161,6 +161,13 @@ Windows installer: `packaging/build-freeze.ps1` freezes the backend with PyInsta
 └────────────────────────────────┘   └─────────────────────────┘
 ```
 
+## ❓ FAQ
+
+- **Does SoundQuill work completely offline?** Yes. Local audio and video transcription (SenseVoiceSmall and Fun-ASR-Nano via FunASR + CUDA), subtitle export (`SRT`, `VTT`, `TXT`, `JSON`), and playback work 100% offline with no account required. AI summarizing and Q&A are strictly opt-in.
+- **How does SenseVoiceSmall compare to Fun-ASR-Nano and Whisper?** SenseVoiceSmall is the fast default (~1.6 GB VRAM, 20×+ real-time on an RTX 3070 Ti with native word-level timestamps). Fun-ASR-Nano (~2.2 GB VRAM) is optional for Chinese-focused recordings needing finer segmentation. Unlike raw Whisper CLI tools, SoundQuill pairs offline ASR with a five-view layered reader and clickable timestamp citations.
+- **Can I use SoundQuill without an NVIDIA GPU?** Yes. You can drop in existing `SRT`, `VTT`, `TXT`, or `MD` files — or paste any transcript — to use the condensed view, key points, mind map, and source-cited Q&A on any Windows 10/11 PC.
+- **Which languages and formats are supported?** The desktop UI switches between English and Simplified Chinese. Input supports `MP3`, `WAV`, `MP4`, `MKV`, `MOV`, `SRT`, `VTT`, `TXT`, and `MD`; transcription exports to `SRT`, `VTT`, `TXT`, and `JSON`.
+
 ## 🤝 Contributing
 
 Bug reports, ideas and pull requests are welcome — please read [CONTRIBUTING.md](CONTRIBUTING.md) first. Please use only public or synthetic media in issues and tests; never attach private recordings or API keys.

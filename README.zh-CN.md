@@ -161,6 +161,13 @@ Windows 安装包：先用 `packaging/build-freeze.ps1` 通过 PyInstaller 冻�
 └────────────────────────────────┘   └─────────────────────────┘
 ```
 
+## ❓ 常见问题
+
+- **听见可以完全离线使用吗？** 可以。本机音视频转写（FunASR + CUDA 运行 SenseVoiceSmall / Fun-ASR-Nano）、字幕导出（`SRT`、`VTT`、`TXT`、`JSON`）和原音回听全程 100% 离线，无需注册账号；AI 精读与问答默认关闭，仅在你主动配置接口后启用。
+- **SenseVoiceSmall 和 Fun-ASR-Nano 怎么选？和 Whisper 工具相比有什么区别？** 默认的 SenseVoiceSmall 速度极快（约 1.6 GB 显存，RTX 3070 Ti 实测超 20 倍实时并带原生词级时间戳）；Fun-ASR-Nano（约 2.2 GB 显存）适合对中文长录音切分精度要求更高的场景。相比只输出纯文本的命令行转写工具，听见直接把转写稿变成五种分层阅读视图和可溯源的思维导图/问答。
+- **没有 NVIDIA 显卡也能用吗？** 可以。直接拖入现成的 `SRT`、`VTT`、`TXT`、`MD` 文件或粘贴转写稿，在任意 Windows 10/11 电脑上都能使用精简、要点、导图和带引用的问答。
+- **支持哪些语言和导出格式？** 界面支持简体中文与 English 一键切换；输入支持 `MP3`、`WAV`、`MP4`、`MKV`、`MOV`、`SRT`、`VTT`、`TXT`、`MD`，转写结果支持导出 `SRT`、`VTT`、`TXT` 和 `JSON`。
+
 ## 🤝 参与贡献
 
 欢迎提交问题、想法和 Pull Request，请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)。在 Issue 和测试中请只使用公开或合成的媒体，切勿附上私人录音或 API 密钥。
