@@ -984,10 +984,11 @@ def process_job(job):
             if not finish_asr_owner(job,close=False):
                 raise RuntimeError(job.get('asr_finish_error') or asr_cancel_error(job.get('process')))
             atomic_json(job['folder']/'raw.json',raw)
-            files = {'txt':transcript['text']+'\n','json':json.dumps(transcript,ensure_ascii=False,indent=2)}
+            files = {'txt':transcript['text']+'\n'}
             if transcript['segments']:
                 files['srt'] = render_srt(transcript)
                 files['vtt'] = render_vtt(transcript)
+            files['json'] = json.dumps(transcript,ensure_ascii=False,indent=2)
             for ext, content in files.items():
                 target = job['folder']/f'transcript.{ext}'
                 temp = target.with_suffix('.tmp')

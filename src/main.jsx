@@ -367,7 +367,7 @@ function App(){
       <div className="media-options">
        <label>{t('intake.media.engine')}<select value={provider} disabled={busy} onChange={event=>{setProvider(event.target.value);if(event.target.value!=='nano')setExperimentalCuts(false);}}>
         <option value="nano">{l('中文与真实字幕 · Nano','Chinese with timestamps · Nano')}</option>
-        <option value="sensevoice">{l('快速文字 · SenseVoice（无字幕）','Fast text · SenseVoice (no subtitles)')}</option>
+        <option value="sensevoice">{l('极速转写与字幕 · SenseVoice','Fast transcription with timestamps · SenseVoice')}</option>
        </select></label>
        <p className="field-help">{t('intake.media.engineHint')}</p>
        <SubtitleChoice path={file.nativePath} request={request} onChange={setSubtitleChoice} disabled={busy}/>

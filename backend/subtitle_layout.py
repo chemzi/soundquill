@@ -5,7 +5,7 @@ from html import escape
 import math
 import unicodedata
 
-from .transcript import PROTECTED_TEXT
+from .transcript import PROTECTED_TEXT, SENSEVOICE_CHUNK_WINDOW
 
 SOFT_CUE_CHARS = 36
 HARD_CUE_CHARS = 48
@@ -203,11 +203,20 @@ def subtitle_layout(transcript):
         previous_start, previous_end = start, end
 
     candidates = _token_candidates(transcript, ''.join(segment['text'] for segment in segments))
-    cues, warnings, approximate_count, parent_offset = [], [], 0, 0
+    cues, warnings, approximate_count, chunk_window_count, parent_offset = [], [], 0, 0, 0
     for index, segment in enumerate(segments):
         text = segment['text']
         # Analysis original_sources and frontend sourceSegments both use array order.
         identity = f'seg{index + 1:06d}'
+        if segment.get('timestamp_source') == SENSEVOICE_CHUNK_WINDOW:
+            # Keep the observed window intact; no sentence within it has an observed boundary.
+            cues.append(dict(cue_id=f'{identity}:reading:0001', parent_segment_id=identity,
+                             segment_id=identity, parent_index=index, start_char=0, end_char=len(text),
+                             text=text, start=segment['start'], end=segment['end'],
+                             timing_source=SENSEVOICE_CHUNK_WINDOW))
+            parent_offset += len(text)
+            chunk_window_count += 1
+            continue
         observed = _observed_tokens(segment, parent_offset, candidates)
         parent_offset += len(text)
         if observed is not None:
@@ -248,7 +257,9 @@ def subtitle_layout(transcript):
             cues.append(cue)
     if approximate_count:
         warnings.insert(0, f'{approximate_count} 个原段无可靠词级映射，字幕时间按原段时长比例近似分配。')
-    return dict(status='ready', cues=cues, approximate=bool(approximate_count), warnings=warnings)
+    if chunk_window_count:
+        warnings.insert(0, f'{chunk_window_count} 个 SenseVoice 片段沿用原始音频分片范围，未分配句内时间。')
+    return dict(status='ready', cues=cues, approximate=bool(approximate_count or chunk_window_count), warnings=warnings)
 
 
 def _stamp(milliseconds, separator):

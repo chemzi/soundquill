@@ -47,6 +47,7 @@ import argparse
 import hashlib
 import json
 import random
+import re
 import socket
 import subprocess
 import traceback
@@ -72,6 +73,7 @@ REVIEWED_ALIGNMENT = {
 }
 
 MIB = 1024 * 1024
+SENSEVOICE_FRAME_MS = 60
 NANO_MIN_FREE_MIB = 2200
 NANO_SECONDARY_FREE_MIB = 2800
 NANO_PRIMARY_PEAK_BUDGET_MIB = 2600
@@ -204,8 +206,50 @@ def generate_chunk(model, provider, audio, rate, wav_path):
                                              **options), True
             except (TypeError, NotImplementedError):
                 options['cache'] = {}
+    else:
+        options['output_timestamp'] = True
     model.soundfile.write(str(wav_path), audio, rate, subtype='PCM_16')
     return model.engine.generate(input=[str(wav_path)], **options), False
+
+
+def sensevoice_timestamps(output, duration):
+    """Map native millisecond intervals to the exact displayed text."""
+    text = re.sub(r'<\|[^|]+\|>', '', output['text']).strip()
+    if not text:
+        return []
+    words, pairs = output.get('words'), output.get('timestamp')
+    if not isinstance(words, list) or not isinstance(pairs, list) or not words or len(words) != len(pairs):
+        raise ValueError('原生词与时间区间缺失或数量不一致')
+
+    # SentencePiece drops standalone spaces and can leave a leading marker on
+    # its first token. Slice the original text so spaces and punctuation survive.
+    spelling = [re.sub(r'\s+', '', word.removeprefix('▁')) if isinstance(word, str) else '' for word in words]
+    visible = list(re.finditer(r'\S', text))
+    if not all(spelling) or ''.join(spelling) != ''.join(char.group() for char in visible):
+        raise ValueError('原生词与最终文本不一致')
+
+    limit = duration * 1000
+    previous_start = previous_end = text_offset = char_offset = 0
+    result = []
+    for word, pair in zip(spelling, pairs):
+        if (not isinstance(pair, (list, tuple)) or len(pair) != 2 or
+                any(type(value) is not int for value in pair)):
+            raise ValueError('原生时间区间不是整数毫秒')
+        raw_start, raw_end = pair
+        if not (0 <= raw_start < raw_end <= limit + SENSEVOICE_FRAME_MS + 1e-6):
+            raise ValueError('原生时间区间越界或长度为零')
+        if raw_start < previous_start or raw_end < previous_end or raw_start < previous_end - 1:
+            raise ValueError('原生时间区间顺序异常')
+        # Clip only to an observed boundary, including a 1 ms rounding overlap.
+        start = max(raw_start, previous_end)
+        end = min(raw_end / 1000.0, duration)
+        if start / 1000.0 >= end:
+            raise ValueError('原生时间区间落在音轨边界外')
+        char_offset += len(word)
+        text_end = visible[char_offset - 1].end()
+        result.append({'token': text[text_offset:text_end], 'start_time': start / 1000.0, 'end_time': end})
+        previous_start, previous_end, text_offset = raw_start, raw_end, text_end
+    return result
 
 
 def worker_limit():
@@ -460,6 +504,13 @@ def run_task(args, loaded_model=None, session_cache=None):
                                                          output.parent/'asr_chunk.wav')
                 torch.cuda.synchronize()
                 require_active(job_root, attempt_id)
+                if args.provider == 'sensevoice':
+                    for item in result:
+                        item.pop('timestamps', None)
+                        try:
+                            item['timestamps'] = sensevoice_timestamps(item, count / rate)
+                        except ValueError as error:
+                            item['timing_warning'] = str(error)
                 chunks[number] = store.save(number, begin, count, rate, result)
                 tensor_input |= used_tensor
                 progress()
@@ -525,8 +576,10 @@ def run_task(args, loaded_model=None, session_cache=None):
                 'alignment': {'source':'existing-local-nano-ctc-decoder', 'method':'torchaudio.functional.forced_align',
                               'target':'final text CTC tokens', 'frame_stride_s':0.06, 'vad':False,
                               'utils_sha256':alignment_hashes['tools/utils.py'],
-                              'ctc_sha256':alignment_hashes['ctc.py']} if args.provider=='nano' else None,
-                'timing': {'unit':'seconds','source':'nano-local-ctc-forced-alignment','granularity':'ctc_token'} if args.provider=='nano' else None,
+                              'ctc_sha256':alignment_hashes['ctc.py']} if args.provider=='nano' else
+                             {'source':'existing-local-sensevoice-ctc-decoder','method':'funasr.sensevoice.ctc_forced_align',
+                              'frame_stride_s':SENSEVOICE_FRAME_MS/1000.0,'vad':False},
+                'timing': {'unit':'seconds','source':f'{args.provider}-local-ctc-forced-alignment','granularity':'ctc_token'},
                 'load_s': load_s, 'inference_s': time.perf_counter()-infer_started,
                 'torch_peak_allocated_mib': torch.cuda.max_memory_allocated()/MIB,
                 'torch_peak_reserved_mib': torch.cuda.max_memory_reserved()/MIB,

@@ -1,6 +1,7 @@
 const $=id=>document.getElementById(id),esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const topicSeeds=data.topics,sourceUnits=data.source.units,topics=topicSeeds.map(t=>({...t}));
 const hasRecordedTimes=sourceUnits.some(unit=>unit.sentences.some(sentence=>Number.isFinite(sentence.timeStart)));
+const sourcePlayback=new Map();
 function layerTooltip(level){
  return level==='full'&&!hasRecordedTimes?bilingual('完整原文，按来源段落阅读','Complete source text, in its original sections'):tr(`reader.layers.${level}.tooltip`);
 }
@@ -132,6 +133,12 @@ function renderMap(){
 }
 function preserve(anchor,fn){userScroll=false;busy=true;fn();requestAnimationFrame(()=>{const measured=restoreContentAnchor(canvas(),anchor,viewport(),scrollDelta);document.body.dataset.anchorPrecision=measured?.precision||'none';requestAnimationFrame(()=>{busy=false;rememberReadingPosition();});});}
 function render(){
+ sourcePlayback.clear();
+ if(data.source.canPlay&&data.source.timestampSource==='sensevoice-local-ctc-forced-alignment'){
+  for(const unit of sourceUnits)sourcePlayback.set(unit.id,unit.sentences.map(sentence=>({
+   position:sentence.end,order:1,html:' '+SQReading.evidenceActionHTML([sentence],true,bilingual,{compact:true})+' ',
+  })));
+ }
  $('timeline').innerHTML=topics.map((t,i)=>`<li><button class="timeline toc-item" data-go="${t.id}" id="nav-${t.id}"><span class="toc-idx">${padIndex(i)}</span><strong class="toc-title">${esc(topicTitle(t))}</strong><span class="status-dot" aria-hidden="true"></span></button></li>`).join('');
  $('units').innerHTML=topics.map((t,i)=>`<section class="unit" id="${t.id}" data-reader-unit="${t.id}" data-source-id="${t.sourceId}" tabindex="-1">
   <h2 class="unit-head"><span class="number idx">${padIndex(i)}</span><span class="title">${esc(topicTitle(t))}</span></h2>
@@ -175,7 +182,7 @@ function sync(){
  for(const seed of topics){
   const t=topic(seed.id),unit=$(t.id);
   const sourcePart=unit.querySelector('[data-representation=full] p');
-  const sourceHTML=SQReading.sourceHTML(t,selectedClaim,sourceFocus);
+  const sourceHTML=SQReading.sourceHTML(t,selectedClaim,sourceFocus,sourcePlayback.get(t.sourceId));
   if(sourcePart.innerHTML!==sourceHTML)sourcePart.innerHTML=sourceHTML;
   unit.querySelectorAll('[data-representation]').forEach(el=>el.hidden=el.dataset.representation!==level);
   $('nav-'+t.id).setAttribute('aria-current',t.id===current);

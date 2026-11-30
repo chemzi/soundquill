@@ -12,13 +12,14 @@ export function projectTopic(seed,source,bundle){
 export function evidenceForTopic(t,claimId){const selected=t.claims.find(c=>c.id===claimId);return selected?selected.evidence:[...new Map(t.claims.flatMap(c=>c.evidence).map(s=>[s.id,s])).values()];}
 export function evidenceHTML(sentences,partPrefix='quote'){return sentences.map(s=>`<blockquote data-sentence-id="${escapeHTML(s.id)}" data-reader-part="${escapeHTML(partPrefix+':'+s.id)}">${escapeHTML(s.text)}</blockquote>`).join('');}
 const validTime=s=>Number.isFinite(s.timeStart)&&Number.isFinite(s.timeEnd)&&s.timeStart>=0&&s.timeEnd>=s.timeStart;
+const audioChunk=s=>s.timingSource==='sensevoice-observed-chunk-window';
 const formatTime=s=>`${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
 export function citationRanges(sentences){
  const sorted=sentences.filter(validTime).sort((a,b)=>a.timeStart-b.timeStart||a.start-b.start);
  const ranges=[];
  for(const sentence of sorted){
   const last=ranges.at(-1);
-  if(!last||sentence.timeStart-last.end.timeEnd>15)ranges.push({first:sentence,end:sentence});
+  if(!last||audioChunk(last.end)||audioChunk(sentence)||sentence.timeStart-last.end.timeEnd>15)ranges.push({first:sentence,end:sentence});
   else if(sentence.timeEnd>last.end.timeEnd)last.end=sentence;
  }
  return ranges;
@@ -30,23 +31,34 @@ export function evidenceActionHTML(sentences,canPlay,label=zh=>zh,{compact=false
  const locate=label('定位原文','Jump to source');
  const chip=(first,end=null)=>{
   const play=canPlay&&end;
-  const content=end?`${formatTime(first.timeStart)}–${formatTime(end.timeEnd)}`:source;
-  const description=play?label('回听原声','Play original audio'):locate;
+  const window=first===end&&audioChunk(first);
+  const time=end?`${formatTime(first.timeStart)}–${formatTime(end.timeEnd)}`:source;
+  const content=window?`${time} · ${label('音频分片','Audio chunk')}`:time;
+  const description=play?(window?label('回听整个音频分片','Play the whole audio chunk'):label('回听原声','Play original audio')):locate;
   const endpoint=play&&end.id!==first.id?` data-end-sentence="${escapeHTML(end.id)}"`:'';
   return `<button type="button" class="citation" data-${play?'play':'locate'}-sentence="${escapeHTML(first.id)}"${endpoint} title="${escapeHTML(description)}" aria-label="${escapeHTML(content+' · '+description)}">${escapeHTML(content)}</button>`;
  };
  if(!ranges.length)return chip(sentences.reduce((first,s)=>s.start<first.start?s:first));
- const visible=ranges.slice(0,compact?1:2).map(({first,end})=>chip(first,end)).join('');
+ const compactSingle=compact&&!ranges.some(({first})=>audioChunk(first));
+ const visible=ranges.slice(0,compactSingle?1:2).map(({first,end})=>chip(first,end)).join('');
  const extra=ranges.slice(2);
- const more=!compact&&extra.length?`<details class="citation-more"><summary class="citation" aria-label="${escapeHTML(label(`展开另外 ${extra.length} 个时段`,`Show ${extra.length} more times`))}">+${extra.length}</summary><span class="citation-extra">${extra.map(({first,end})=>chip(first,end)).join('')}</span></details>`:'';
+ const more=!compactSingle&&extra.length?`<details class="citation-more"><summary class="citation" aria-label="${escapeHTML(label(`展开另外 ${extra.length} 个时段`,`Show ${extra.length} more times`))}">+${extra.length}</summary><span class="citation-extra">${extra.map(({first,end})=>chip(first,end)).join('')}</span></details>`:'';
  const original=origin&&canPlay?`<button type="button" class="citation-origin" data-locate-sentence="${escapeHTML(ranges[0].first.id)}" title="${escapeHTML(locate)}">${escapeHTML(source)}</button>`:'';
  return visible+more+original;
 }
-export function sourceHTML(t,claimId,sourceFocus=null){
+export function sourceHTML(t,claimId,sourceFocus=null,playback=[]){
  const chars=[...t.full],ranges=sourceFocus?.sourceId===t.sourceId&&sourceFocus.sentence?[sourceFocus.sentence]:t.claims.find(c=>c.id===claimId)?.evidence||[];
  const sorted=[...ranges].sort((a,b)=>a.start-b.start||a.end-b.end),merged=[];
  for(const s of sorted){if(chars.slice(s.start,s.end).join('')!==s.text)throw new Error('invalid highlight range');const last=merged.at(-1);if(last&&s.start<last.end){last.end=Math.max(last.end,s.end);last.ids.push(s.id);}else merged.push({start:s.start,end:s.end,ids:[s.id]});}
- let at=0,html='';for(const r of merged){html+=escapeHTML(chars.slice(at,r.start).join(''))+`<mark class="source-selection" data-sentence-ids="${escapeHTML(r.ids.join(' '))}">`+escapeHTML(chars.slice(r.start,r.end).join(''))+'</mark>';at=r.end;}return html+escapeHTML(chars.slice(at).join(''));
+ const inserts=[...playback];
+ for(const r of merged){
+  inserts.push({position:r.start,order:2,html:`<mark class="source-selection" data-sentence-ids="${escapeHTML(r.ids.join(' '))}">`},
+   {position:r.end,order:0,html:'</mark>'});
+ }
+ inserts.sort((a,b)=>a.position-b.position||a.order-b.order);
+ let at=0,html='';
+ for(const insert of inserts){html+=escapeHTML(chars.slice(at,insert.position).join(''))+insert.html;at=insert.position;}
+ return html+escapeHTML(chars.slice(at).join(''));
 }
 
 // Skip only complete WebVTT metadata rows in contextual navigation. Source and IDs stay intact.

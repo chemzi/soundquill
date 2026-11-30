@@ -13,6 +13,9 @@ const output = path.resolve(folder);
 const work = await mkdtemp(path.join(tmpdir(), 'soundquill-ui-134-'));
 await mkdir(output, {recursive: true});
 const python = process.env.SOUNDQUILL_TEST_PYTHON ?? 'python';
+const sensevoiceAudio = process.env.SOUNDQUILL_QA_SENSEVOICE_AUDIO;
+assert.equal(Boolean(sensevoiceAudio), Boolean(process.env.SOUNDQUILL_QA_SENSEVOICE_CONFIG),
+  'Supply both the synthetic 80-second WAV and the isolated runtime configuration for real SenseVoice QA.');
 const chrome = process.env.SOUNDQUILL_QA_CHROME ?? path.join(process.env.LOCALAPPDATA,
   'ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-win64/chrome-headless-shell.exe');
 const base = 'http://127.0.0.1:' + port;
@@ -33,7 +36,7 @@ let endpoint, session, socket, requestId = 0, serverReady = false, launchError, 
 
 const server = spawn(python, ['-B', 'tests/reader_app_server.py', path.join(work, 'server'),
   port, path.resolve(dist), '--reader-134', '--unconfigured'], {windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-  env: {...process.env, PYTHONUTF8: '1'}});
+  env: {...process.env, PYTHONUTF8: '1', SOUNDQUILL_ASR_IDLE_TIMEOUT_S: '2'}});
 const browser = spawn(chrome, ['--headless', '--disable-gpu', '--remote-debugging-port=0',
   '--user-data-dir=' + path.join(work, 'profile'), '--disable-background-networking',
   '--disable-component-update', '--no-first-run', '--disable-extensions',
@@ -48,8 +51,8 @@ browser.stderr.on('data', () => {
   endpoint ??= logs.browser.match(/DevTools listening on (ws:\/\/[^\s]+)/)?.[1];
 });
 
-async function until(name, probe) {
-  const deadline = Date.now() + 25000;
+async function until(name, probe, milliseconds = 25000) {
+  const deadline = Date.now() + milliseconds;
   while (Date.now() < deadline) {
     if (launchError) throw launchError;
     const result = await probe();
@@ -329,6 +332,69 @@ try {
   assert.ok(await shown('.settings-modal input[type=password]', 'document'));
   await click('.settings-modal > header button', 'document');
   checks.push('1180×790 Chinese light and dark home, actual settings, visible inline SVG icons');
+
+  if (sensevoiceAudio) {
+    const input = '.intake-stage input[type=file]';
+    const {root} = await send('DOM.getDocument');
+    const {nodeId} = await send('DOM.querySelector', {nodeId:root.nodeId, selector:input});
+    await send('DOM.setFileInputFiles', {nodeId, files:[path.resolve(sensevoiceAudio)]});
+    const option = '.media-options option[value=sensevoice]';
+    await until('SenseVoice intake option', async () => await count(option, 'document'));
+    assert.equal(await dom((d, s) => d.querySelector(s).textContent, [option], 'document'), '极速转写与字幕 · SenseVoice');
+    await dom(d => {
+      const select = d.querySelector('.media-options select');
+      select.value = 'sensevoice';
+      select.dispatchEvent(new Event('change', {bubbles:true}));
+    }, [], 'document');
+    await until('isolated CUDA runtime is ready', () => shown('.intake-actions .primary:enabled', 'document'));
+    await click('.intake-actions .primary', 'document');
+    await until('processing document visible', () => shown('.processing-document', 'document'));
+    await until('SenseVoice automatically opens a visible full source', () => shown('[data-representation=full] [data-play-sentence]'), 90000);
+    for (const layer of ['concise','full','keys','points','topics']) assert.ok(await shown('#level-' + layer));
+    await screenshot('sensevoice-reader');
+    const capsule = '[data-representation=full] [data-play-sentence]';
+    await click(capsule);
+    await until('SenseVoice source sentence seeks and plays the 80-second media', () => dom(d => {
+      const player = d.querySelector('.evidence-player video');
+      return player?.duration === 80 && !player.paused && player.currentTime > 0;
+    }, [], 'document'));
+    await click('.evidence-player header button', 'document');
+    await openAsk(false);
+    await until('Ask is accessible without connecting to an AI service', () => shown(setup, 'document'));
+    await click(`${drawer} > header button`, 'document');
+    await click('#host-files');
+    await until('SenseVoice file details available', () => shown('.file-details > summary', 'document'));
+    await click('.file-details > summary', 'document');
+    await click('.exports details > summary', 'document');
+    const downloads = path.join(output, 'sensevoice-exports');
+    await mkdir(downloads, {recursive:true});
+    await send('Browser.setDownloadBehavior', {behavior:'allow', downloadPath:downloads}, null);
+    const stem = path.parse(sensevoiceAudio).name;
+    for (const ext of ['txt','srt','vtt','json']) {
+      const selector = ext === 'json' ? '.exports details > button:first-of-type' :
+        `.exports > button:nth-of-type(${['txt','srt','vtt'].indexOf(ext) + 1})`;
+      const name = stem + (['srt','vtt'].includes(ext) ? '-按句字幕' : '') + '.' + ext;
+      await until('enabled ' + ext + ' export', () => shown(selector + ':enabled', 'document'));
+      await click(selector, 'document');
+      const content = await until('download ' + name, () => readFile(path.join(downloads, name), 'utf8').catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+        return false;
+      }));
+      if (ext === 'vtt') assert.match(content, /^WEBVTT\b/);
+      if (ext === 'srt') assert.match(content, /00:00:\d\d,\d{3} --> /);
+      if (ext === 'json') {
+        const transcript = JSON.parse(content);
+        assert.equal(transcript.engine.provider, 'sensevoice');
+        assert.equal(transcript.timestamp_source, 'sensevoice-local-ctc-forced-alignment');
+        assert.equal(transcript.duration, 80);
+        assert.ok(transcript.segments.length && transcript.words.length);
+        values.sensevoice = {serverData:path.join(work, 'server/data'), downloads, duration:transcript.duration,
+          segments:transcript.segments.length, words:transcript.words.length, engine:transcript.engine};
+      }
+    }
+    checks.push('Real SenseVoice CUDA upload, automatic full Reader, sentence playback, local Ask, and four Chromium downloads');
+    await send('Page.navigate', {url:base});
+  }
 
   await openProject('河岸花园的四季观察.wav');
   await click('#host-files');

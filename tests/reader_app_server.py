@@ -4,7 +4,7 @@ from pathlib import Path
 root=Path(__file__).resolve().parents[1];sys.path.insert(0,str(root))
 evidence=Path(sys.argv[1]).resolve();evidence.mkdir(parents=True,exist_ok=True)
 os.environ['SOUNDQUILL_DATA_DIR']=str(evidence/'data')
-os.environ['SOUNDQUILL_CONFIG_PATH']=str(evidence/'unconfigured-runtime.json')
+os.environ['SOUNDQUILL_CONFIG_PATH']=os.environ.get('SOUNDQUILL_QA_SENSEVOICE_CONFIG', str(evidence/'unconfigured-runtime.json'))
 os.environ['SOUNDQUILL_ASR_TRIAL']='20261017'
 # Bind first; never attach to or stop someone else's application.
 port=int(sys.argv[2]) if len(sys.argv)>2 else 1420

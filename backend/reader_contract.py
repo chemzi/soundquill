@@ -8,6 +8,7 @@ from bisect import bisect_left, bisect_right
 
 from .long_analysis import original_sources
 from .reader_diagnostics import ContractError, issue
+from .transcript import SENSEVOICE_CHUNK_WINDOW, SENSEVOICE_TIMING
 
 # ---------------------------------------------------------------------------
 # Versions, limits, policies
@@ -501,18 +502,51 @@ _RANK_IN_SEGMENT = {'newline': 0, 'terminal': 1, 'open': 2, 'split': 3}
 _CUT_PENALTY = {0: 0.0, 1: 0.25}
 
 
-def _atoms(sources):
+def _sensevoice_spans(segment, spans, words):
+    """Constrain each selectable sentence to real token boundaries."""
+    text = segment['text']
+    if segment.get('timestamp_source') == SENSEVOICE_CHUNK_WINDOW:
+        return [(0, len(text), 'open', segment['start'], segment['end'])]
+
+    tokens = words[segment['token_start']:segment['token_end']]
+    ends = []
+    for token in tokens:
+        ends.append((ends[-1] if ends else 0) + len(token['text']))
+    result = []
+    last = -1
+    for begin, end, kind in spans:
+        first = bisect_right(ends, begin)
+        finish = bisect_left(ends, end)
+        if first <= last:
+            # Two text spans within one observed token share one replay control.
+            begin, _, _, start, _ = result.pop()
+        else:
+            start = tokens[first]['start']
+        result.append((begin, end, kind, start, tokens[finish]['end']))
+        last = finish
+    return result
+
+
+def _atoms(sources, sensevoice_segments=(), words=()):
     atoms = []
     offset = 0
-    for seg in sources.values():
+    for index, seg in enumerate(sources.values()):
         text = seg['text']
         spans = split_sentences(text)
-        for k, (a, b, kind) in enumerate(spans):
+        if sensevoice_segments:
+            segment = sensevoice_segments[index]
+            spans = _sensevoice_spans(segment, spans, words)
+            timing_source = segment['timestamp_source']
+        else:
+            spans = [(a, b, kind, seg['start'], seg['end']) for a, b, kind in spans]
+            timing_source = None
+        for k, (a, b, kind, start, end) in enumerate(spans):
             if k == len(spans) - 1:
                 rank = 0 if kind in ('terminal', 'newline') else 2
             else:
                 rank = _RANK_IN_SEGMENT[kind]
-            atoms.append(dict(seg=seg, start=a, end=b, rank=rank, pos=(offset + a, offset + b)))
+            atoms.append(dict(seg=seg, start=a, end=b, rank=rank, pos=(offset + a, offset + b),
+                              time_start=start, time_end=end, timing_source=timing_source))
         offset += len(text) + 1
     return atoms
 
@@ -567,8 +601,8 @@ def _balanced_groups(atoms):
         n += 1
 
 
-def _units_v2(sources):
-    atoms = _atoms(sources)
+def _units_v2(sources, sensevoice_segments=(), words=()):
+    atoms = _atoms(sources, sensevoice_segments, words)
     if not atoms:
         return []
     units = []
@@ -590,15 +624,18 @@ def _units_v2(sources):
             begin = len(full)
             full += text
             for atom in piece['atoms']:
-                sentences.append(dict(
+                sentence = dict(
                     id=f"{seg['id']}:{atom['start']}:{atom['end']}",
                     text=seg['text'][atom['start']:atom['end']],
                     start=begin + atom['start'] - a0,
                     end=begin + atom['end'] - a0,
                     segmentId=seg['id'],
-                    timeStart=seg['start'],
-                    timeEnd=seg['end'],
-                ))
+                    timeStart=atom['time_start'],
+                    timeEnd=atom['time_end'],
+                )
+                if atom['timing_source']:
+                    sentence['timingSource'] = atom['timing_source']
+                sentences.append(sentence)
         uid = 'u-' + digest([LAYOUT_VERSION, identity])[:20]
         units.append(dict(
             id=uid,
@@ -627,7 +664,11 @@ def source_document(transcript, identity=None, layout=PIPELINE_VERSION):
     """
     sources = original_sources(transcript)
     if layout == PIPELINE_VERSION:
-        units, tag = _units_v2(sources), LAYOUT_VERSION
+        if transcript.get('timestamp_source') == SENSEVOICE_TIMING:
+            units = _units_v2(sources, transcript['segments'], transcript['words'])
+        else:
+            units = _units_v2(sources)
+        tag = LAYOUT_VERSION
     elif layout == LEGACY_PIPELINE_VERSION:
         units, tag = _units_v1(sources), LEGACY_PIPELINE_VERSION
     else:

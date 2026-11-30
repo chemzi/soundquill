@@ -81,6 +81,7 @@ def test_session_reuses_the_model_with_an_independent_attempt_and_chunk_cache(tm
     assert calls[0]['cache'] == calls[1]['cache'] == {}
     assert calls[0]['cache'] is not calls[1]['cache']
     assert all(call['batch_size'] == 1 for call in calls)
+    assert all(call['output_timestamp'] and call['language'] == 'zh' and call['use_itn'] for call in calls)
     assert [call['input'] for call in calls] == [[str(output.with_name('asr_chunk.wav'))] for output in outputs]
     stages = []
     for root, output, attempt in zip(roots, outputs, attempts):

@@ -5,6 +5,8 @@ from datetime import timedelta
 import srt
 
 SEGMENTATION_VERSION = 'sentence-observed-v1'
+SENSEVOICE_TIMING = 'sensevoice-local-ctc-forced-alignment'
+SENSEVOICE_CHUNK_WINDOW = 'sensevoice-observed-chunk-window'
 SOFT_CUE_CHARS, HARD_CUE_CHARS = 96, 160
 PREFERRED_CUE_SECONDS, MAX_CUE_SECONDS = 20, 30
 # Protect numeric expressions/units and Latin words; never correct ASR text.
@@ -68,9 +70,10 @@ def normalize(raw_chunks, duration, engine):
     timing = engine.get('timing') or {}
     unit_known = timing.get('unit') == 'seconds'
     declared_source = timing.get('source')
-    source = ('nano-local-ctc-forced-alignment'
-              if engine.get('provider') == 'nano' and declared_source == 'nano-local-ctc-forced-alignment'
-              else 'engine-returned-timestamps')
+    sensevoice = unit_known and engine.get('provider') == 'sensevoice' and declared_source == SENSEVOICE_TIMING
+    nano = engine.get('provider') == 'nano' and declared_source == 'nano-local-ctc-forced-alignment'
+    source = declared_source if sensevoice or nano else 'engine-returned-timestamps'
+    chunk_windows = []
     previous_chunk_end, previous_token_end = 0.0, 0.0
     if not math.isfinite(duration) or duration <= 0:
         raise ValueError('音频时长无效。')
@@ -82,6 +85,8 @@ def normalize(raw_chunks, duration, engine):
                 and offset >= previous_chunk_end-epsilon and offset+chunk_duration <= duration+epsilon):
             raise ValueError('音频分片边界或顺序无效；已停止字幕导出。')
         previous_chunk_end = offset+chunk_duration
+        text_begin, token_begin, prior_end = len(text_parts), len(words), previous_token_end
+        untimed = False
         for output in chunk['output']:
             text = clean_text(output.get('text'))
             if not text:
@@ -104,23 +109,46 @@ def normalize(raw_chunks, duration, engine):
                 previous_token_end = end
                 valid.append({'text': item['token'], 'start': start, 'end': end, 'confidence': item.get('score')})
             if not valid:
-                warnings.append('模型未返回可靠时间戳：保留文字，禁用 SRT。')
+                if sensevoice:
+                    untimed = True
+                else:
+                    warnings.append('模型未返回可靠时间戳：保留文字，禁用 SRT。')
                 continue
             if ''.join(w['text'] for w in valid).replace(' ', '') != text.replace(' ', ''):
                 raise ValueError('时间戳token与最终文本不一致；已停止字幕导出。')
             words.extend(valid)
             token_chunks.extend([chunk_index]*len(valid))
+        if untimed:
+            # SenseVoice generates one result per window. In a partial result,
+            # keep the whole window separate so no coarse cue overlaps CTC cues.
+            del words[token_begin:]
+            del token_chunks[token_begin:]
+            previous_token_end = prior_end
+            chunk_windows.append((token_begin, dict(
+                text=''.join(text_parts[text_begin:]), start=offset, end=previous_chunk_end, confidence=None,
+                timestamp_source=SENSEVOICE_CHUNK_WINDOW, source_chunk_indices=[chunk_index],
+            )))
     text = ''.join(text_parts)
     if not text:
         raise EmptyTranscript('未识别到文字，未生成字幕或摘要。')
-    # Partial timing cannot safely represent the entire transcript.
-    if warnings:
-        segments = []
-    else:
-        for begin,end in cue_ranges(words):
+    def append_observed(first, last):
+        for begin, end in cue_ranges(words[first:last]):
+            begin, end = first + begin, first + end
             segment=_segment(words[begin:end],source)
             segment.update(token_start=begin,token_end=end,source_chunk_indices=sorted(set(token_chunks[begin:end])))
             segments.append(segment)
+
+    if chunk_windows and not words:
+        warnings.append('模型未返回可靠时间戳：保留文字，禁用 SRT。')
+    if not warnings:
+        first = 0
+        for index, segment in chunk_windows:
+            append_observed(first, index)
+            segments.append(segment)
+            first = index
+        append_observed(first, len(words))
+        if chunk_windows:
+            warnings.append(f'{len(chunk_windows)} 个 SenseVoice 片段缺少可靠词级时间，字幕与回听使用对应的原始音频分片范围。')
     return {'schema_version': '0.1.1', 'text': text, 'segments': segments, 'words': words, 'tokens': words, 'timestamps': words,
             'duration': duration, 'engine': engine, 'timestamp_source': source if segments else None,
             'timing_granularity': timing.get('granularity','engine-token') if words else None,
