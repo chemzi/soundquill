@@ -1,6 +1,6 @@
 //! Narrow, user-invoked desktop file operations; no shell command interpolation.
 use serde::Serialize;
-use std::{fs, io::Write, path::{Path, PathBuf}, sync::atomic::{AtomicU64, Ordering}};
+use std::{fs, io::{Read, Write}, path::{Path, PathBuf}, sync::{Mutex, atomic::{AtomicU64, Ordering}}, time::{Duration, Instant}};
 
 #[derive(Debug, Serialize)]
 pub struct FileResult {
@@ -70,6 +70,66 @@ fn local_path(value: &str) -> Result<PathBuf, String> {
         return Err("请选择有效的本机绝对文件路径；不操作网络共享。".into());
     }
     Ok(path)
+}
+
+/// Accept only the first file in a recent operating system drop, once.
+#[derive(Default)]
+pub struct DroppedFile(Mutex<Option<(PathBuf, Instant)>>);
+
+impl DroppedFile {
+    pub fn record(&self, path: Option<PathBuf>) {
+        if let Ok(mut selected) = self.0.lock() {
+            *selected = path.map(|path| (path, Instant::now()));
+        }
+    }
+
+    fn take(&self, path: &Path) -> bool {
+        let Ok(mut selected) = self.0.lock() else { return false; };
+        if selected.as_ref().is_some_and(|(previous, time)| previous == path && time.elapsed() <= Duration::from_secs(5)) {
+            selected.take();
+            return true;
+        }
+        false
+    }
+}
+
+fn selected_file(path: &Path, english: bool) -> Result<FileResult, String> {
+    let metadata = fs::metadata(path).map_err(|_| if english { "Could not access the selected file." } else { "无法读取所选文件。" })?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Err(if english { "Choose a non-empty local file." } else { "请选择非空的本机文件。" }.into());
+    }
+    let extension = path.extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let mut result = FileResult::at("selected", path)?;
+    match extension.as_str() {
+        "mp4" | "mkv" | "mov" | "mp3" | "wav" => {
+            result.byte_length = Some(metadata.len());
+        }
+        "txt" | "md" | "srt" | "vtt" => {
+            // Read only the explicitly selected text file, with the same byte ceiling as web import.
+            const TEXT_LIMIT: u64 = 16 * 1024 * 1024;
+            let mut bytes = Vec::new();
+            fs::File::open(path).and_then(|file| file.take(TEXT_LIMIT + 1).read_to_end(&mut bytes))
+                .map_err(|_| if english { "Could not read the selected text file." } else { "无法读取所选文字文件。" })?;
+            if bytes.len() as u64 > TEXT_LIMIT {
+                return Err(if english { "The text file exceeds the 16 MiB import limit." } else { "文字来源超过 16 MiB 保护上限。" }.into());
+            }
+            result.path = None;
+            result.text_bytes = Some(bytes);
+        }
+        _ => return Err(if english { "Choose a supported media, subtitle or text file." } else { "请选择支持的音视频、字幕或文本文件。" }.into()),
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+pub async fn native_open_dropped_file(dropped: tauri::State<'_, DroppedFile>, path: String, locale: Option<String>) -> Result<FileResult, String> {
+    let path = local_path(&path)?;
+    let english = locale.as_deref() == Some("en");
+    if !dropped.take(&path) {
+        return Err(if english { "Drop the file again or use Choose file." } else { "请重新拖入或选择文件。" }.into());
+    }
+    tauri::async_runtime::spawn_blocking(move || selected_file(&path, english)).await
+        .map_err(|_| if english { "Could not open the dropped file." } else { "无法打开拖入的文件。" })?
 }
 
 #[cfg(windows)]
@@ -175,7 +235,6 @@ mod windows {
         FileResult::at("saved", &path)
     }
     pub fn pick(owner: isize, english: bool) -> Result<FileResult, String> {
-        use std::io::Read;
         let mut buffer = vec![0u16; 32768];
         let label = if english { "Audio, video, subtitles, and text" } else { "音频、视频、字幕和文本" };
         let filter = wide(&format!("{label}\0*.mp4;*.mkv;*.mov;*.mp3;*.wav;*.txt;*.md;*.srt;*.vtt\0"));
@@ -186,25 +245,7 @@ mod windows {
             Flags: OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST,
             ..Default::default() };
         if unsafe { GetOpenFileNameW(&mut dialog) } == 0 { return dialog_cancel(); }
-        let path = dialog_path(&buffer)?;
-        let extension = path.extension().and_then(|value| value.to_str()).unwrap_or_default().to_ascii_lowercase();
-        if !matches!(extension.as_str(), "txt" | "md" | "srt" | "vtt") {
-            let mut selected = FileResult::at("selected", &path)?;
-            selected.byte_length = fs::metadata(&path).ok().map(|meta| meta.len());
-            return Ok(selected);
-        }
-        // Read only the explicitly selected text file, with the same byte ceiling as web import.
-        const TEXT_LIMIT: u64 = 16 * 1024 * 1024;
-        let mut bytes = Vec::new();
-        fs::File::open(&path).and_then(|file| file.take(TEXT_LIMIT + 1).read_to_end(&mut bytes))
-            .map_err(|_| if english { "Could not read the selected text file." } else { "无法读取所选文字文件。" })?;
-        if bytes.len() as u64 > TEXT_LIMIT {
-            return Err(if english { "The text file exceeds the 16 MiB import limit." } else { "文字来源超过 16 MiB 保护上限。" }.into());
-        }
-        let mut result = FileResult::at("selected", &path)?;
-        result.path = None;
-        result.text_bytes = Some(bytes);
-        Ok(result)
+        selected_file(&dialog_path(&buffer)?, english)
     }
     pub fn reveal(path: &Path) -> Result<FileResult, String> {
         if !path.is_file() { return Err(format!("文件已不存在或不可访问：{}", path.display())); }
@@ -424,6 +465,35 @@ mod windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn drop_consumes_only_the_recorded_file_once() {
+        let dropped = DroppedFile::default();
+        let path = PathBuf::from("selected.mp4");
+        assert!(!dropped.take(&path));
+        dropped.record(Some(path.clone()));
+        assert!(!dropped.take(Path::new("another.txt")));
+        assert!(dropped.take(&path));
+        assert!(!dropped.take(&path));
+    }
+    #[test]
+    fn native_selection_passes_media_by_path_and_keeps_text_import() {
+        let root = std::env::temp_dir().join(format!("soundquill-synthetic-drop-{}-{}", std::process::id(), TEMP_SEQUENCE.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir(&root).unwrap();
+        let media = root.join("sample.MP4");
+        let text = root.join("sample.vtt");
+        fs::write(&media, b"media fixture").unwrap();
+        fs::write(&text, b"WEBVTT").unwrap();
+        let selected = selected_file(&media, true).unwrap();
+        assert_eq!(selected.path.as_deref(), media.to_str());
+        assert_eq!(selected.byte_length, Some(13));
+        assert!(selected.text_bytes.is_none());
+        let selected = selected_file(&text, true).unwrap();
+        assert!(selected.path.is_none());
+        assert_eq!(selected.text_bytes.as_deref(), Some(b"WEBVTT".as_slice()));
+        fs::remove_file(media).unwrap();
+        fs::remove_file(text).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
     #[test]
     fn filenames_are_windows_safe_and_keep_reading_and_approximate_labels() {
         assert_eq!(export_filename("C:\\private\\公开示例-按句字幕-近似时间.srt", "srt").unwrap(), "公开示例-按句字幕-近似时间.srt");

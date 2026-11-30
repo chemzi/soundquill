@@ -46,9 +46,12 @@ if __name__ == '__main__':
 import argparse
 import hashlib
 import json
+import random
 import socket
+import traceback
 import uuid
 import wave
+from dataclasses import dataclass
 from importlib.metadata import version, PackageNotFoundError
 from pathlib import Path
 try:
@@ -70,7 +73,7 @@ def check_alignment_source(config):
         if hashlib.sha256((Path(config['nano_code'])/relative).read_bytes()).hexdigest()!=expected:
             raise RuntimeError('本地Nano对齐源码已变化，请复核时间单位与来源后再转写；不沿用旧声明。')
 
-def main():
+def task_parser():
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', required=True)
     parser.add_argument('--audio', required=True)
@@ -81,13 +84,79 @@ def main():
     parser.add_argument('--input-receipt')
     parser.add_argument('--fingerprint-only',action='store_true')
     parser.add_argument('--input-boundary-policy',choices=['fixed20','pause-safe-v1'],default='fixed20')
-    args = parser.parse_args()
+    return parser
+
+
+@dataclass
+class LoadedModel:
+    identity: tuple
+    engine: object
+    torch: object
+    soundfile: object
+    initial_rng: tuple | None = None
+
+    def reset_rng(self):
+        import numpy
+        python, array, cpu, gpu = self.initial_rng
+        random.setstate(python)
+        numpy.random.set_state(array)
+        self.torch.random.set_rng_state(cpu)
+        self.torch.cuda.set_rng_state(gpu, 0)
+
+
+def configure_offline(cache):
+    for key in ('HF_HOME','HUGGINGFACE_HUB_CACHE','MODELSCOPE_CACHE','TORCH_HOME','NUMBA_CACHE_DIR','MPLCONFIGDIR','XDG_CACHE_HOME'):
+        os.environ[key] = str(cache / key.lower())
+    for key in ('HF_HUB_OFFLINE','TRANSFORMERS_OFFLINE','HF_HUB_DISABLE_TELEMETRY','PYTHONDONTWRITEBYTECODE','PIP_NO_INDEX'):
+        os.environ[key] = '1'
+    socket.socket.connect = blocked
+    socket.socket.connect_ex = blocked
+    socket.create_connection = blocked
+
+
+def load_model(config, provider, model_path, identity, stage):
+    stage('imports')
+    import torch
+    import soundfile
+    from funasr import AutoModel
+    import funasr.utils.install_model_requirements as installer
+    installer.install_requirements = blocked
+    stage('imports_complete')
+    if not torch.cuda.is_available():
+        raise RuntimeError('CUDA不可用；本版要求已验证的GPU环境，不自动切换到CPU。')
+    free, _ = torch.cuda.mem_get_info()
+    if free < (3500 if provider == 'nano' else 1600) * 1048576:
+        raise RuntimeError('可用显存不足，请释放其他GPU应用后重试。')
+    stage('cuda_ready')
+    options = dict(model=str(model_path), device='cuda:0', trust_remote_code=False, disable_update=True,
+                   disable_pbar=True, ncpu=4, log_level='ERROR')
+    if provider == 'nano':
+        sys.path.insert(0, config['nano_code'])
+        import model  # Existing reviewed local implementation, not remote hub code.
+        qwen = str(model_path / 'Qwen3-0.6B')
+        options['llm_conf'] = {'init_param_path': qwen, 'load_kwargs': {'local_files_only': True}}
+        options['tokenizer_conf'] = {'init_param_path': qwen}
+    started = time.perf_counter()
+    torch.cuda.reset_peak_memory_stats()
+    stage('model_loading')
+    engine = AutoModel(**options)
+    stage('model_loaded')
+    if not str(engine.kwargs.get('device')).startswith('cuda'):
+        raise RuntimeError('ASR没有使用预期CUDA设备。')
+    torch.cuda.synchronize()
+    return LoadedModel(identity, engine, torch, soundfile), time.perf_counter() - started
+
+
+def run_task(args, loaded_model=None, session_cache=None):
     job_root=Path(args.job_root or Path(args.output).parent)
     job_root.mkdir(parents=True,exist_ok=True)
     attempt_id=args.attempt_id or uuid.uuid4().hex
     if args.attempt_id is None:
         atomic_json(job_root/'asr_attempt.json',{'attempt_id':attempt_id})
     require_active(job_root,attempt_id)
+    if session_cache is not None:
+        atomic_json(job_root/'asr_entry.json',{'stage':'python_entry','pid':os.getpid(),
+                    'timestamp_unix_ms':int(time.time()*1000),'attempt_id':attempt_id})
     def stage(name,**fields):
         require_active(job_root,attempt_id)
         value={'stage':name,'pid':os.getpid(),'timestamp_unix_ms':int(time.time()*1000),'attempt_id':attempt_id,**fields}
@@ -129,10 +198,18 @@ def main():
                 'worker_sha256':file_sha(__file__),'torch_version':package_version('torch'),'funasr_version':package_version('funasr')}
     if args.provider=='nano':
         descriptor['alignment_code_sha256']={name:file_sha(Path(config['nano_code'])/name) for name in REVIEWED_ALIGNMENT}
+    identity = (args.provider, config.get('asr_python'), descriptor['model_path'],
+                descriptor['model_config_sha256'], descriptor['model_content_sha256'], descriptor['model_revision'],
+                str(Path(config['nano_code']).resolve()) if args.provider == 'nano' else None,
+                descriptor.get('alignment_code_sha256'))
+    if loaded_model is not None and loaded_model.identity != identity:
+        raise RuntimeError('本地转写引擎或模型在运行期间发生变化，未执行转写，请重新开始。')
     if pause_boundary:
         descriptor['input_boundary']={'settings':pause_boundary.SETTINGS,'plan':windows,'code_sha256':file_sha(pause_boundary.__file__)}
     receipt=read_json(args.input_receipt) if args.input_receipt else None
-    if receipt:
+    if args.input_receipt:
+        if not isinstance(receipt, dict):
+            raise ValueError('输入准备凭据缺失或损坏，未复用检查点。')
         if receipt.get('audio_sha256')!=descriptor['audio_sha256'] or receipt.get('frames')!=frames:
             raise ValueError('输入准备凭据与实际音轨不一致，未复用检查点。')
         bound={key:receipt.get(key) for key in ('source_sha256','strategy','audio_sha256','frames')}
@@ -156,55 +233,30 @@ def main():
         atomic_json(output,value)
     if args.fingerprint_only:
         stage('fingerprint_ready')
-        return
+        return loaded_model, False
     saved_engine=store.engine()
     if resumed==total and saved_engine:
         stage('serializing')
         require_active(job_root,attempt_id)
         publish(saved_engine)
         stage('completed')
-        return
-    cache = output.parent / 'cache'
-    for key in ('HF_HOME','HUGGINGFACE_HUB_CACHE','MODELSCOPE_CACHE','TORCH_HOME','NUMBA_CACHE_DIR','MPLCONFIGDIR','XDG_CACHE_HOME'):
-        os.environ[key] = str(cache / key.lower())
-    for key in ('HF_HUB_OFFLINE','TRANSFORMERS_OFFLINE','HF_HUB_DISABLE_TELEMETRY','PYTHONDONTWRITEBYTECODE','PIP_NO_INDEX'):
-        os.environ[key] = '1'
-    socket.socket.connect = blocked
-    socket.socket.connect_ex = blocked
-    socket.create_connection = blocked
-    stage('imports')
-    import torch
-    import soundfile as sf
-    from funasr import AutoModel
-    import funasr.utils.install_model_requirements as installer
-    installer.install_requirements = blocked
-    stage('imports_complete')
-    if not torch.cuda.is_available():
-        raise RuntimeError('CUDA不可用；本版要求已验证的GPU环境，不自动切换到CPU。')
-    free, _ = torch.cuda.mem_get_info()
-    if free < (3500 if args.provider == 'nano' else 1600) * 1048576:
-        raise RuntimeError('可用显存不足，请释放其他GPU应用后重试。')
-    stage('cuda_ready')
-    model_path = Path(config[f'{args.provider}_model'])
-    if not model_path.is_dir():
-        raise RuntimeError('本地模型目录不存在，离线模式不会下载模型。')
-    options = dict(model=str(model_path), device='cuda:0', trust_remote_code=False, disable_update=True,
-                   disable_pbar=True, ncpu=4, log_level='ERROR')
-    if args.provider == 'nano':
-        sys.path.insert(0, config['nano_code'])
-        import model  # Existing reviewed local implementation, not remote hub code.
-        qwen = str(model_path / 'Qwen3-0.6B')
-        options['llm_conf'] = {'init_param_path': qwen, 'load_kwargs': {'local_files_only': True}}
-        options['tokenizer_conf'] = {'init_param_path': qwen}
-    started = time.perf_counter()
-    torch.cuda.reset_peak_memory_stats()
-    stage('model_loading')
-    engine = AutoModel(**options)
-    stage('model_loaded')
-    if not str(engine.kwargs.get('device')).startswith('cuda'):
-        raise RuntimeError('ASR没有使用预期CUDA设备。')
-    torch.cuda.synchronize()
-    load_s = time.perf_counter() - started
+        return loaded_model, False
+    model_reused = loaded_model is not None
+    if loaded_model is None:
+        if session_cache is None:
+            configure_offline(output.parent / 'cache')
+        loaded_model, load_s = load_model(config, args.provider, model_path, identity, stage)
+        if session_cache is not None:
+            import numpy
+            torch = loaded_model.torch
+            # The one-shot model starts each task from the post-load state.
+            loaded_model.initial_rng = (random.getstate(), numpy.random.get_state(),
+                                       torch.random.get_rng_state(), torch.cuda.get_rng_state(0))
+    else:
+        loaded_model.reset_rng()
+        loaded_model.torch.cuda.reset_peak_memory_stats()
+        load_s = 0.0
+    engine, torch, sf = loaded_model.engine, loaded_model.torch, loaded_model.soundfile
     infer_started = time.perf_counter()
     with sf.SoundFile(args.audio) as source:
         for number,window in enumerate(windows):
@@ -223,15 +275,15 @@ def main():
             require_active(job_root,attempt_id)
             chunks[number]=store.save(number,begin,count,rate,result)
             progress();stage('chunk_completed',chunk_index=number,total_chunks=total)
-    revision = config.get(f'{args.provider}_revision', 'local-cache-revision-unverified')
-    metadata = {'provider': args.provider, 'model': 'FunAudioLLM/Fun-ASR-Nano-2512' if args.provider=='nano' else 'SenseVoiceSmall', 'revision': revision,
+    alignment_hashes = descriptor.get('alignment_code_sha256', {})
+    metadata = {'provider': args.provider, 'model': 'FunAudioLLM/Fun-ASR-Nano-2512' if args.provider=='nano' else 'SenseVoiceSmall', 'revision': descriptor['model_revision'],
                 'funasr_version': __import__('funasr').__version__, 'torch_version': torch.__version__,
-                'config_sha256': hashlib.sha256((model_path/'config.yaml').read_bytes()).hexdigest(),
-                'worker_code_sha256': hashlib.sha256(Path(config['nano_code'],'model.py').read_bytes()).hexdigest() if args.provider=='nano' else None,
+                'config_sha256': descriptor['model_config_sha256'],
+                'worker_code_sha256': alignment_hashes.get('model.py'),
                 'alignment': {'source':'existing-local-nano-ctc-decoder', 'method':'torchaudio.functional.forced_align',
                               'target':'final text CTC tokens', 'frame_stride_s':0.06, 'vad':False,
-                              'utils_sha256':hashlib.sha256(Path(config['nano_code'],'tools','utils.py').read_bytes()).hexdigest(),
-                              'ctc_sha256':hashlib.sha256(Path(config['nano_code'],'ctc.py').read_bytes()).hexdigest()} if args.provider=='nano' else None,
+                              'utils_sha256':alignment_hashes['tools/utils.py'],
+                              'ctc_sha256':alignment_hashes['ctc.py']} if args.provider=='nano' else None,
                 'timing': {'unit':'seconds','source':'nano-local-ctc-forced-alignment','granularity':'ctc_token'} if args.provider=='nano' else None,
                 'load_s': load_s, 'inference_s': time.perf_counter()-infer_started,
                 'torch_peak_allocated_mib': torch.cuda.max_memory_allocated()/1048576,
@@ -244,6 +296,55 @@ def main():
     require_active(job_root,attempt_id)
     publish(metadata)
     stage('completed')
+    return loaded_model, model_reused
+
+
+def run_session(cache):
+    configure_offline(cache)
+    parser = task_parser()
+    loaded_model = None
+    for line in sys.stdin.buffer:
+        command = json.loads(line.decode('utf-8'))
+        if not isinstance(command, list) or not all(isinstance(arg, str) for arg in command):
+            raise ValueError('无效的转写工作器指令。')
+        args = parser.parse_args(command)
+        if not args.job_root or not args.attempt_id or len(args.attempt_id) != 32 or any(
+            character not in '0123456789abcdef' for character in args.attempt_id
+        ):
+            raise ValueError('转写工作器指令缺少任务或尝试身份。')
+        output = Path(args.output)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            trace_stream = None
+            if os.environ.get('SOUNDQUILL_ASR_TRACE_STACK') == '1':
+                try:
+                    trace_stream = start_stack_diagnostics(args.output)
+                except OSError:
+                    pass
+            try:
+                loaded_model, reused = run_task(args, loaded_model, cache)
+            finally:
+                stop_stack_diagnostics(trace_stream)
+            require_active(args.job_root, args.attempt_id)
+            atomic_json(output.with_name('session-result.json'), {
+                'attempt_id': args.attempt_id, 'worker_reused': reused, 'load_count': int(loaded_model is not None),
+            })
+        except Exception:
+            try:
+                with output.with_name('transcribing.log').open('a', encoding='utf-8') as log:
+                    traceback.print_exc(file=log)
+            except OSError:
+                pass  # Keep the original failure on stderr if its attempt log is unavailable.
+            raise
+
+
+def main():
+    if sys.argv[1:2] == ['--session']:
+        parser = argparse.ArgumentParser()
+        parser.add_argument('--session-cache', required=True, type=Path)
+        run_session(parser.parse_args(sys.argv[2:]).session_cache)
+    else:
+        run_task(task_parser().parse_args())
 
 if __name__ == '__main__':
     try:

@@ -220,6 +220,34 @@ async function openMap() {
     && d.body.dataset.topicMotion !== 'running'));
 }
 
+const library = '.library-sidebar';
+const collapseLibrary = '.library-sidebar .brand button';
+const revealLibrary = '.sidebar-reveal';
+
+async function setLibraryShortcut() {
+  const slash = {key:'\\', code:'Backslash', windowsVirtualKeyCode:220, modifiers:2};
+  await send('Input.dispatchKeyEvent', {type:'keyDown', ...slash});
+  await send('Input.dispatchKeyEvent', {type:'keyUp', ...slash});
+}
+
+async function checkCollapsedWorkspace(selectors, heading) {
+  assert.equal(await shown(library, 'document'), false);
+  assert.equal(await dom(d => d.querySelector('.workspace-main').clientWidth, [], 'document'), 1180);
+  for (const selector of [...selectors, revealLibrary]) {
+    assert.ok(await shown(selector, 'document'), selector);
+  }
+  const unobstructed = await dom((d, reveal, heading) => {
+    const a = d.querySelector(reveal).getBoundingClientRect();
+    const b = d.querySelector(heading).getBoundingClientRect();
+    return a.width > 0 && a.left >= 0 && a.top >= 0 && (a.right <= b.left || a.bottom <= b.top);
+  }, [revealLibrary, heading], 'document');
+  assert.ok(unobstructed, 'The library button must not cover the heading');
+}
+
+function focused(selector, doc = 'document') {
+  return dom((d, selector) => Boolean(d?.activeElement?.matches(selector)), [selector], doc);
+}
+
 try {
   await until('Chrome and the owned fixture server', () => {
     if (server.exitCode !== null || browser.exitCode !== null) {
@@ -269,6 +297,18 @@ try {
   assert.equal(await count('dialog[open],.import-kind,.app-toolbar', 'document'), 0);
   await noOverflow();
   await screenshot('01-home-light');
+  await click(collapseLibrary, 'document');
+  await until('home library collapsed', async () => !await shown(library, 'document'));
+  await checkCollapsedWorkspace(['.intake-stage .drop'], '.intake-stage h1');
+  assert.ok(await focused(revealLibrary));
+  await screenshot('07-home-sidebar-collapsed');
+  await click(revealLibrary, 'document');
+  await until('home library restored', () => shown(library, 'document'));
+  assert.ok(await focused(collapseLibrary));
+  await setLibraryShortcut();
+  await until('home shortcut collapsed and focused', () => focused(revealLibrary));
+  await setLibraryShortcut();
+  await until('home shortcut expanded and focused', () => focused(collapseLibrary));
   await click(theme, 'document');
   await until('dark home', () => evaluate('document.documentElement.dataset.theme === "dark"'));
   await dom(d => {
@@ -289,6 +329,17 @@ try {
   checks.push('1180×790 Chinese light and dark home, actual settings, visible inline SVG icons');
 
   await openProject('河岸花园的四季观察.wav');
+  await click('#host-files');
+  await until('reading drawer opened and focused', () => focused(collapseLibrary));
+  assert.ok(await shown(hostFrame, 'document'));
+  await setLibraryShortcut();
+  await until('reader files button refocused', () => focused('#host-files', frame));
+  assert.equal(await shown(library, 'document'), false);
+  await setLibraryShortcut();
+  await until('shortcut inside the reader opened the library', () => focused(collapseLibrary));
+  await click(collapseLibrary, 'document');
+  await until('close button restored reading focus', () => focused('#host-files', frame));
+  checks.push('Collapsed home is 1180px wide with visible drop and reopen controls, and library buttons plus Ctrl+Backslash keep focus in home and reader');
   await openAsk(false);
   await until('unconfigured Ask notice with settings action', () => shown(setup, 'document'));
   assert.equal(await count(`${suggestion}:disabled`, 'document'), 3);
@@ -662,6 +713,47 @@ try {
   await until('stopped turn displayed', () => shown(`${askBody} .qa-item[data-state=cancelled]`, 'document'));
   assert.equal((await savedQA('花园观察记录合集.txt')).at(-1).state, 'cancelled');
   checks.push('QA textarea grows, Shift+Enter inserts a line, composing Enter does not submit, Enter resets and stopped turn persists');
+
+  await send('Page.navigate', {url:base});
+  await until('home drop zone restored', () => shown('.intake-stage .drop', 'document'));
+  await dom(d => {
+    const drop = d.querySelector('.intake-stage .drop');
+    const transfer = new DataTransfer();
+    transfer.items.add(new File(['RIFF\0\0\0\0WAVE test audio'], 'browser-fallback.wav'));
+    drop.dispatchEvent(new DragEvent('drop', {bubbles:true, cancelable:true, dataTransfer:transfer}));
+  }, [], 'document');
+  await until('HTML5 drop selected a browser File', () => dom(d =>
+    d.querySelector('.file-chip .file-name')?.textContent === 'browser-fallback.wav', [], 'document'));
+  checks.push('Browser HTML5 drop still selects a local File without a desktop bridge');
+
+  const processing = await evaluate(`(async () => {
+    const bootstrap = await fetch('/api/session',{method:'POST',headers:{'X-SoundQuill-Bootstrap':'1'}});
+    const {capability} = await bootstrap.json();
+    const response = await fetch('/api/qa/processing',{method:'POST',headers:{'X-SoundQuill-Session':capability}});
+    if (!response.ok) throw Error('Processing fixture failed: ' + response.status);
+    return response.json();
+  })()`);
+  await send('Page.navigate', {url:base});
+  const processingFile = '.recent-file-main[title=' + JSON.stringify(processing.name) + ']';
+  await until('processing fixture in local library', () => shown(processingFile, 'document'));
+  await click(processingFile, 'document');
+  const processingHeading = '.processing-document .task-heading h1';
+  const processingProgress = '.processing-document .stage-progress';
+  await until('real API supplied the current model-loading stage', () => dom((d, selector) =>
+    d.querySelector(selector)?.textContent.includes('正在加载本地模型到显卡'), [processingProgress], 'document'));
+  await click(collapseLibrary, 'document');
+  await until('processing library collapsed', async () => !await shown(library, 'document'));
+  await checkCollapsedWorkspace([processingHeading, processingProgress], processingHeading);
+  assert.equal(await dom((d, selector) => d.querySelector(selector).textContent, [processingHeading], 'document'), processing.name);
+  assert.ok(await focused(revealLibrary));
+  await click(revealLibrary, 'document');
+  await until('processing library restored and focused', () => focused(collapseLibrary));
+  await setLibraryShortcut();
+  await until('processing shortcut collapsed and focused', () => focused(revealLibrary));
+  await checkCollapsedWorkspace([processingHeading, processingProgress], processingHeading);
+  await setLibraryShortcut();
+  await until('processing shortcut expanded and focused', () => focused(collapseLibrary));
+  checks.push('Collapsed processing is 1180px wide with title, current model-loading progress and clickable reopen control, including Ctrl+Backslash focus restoration');
 
   await send('Page.navigate', {url:base});
   await until('home preferences visible', () => shown(theme, 'document'));

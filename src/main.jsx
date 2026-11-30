@@ -1,8 +1,9 @@
 import ReaderApp from './ReaderApp.jsx';
 import SubtitleChoice from './SubtitleChoice.jsx';
-import React,{useState,useEffect,useRef,useSyncExternalStore} from 'react';
+import React,{useState,useEffect,useLayoutEffect,useRef,useSyncExternalStore} from 'react';
 import {createRoot} from 'react-dom/client';
 import {invoke,isTauri} from '@tauri-apps/api/core';
+import {getCurrentWebview} from '@tauri-apps/api/webview';
 import './tokens_and_host.css';
 import {responseJSON} from './http-response.js';
 import AnalysisPanel from './AnalysisPanel';
@@ -39,6 +40,14 @@ const stageCopy={
  checking_playback:['正在核对播放首尾','Checking playback boundaries'],checking_playback_integrity:['正在核对完整播放音轨','Checking playback audio'],
  extracting:['正在准备16kHz单声道音轨','Preparing 16 kHz mono audio'],waiting_gpu:['等待转写','Waiting to transcribe'],
  starting_worker:['正在启动本地转写','Starting local transcription'],transcribing:['正在听见与对齐','Transcribing and aligning'],
+ worker_entry:['正在启动本地转写','Starting local transcription'],
+ fingerprinting:['正在核对音轨与转写检查点','Verifying audio and saved transcription checkpoints'],
+ imports:['正在初始化本地转写引擎','Initializing the local transcription engine'],
+ imports_complete:['正在检查显卡资源','Checking GPU resources'],cuda_ready:['正在准备本地模型','Preparing the local model'],
+ model_loading:['正在加载本地模型到显卡','Loading the local model onto the GPU'],
+ model_loaded:['本地模型已就绪，准备转写','Local model ready, preparing transcription'],
+ chunk_inference:['正在听见与对齐','Transcribing and aligning'],chunk_completed:['正在听见与对齐','Transcribing and aligning'],
+ serializing:['正在保存转写结果','Saving transcription results'],
  completed:['文字已就绪','Text ready'],cancelled:['已取消','Cancelled'],cancelling:['正在停止','Stopping'],failed:['处理失败','Processing failed'],
 };
 let sessionPromise;
@@ -57,6 +66,8 @@ function App(){
  const [pasteOpen,setPasteOpen]=useState(false),[dropActive,setDropActive]=useState(false);
  const [pastedText,setPastedText]=useState(null),[pasteReset,setPasteReset]=useState(0);
  const dropButton=useRef(null);
+ const dropZone=useRef(null),nativeDrag=useRef(false),handleNativeDrop=useRef(null);
+ const libraryControl=useRef(null),revealControl=useRef(null),libraryFocus=useRef(null);
  const readerHost=useRef(null);
  const [readerRevision,setReaderRevision]=useState(null);
  const [health,setHealth]=useState(null),[file,setFile]=useState(null),[history,setHistory]=useState([]),[job,setJob]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[provider,setProvider]=useState('nano'),[localUrl,setLocalUrl]=useState('');
@@ -114,12 +125,39 @@ function App(){
   try{
    const selected=await invoke('native_pick_media',{locale:prefs.locale});
    if(selected?.status!=='selected')return;
-   const next=selected.text_bytes
-    ?new File([Uint8Array.from(selected.text_bytes)],selected.name)
-    :{name:selected.name,nativePath:selected.path,size:selected.byte_length};
-   await choose(next);
+   await chooseDesktopFile(selected);
   }catch(error){setError(String(error?.message||error));}
  }
+ function chooseDesktopFile(selected){
+  return choose(selected.text_bytes
+   ?new File([Uint8Array.from(selected.text_bytes)],selected.name)
+   :{name:selected.name,nativePath:selected.path,size:selected.byte_length});
+ }
+ handleNativeDrop.current=async({type,position,paths})=>{
+  nativeDrag.current=type==='enter'||type==='over';
+  const target=position&&document.elementFromPoint(position.x/window.devicePixelRatio,position.y/window.devicePixelRatio);
+  const allowed=target&&dropZone.current?.contains(target)&&!active&&!busy&&!settingsOpen&&!terms&&!intakeLock.current;
+  setDropActive(Boolean(nativeDrag.current&&allowed));
+  if(type!=='drop'||!allowed||!paths?.length)return;
+  const selection=++selectionEpoch.current,viewAtSelection=viewEpoch.current;
+  setError('');
+  try{
+   const selected=await invoke('native_open_dropped_file',{path:paths[0],locale:prefs.locale});
+   if(selection===selectionEpoch.current&&viewAtSelection===viewEpoch.current&&selected?.status==='selected')await chooseDesktopFile(selected);
+  }catch(error){
+   if(selection===selectionEpoch.current&&viewAtSelection===viewEpoch.current)setError(String(error?.message||error));
+  }
+ };
+ useEffect(()=>{
+  if(!isTauri())return;
+  let active=true,unlisten;
+  getCurrentWebview().onDragDropEvent(({payload})=>{
+   if(active)handleNativeDrop.current(payload);
+  }).then(stop=>{if(active)unlisten=stop;else return stop();}).catch(()=>{
+   if(active)setError(l('桌面拖放暂不可用，请使用选择文件。','Desktop drag and drop is unavailable. Use Choose file.'));
+  });
+  return()=>{active=false;unlisten?.();};
+ },[]);
  function removeHistory(id){setHistory(items=>items.filter(item=>item.id!==id));if(jobIdentity.current===id){invalidateView();setJob(null);setFile(null);setSaveStatus(null);}}
  function beginIntake(){
   if(active||intakeLock.current)return false;
@@ -169,12 +207,26 @@ function App(){
 
  const readyAi=analysisDestination?.configured===true&&analysisDestination?.text_upload_approved===true;
  const sidebarHidden=continuous?panel!=='files':sidebarCollapsed;
- function closePanel(){setPanel(null);readerHost.current?.resume();}
+ useLayoutEffect(()=>{
+  const target=libraryFocus.current;
+  libraryFocus.current=null;
+  if(target==='library')libraryControl.current?.focus({preventScroll:true});
+  if(target==='reveal')revealControl.current?.focus();
+  if(target==='reader')readerHost.current?.resume('files');
+ },[sidebarHidden]);
+ function closePanel(){
+  if(continuous&&panel==='files')libraryFocus.current='reader';
+  else readerHost.current?.resume();
+  setPanel(null);
+ }
  function toggleLibrary(toggle=false){
   if(continuous){
    if(toggle&&panel==='files')closePanel();
-   else setPanel('files');
-  }else setSidebarCollapsed(value=>!value);
+   else if(panel!=='files'){libraryFocus.current='library';setPanel('files');}
+  }else{
+   libraryFocus.current=sidebarCollapsed?'library':'reveal';
+   setSidebarCollapsed(!sidebarCollapsed);
+  }
  }
  function openQuestions(toggle=false){
   if(!job)return;
@@ -209,16 +261,17 @@ function App(){
    <p>{l('按句字幕保留原文段引用。近似时间的下载文件名会标注“近似时间”。','Sentence subtitles preserve original segment references. Approximate timings are marked in the export filename.')}</p>
   </details>
  </div>;
+ const stageLabel=job&&(job.state==='running'&&stages[job.asr_stage]||stages[job.stage]||job.stage);
  const documentOverview=job&&<>
   <div className="task-heading"><div><h1 title={job.name}>{job.name}</h1><p>
    {job.input_boundary_policy==='pause-safe-v1'&&l('按停顿分段 · ','Pause-based sections · ')}
-   {stages[job.stage]||job.stage}{segments.length>0&&l(` · ${segments.length} 条原文`,` · ${segments.length} source segments`)}
+   {stageLabel}{segments.length>0&&l(` · ${segments.length} 条原文`,` · ${segments.length} source segments`)}
    {duration>0&&` · ${clock(duration)}`}{job.elapsed_s&&l(` · 已用 ${job.elapsed_s.toFixed(1)} 秒`,` · ${job.elapsed_s.toFixed(1)}s elapsed`)}
   </p></div><div className="task-actions">
    {active&&<button className="select" disabled={job.state==='cancelling'} onClick={cancel}>{job.state==='cancelling'?stages.cancelling:t('processing.cancel')}</button>}{exportActions}
   </div></div>
   {job.input_source?.kind==='media-subtitle'&&<p className="notice">{l('文字来源','Text source')} · {job.input_source.label} · {job.input_source.language} · {l('已跳过转写。字幕时间可回听核对。','Transcription skipped. Listen back to verify subtitle timing.')}</p>}
-  {active&&<StageProgress label={stages[job.stage]||l('正在处理','Processing')} completed={job.progress?.completed_chunks} total={job.progress?.total_chunks} stopping={job.state==='cancelling'}/>}
+  {active&&<StageProgress label={stageLabel||l('正在处理','Processing')} completed={job.progress?.completed_chunks} total={job.progress?.total_chunks} stopping={job.state==='cancelling'}/>}
   <AudioProxyStatus value={job.audio_proxy} onCancel={!active?cancel:undefined}/>
   <ASRRecoveryStatus job={job} paused={recoveryPaused} onRefresh={refreshRecovery}/>
   {resumeInfo?.available&&<div className="notice"><p>{resumeInfo.message}{resumeInfo.legacy_unrecoverable_chunks>0&&l(
@@ -249,7 +302,7 @@ function App(){
    <div className="brand">
     <Icon name="logo"/>
     <span className="brand-name">{t('app.name')}</span>
-    <button className="icon-btn" title={t('sidebar.collapse')} aria-label={t('sidebar.collapse')} onClick={()=>toggleLibrary(true)}><Icon name="panel"/></button>
+    <button ref={libraryControl} className="icon-btn" title={t('sidebar.collapse')} aria-label={t('sidebar.collapse')} onClick={()=>toggleLibrary(true)}><Icon name="panel"/></button>
    </div>
    <button className="new" title={t('sidebar.newTooltip')} disabled={active||busy} onClick={newAnalysis}><Icon name="plus"/><span>{t('sidebar.new')}</span><kbd>Ctrl N</kbd></button>
    <RecentFiles items={history} currentId={job?.id} active={active} busy={busy||saveStatus?.status==='saving'} stageLabels={stages}
@@ -266,8 +319,8 @@ function App(){
      onClick={()=>preferences.update({locale:prefs.locale==='zh'?'en':'zh'})}>{prefs.locale==='zh'?'EN':'中'}</button>
    </div>
   </aside>
-  <main className="workspace-main">
-   {!continuous&&sidebarCollapsed&&<button className="icon-btn sidebar-reveal" aria-label={t('sidebar.expand')} title={t('sidebar.expand')} onClick={()=>toggleLibrary()}><Icon name="panel"/></button>}
+  <main className="workspace-main" inert={continuous&&panel==='files'||undefined}>
+   {!continuous&&sidebarCollapsed&&<button ref={revealControl} className="icon-btn sidebar-reveal" aria-label={t('sidebar.expand')} title={t('sidebar.expand')} onClick={()=>toggleLibrary()}><Icon name="panel"/></button>}
    {(job&&error||!continuous&&health&&!health.service_ready)&&<div className="alert" role="alert">
     {job&&error||health?.error}{job&&error&&<button className="text-action" onClick={()=>setError('')}>{t('common.close')}</button>}
     {health&&!health.service_ready&&<button className="select" disabled={checking||busy} onClick={recheckEngine}>{checking?t('settings.status.checking'):l('重新检测本地服务','Check local service again')}</button>}
@@ -288,11 +341,11 @@ function App(){
     requestAnimationFrame(()=>stage.querySelector('textarea')?.focus());
    }}>
     <h1>{t('intake.headline')}</h1>
-    <div className={`drop${file?' has-file':''}${dropActive?' is-dragover':''}`}
+    <div ref={dropZone} className={`drop${file?' has-file':''}${dropActive?' is-dragover':''}`}
      onClick={event=>{if(!file&&!event.target.closest('button,input'))chooseFromDisk();}}
      onDragOver={event=>{event.preventDefault();if(!busy)setDropActive(true);}}
      onDragLeave={event=>{if(!event.currentTarget.contains(event.relatedTarget))setDropActive(false);}}
-     onDrop={event=>{event.preventDefault();setDropActive(false);choose(event.dataTransfer.files[0]);}}>
+     onDrop={event=>{event.preventDefault();setDropActive(false);if(!nativeDrag.current)choose(event.dataTransfer.files[0]);}}>
      <input ref={input} type="file" accept=".mp4,.mkv,.mov,.mp3,.wav,.txt,.md,.srt,.vtt" hidden
       onChange={event=>{const selected=event.target.files[0];event.target.value='';choose(selected);}}/>
      {file?<>

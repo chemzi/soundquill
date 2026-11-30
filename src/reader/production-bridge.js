@@ -227,6 +227,7 @@ window.addEventListener('message',event=>{
   locateLocalSentence(event.data.sourceId,event.data.sentenceId);
  }
  if(action==='resume-reading'){
+  if(event.data.target==='files'){$('host-files')?.focus({preventScroll:true});return;}
   const saved=lastReturnTarget,button=saved?.element?.isConnected?saved.element:$(saved?.id)||[...document.querySelectorAll('[data-play-sentence]')].find(el=>el.dataset.playSentence===saved?.sentenceId&&el.getClientRects().length);
   (button&&button.getClientRects().length?button:$('open-analysis'))?.focus({preventScroll:true});
  }

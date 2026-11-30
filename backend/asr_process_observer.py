@@ -11,6 +11,7 @@ import threading
 import time
 from ctypes import wintypes as W
 from pathlib import Path
+from .windows_asr_job import scope_limits_valid
 
 class ProcessEntry(ctypes.Structure):
     _fields_ = [('size', W.DWORD), ('usage', W.DWORD), ('pid', W.DWORD),
@@ -81,6 +82,7 @@ class ObservedASR:
         self.lock = threading.RLock(); self.started = time.monotonic()
         self.objects = {}; self.worker_pid = None; self.issues = set(); self.closed = False
         self.cancel_started = False; self.tool_attempted = False
+        self.create_event_directory = True
         self.query = query
         try:
             self.query = query or WindowsQuery()
@@ -100,7 +102,8 @@ class ObservedASR:
                'event': kind, 'attempt_id': self.attempt_id, **fields}
         try:
             path = self.folder / 'asr-attempts' / self.attempt_id / 'cancel-process-events.jsonl'
-            path.parent.mkdir(parents=True, exist_ok=True)
+            if self.create_event_directory:
+                path.parent.mkdir(parents=True, exist_ok=True)
             with path.open('a', encoding='utf-8') as target:
                 target.write(json.dumps(row, ensure_ascii=False) + '\n'); target.flush(); os.fsync(target.fileno())
         except OSError:
@@ -203,10 +206,20 @@ class ObservedASR:
                                   coverage='kernel_job_before_user_code' if assigned else 'retained_suspended_root',
                                   resume_requested=self.process.resume_requested,resumed=self.process.resumed,
                                   tree_complete=bool((assigned or no_execute) and group['active_processes']==0 and
-                                      group['no_breakaway_or_kill_on_close'] and result['all_observed_exited'] and not result['issues']))
+                                      scope_limits_valid(group) and result['all_observed_exited'] and not result['issues']))
                 except (OSError,StopIteration,AttributeError,ValueError):
                     result['issues']=sorted(set(result['issues'])|{'job_exit_query_failed'})
             return result
+
+    def ready_for_idle(self):
+        self.observe()
+        with self.lock:
+            evidence=self.evidence()
+            group=evidence.get('job',{})
+            live=any(item['pid']==self.process.pid and item['wait_result']==258 for item in evidence['objects'])
+            return bool(self.worker_pid is not None and not self.cancel_started and not evidence['issues'] and
+                        evidence.get('resumed') and group.get('assigned_before_resume') and
+                        group.get('kill_on_backend_exit') and live)
 
     def wait_observed(self, seconds):
         deadline = time.monotonic() + seconds

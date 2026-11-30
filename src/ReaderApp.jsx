@@ -53,7 +53,7 @@ export default forwardRef(function ReaderApp({
    unplayableRevision.current=current.revision;
    pendingLocation.current={...value,mediaUnavailable:true};deliverLocation();return true;
   },
-  resume(){post({action:'resume-reading'});}
+  resume(target){post({action:'resume-reading',target});}
  }));
  async function refresh(initial=false){const seq=++readSeq.current;try{const value=await request(`/api/jobs/${job.id}/reader`);if(!active.current||seq!==readSeq.current)return;accepted.current=seq;
   setReadError('');if(!sameReaderSource(latest.current?.source,value.source))pendingLocation.current=null;

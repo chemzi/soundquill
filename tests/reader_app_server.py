@@ -12,6 +12,11 @@ sock=socket.socket();sock.bind(('127.0.0.1',port));sock.listen(128)
 from backend import app as module
 # Only this owned fixture server accepts its explicitly selected loopback origin.
 module.ORIGINS.add('http://127.0.0.1:'+str(port))
+if '--reader-134' in sys.argv:
+    @module.app.post('/api/qa/processing')
+    def seed_processing():
+        from reader_134_browser_fixture import seed_processing_job
+        return seed_processing_job(module)
 if len(sys.argv)>3:
     from fastapi.staticfiles import StaticFiles
     module.app.router.routes[:]=[r for r in module.app.router.routes if getattr(r,'name',None)!='frontend']

@@ -1,13 +1,9 @@
-"""Bind ASR before execution; query job membership without job termination.
-
-No kill-on-close, breakaway, termination API or security changes. The scope is
-ordinary CreateProcess descendants, including nested interpreter launchers.
-"""
+"""Bind ASR before execution, including nested interpreter launchers."""
 import ctypes
 import os
 import subprocess
 import threading
-import time
+from contextlib import nullcontext
 from ctypes import wintypes as W
 
 class BasicAccounting(ctypes.Structure):
@@ -33,12 +29,14 @@ class OwnershipUnavailable(OSError):
     no_child_created=True
 
 class JobScope:
-    def __init__(self):
+    def __init__(self, kill_on_backend_exit=False):
         self.api=ctypes.WinDLL('kernel32',use_last_error=True)
         methods={
             'CreateJobObjectW':([ctypes.c_void_p,W.LPCWSTR],W.HANDLE),
             'AssignProcessToJobObject':([W.HANDLE,W.HANDLE],W.BOOL),
             'QueryInformationJobObject':([W.HANDLE,ctypes.c_int,ctypes.c_void_p,W.DWORD,ctypes.POINTER(W.DWORD)],W.BOOL),
+            'SetInformationJobObject':([W.HANDLE,ctypes.c_int,ctypes.c_void_p,W.DWORD],W.BOOL),
+            'TerminateJobObject':([W.HANDLE,W.UINT],W.BOOL),
             'IsProcessInJob':([W.HANDLE,W.HANDLE,ctypes.POINTER(W.BOOL)],W.BOOL),
             'ResumeThread':([W.HANDLE],W.DWORD),
             'CloseHandle':([W.HANDLE],W.BOOL),
@@ -48,10 +46,16 @@ class JobScope:
         self.handle=self.api.CreateJobObjectW(None,None)
         if not self.handle:raise OwnershipUnavailable(ctypes.get_last_error(),'job_create_failed')
         self.assigned=False;self.closed=False;self.root_creation=None
+        self.expected_flags=0x2000 if kill_on_backend_exit else 0
         try:
+            if self.expected_flags:
+                limits=ExtendedLimits()
+                limits.basic.flags=self.expected_flags
+                if not self.api.SetInformationJobObject(self.handle,9,ctypes.byref(limits),ctypes.sizeof(limits)):
+                    raise OwnershipUnavailable(ctypes.get_last_error(),'job_kill_on_close_failed')
             state=self.query()
-            if state['active_processes']!=0 or state['total_processes']!=0 or state['limit_flags']!=0:
-                raise OwnershipUnavailable('new_job_not_empty_or_default')
+            if state['active_processes']!=0 or state['total_processes']!=0 or state['limit_flags']!=self.expected_flags:
+                raise OwnershipUnavailable('new_job_not_empty_or_expected')
         except Exception as error:
             self.close()
             if isinstance(error,OwnershipUnavailable):raise
@@ -67,10 +71,13 @@ class JobScope:
             return buffer
         accounting=info(1,BasicAccounting);limits=info(9,ExtendedLimits)
         flags=limits.basic.flags
-        return {'active_processes':accounting.active_processes,
+        result={'active_processes':accounting.active_processes,
                 'total_processes':accounting.total_processes,
                 'limit_flags':flags,'no_breakaway_or_kill_on_close':not bool(flags&0x3800),
                 'assigned_before_resume':self.assigned}
+        if self.expected_flags:
+            result['kill_on_backend_exit']=flags==self.expected_flags
+        return result
 
     def assign(self,process_handle):
         if not self.api.AssignProcessToJobObject(self.handle,process_handle):
@@ -79,7 +86,7 @@ class JobScope:
         if not self.api.IsProcessInJob(process_handle,self.handle,ctypes.byref(member)) or not member.value:
             raise OSError(ctypes.get_last_error(),'job_membership_unconfirmed')
         state=self.query()
-        if state['active_processes']<1 or not state['no_breakaway_or_kill_on_close']:
+        if state['active_processes']<1 or not scope_limits_valid(state):
             raise OSError('job_membership_unconfirmed')
         self.assigned=True
 
@@ -88,28 +95,36 @@ class JobScope:
             if not self.api.CloseHandle(self.handle):raise OSError(ctypes.get_last_error(),'job_close_failed')
             self.closed=True
 
+    def terminate_owned_group(self):
+        if not self.expected_flags or not self.assigned or not self.api.TerminateJobObject(self.handle,1):
+            raise OSError(ctypes.get_last_error(),'owned_job_termination_failed')
+
+def scope_limits_valid(state):
+    return state.get('kill_on_backend_exit',state['no_breakaway_or_kill_on_close'])
+
 class SuspendedASRProcess:
     """Small native creation boundary retaining the original primary thread."""
-    def __init__(self,command,*,stdout,stderr,stdin,env,creationflags=0,**options):
+    def __init__(self,command,*,stdout,stderr,stdin,env,creationflags=0,persistent=False,**options):
         import _winapi
         import msvcrt
-        if stderr!=subprocess.STDOUT or stdin!=subprocess.DEVNULL or options:
+        if stderr!=subprocess.STDOUT or not (stdin==subprocess.DEVNULL or persistent and hasattr(stdin,'fileno')) or options:
             raise OwnershipUnavailable('unsupported_asr_launch_options')
         if creationflags not in (0,subprocess.CREATE_NO_WINDOW):
             raise OwnershipUnavailable('unsupported_asr_creation_flags')
-        self.scope=JobScope();self.args=command;self.returncode=None
+        self.scope=JobScope(kill_on_backend_exit=True) if persistent else JobScope()
+        self.args=command;self.returncode=None
         self._handle=None;self._thread=None;self.pid=None;self.tid=None
         self.resume_requested=False;self.resumed=False;self.launch_error=None;self.launch_winerror=None
         self.created_suspended=True;self.launch_errors=[]
         self._poll_lock=threading.RLock();duplicates=[]
         try:
-            with open(os.devnull,'rb') as empty:
+            with (open(os.devnull,'rb') if stdin==subprocess.DEVNULL else nullcontext(stdin)) as incoming_stream:
                 current=_winapi.GetCurrentProcess()
                 def duplicate(stream):
                     handle=_winapi.DuplicateHandle(current,msvcrt.get_osfhandle(stream.fileno()),
                         current,0,True,_winapi.DUPLICATE_SAME_ACCESS)
                     duplicates.append(handle);return handle
-                incoming=duplicate(empty);outgoing=duplicate(stdout)
+                incoming=duplicate(incoming_stream);outgoing=duplicate(stdout)
                 startup=subprocess.STARTUPINFO()
                 startup.dwFlags|=subprocess.STARTF_USESTDHANDLES
                 startup.hStdInput=incoming;startup.hStdOutput=outgoing;startup.hStdError=outgoing
@@ -174,7 +189,7 @@ class SuspendedASRProcess:
         if self.poll() is None:raise OSError('owned_process_still_alive')
         state=self.scope.query()
         never_executed=self.created_suspended and not self.resume_requested and not self.resumed
-        if (not self.scope.assigned and not never_executed) or state['active_processes']!=0 or not state['no_breakaway_or_kill_on_close']:
+        if (not self.scope.assigned and not never_executed) or state['active_processes']!=0 or not scope_limits_valid(state):
             raise OSError('owned_group_exit_unconfirmed')
         if self._thread is not None:self.scope.api.CloseHandle(self._thread);self._thread=None
         self.scope.close()

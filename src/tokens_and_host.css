@@ -12,19 +12,18 @@
   background: var(--color-bg);
 }
 .shell.unified-workspace:not(.sq-reading-mode):is(.library-collapsed, [data-sidebar="collapsed"]) {
-  grid-template-columns: 0 minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
 }
 .shell.unified-workspace:not(.sq-reading-mode):is(.library-collapsed, [data-sidebar="collapsed"]) .library-sidebar {
-  visibility: hidden;
+  display: none;
 }
-.sidebar-reveal { /* NEW: re-open button shown while the library is collapsed */
-  position: absolute;
+.workspace-main > .sidebar-reveal {
+  position: sticky;
   top: var(--space-3);
-  left: var(--space-3);
   z-index: 5;
-  display: none !important;
+  margin: var(--space-3) 0 0 var(--space-3);
+  background: var(--color-surface);
 }
-:is(.library-collapsed, [data-sidebar="collapsed"]):not(.sq-reading-mode) .sidebar-reveal { display: inline-grid !important; }
 .library-sidebar .brand .icon-btn { margin-left: auto; }
 
 .shell.unified-workspace > main,

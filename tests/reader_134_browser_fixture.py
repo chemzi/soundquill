@@ -2,7 +2,9 @@
 import json
 import math
 import subprocess
+import threading
 import time
+import uuid
 import wave
 
 import httpx
@@ -115,6 +117,18 @@ def timed_project(module, name, srt_text):
     job = module.import_transcript(dict(format='srt', name=name, text=srt_text))
     return module.save(dict(job, extension='.wav', duration=MEDIA_DURATION,
                             input_source=dict(job['input_source'], kind='media-subtitle', language='zh')))
+
+
+def seed_processing_job(module):
+    identifier, attempt = uuid.uuid4().hex, uuid.uuid4().hex
+    folder = module.DATA / identifier
+    folder.mkdir()
+    job = dict(id=identifier, asr_attempt_id=attempt, name='长录音处理验收.wav', extension='.wav',
+               provider='nano', state='running', stage='transcribing', exports=[], warnings=[], error=None,
+               folder=folder, storage_root=str(folder.parent), lock=threading.Lock(), cancel_event=threading.Event())
+    module.atomic_json(folder/'asr_stage.json', {'attempt_id': attempt, 'stage': 'model_loading'})
+    module.jobs[identifier] = job
+    return module.save(job)
 
 
 def seed_projects(module):

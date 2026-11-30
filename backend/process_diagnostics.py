@@ -4,9 +4,11 @@ import os
 import time
 from pathlib import Path
 
-STAGES = {'probing', 'extracting', 'transcribing', 'summarizing'}
-EVENTS = {'creating', 'created', 'launch_failed', 'exited', 'exit_unconfirmed'}
-REASONS = {'starting', 'spawn_error', 'state_error', 'normal_exit', 'nonzero_exit', 'cancelled', 'cancel_requested', 'timeout'}
+STAGES = {'probing', 'extracting', 'transcribing', 'summarizing',
+          'checking_audio_integrity', 'checking_playback_integrity'}
+EVENTS = {'creating', 'created', 'launch_failed', 'attempt_ready', 'exited', 'exit_unconfirmed'}
+REASONS = {'starting', 'spawn_error', 'state_error', 'normal_exit', 'nonzero_exit', 'cancelled',
+           'cancel_requested', 'timeout', 'session_stopped', 'invalid_stdout'}
 
 def record(folder, stage, event, *, pid=None, exit_code=None, reason='starting'):
     row = {

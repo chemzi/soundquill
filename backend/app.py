@@ -1,4 +1,5 @@
 import asyncio
+import io
 import json
 import os
 import re
@@ -13,6 +14,8 @@ import shutil
 import logging
 from datetime import datetime,timezone
 from contextlib import asynccontextmanager
+from concurrent.futures import Future
+from functools import partial
 from pathlib import Path
 from urllib.parse import quote
 from fastapi import FastAPI, File, UploadFile, HTTPException, Request
@@ -26,6 +29,7 @@ from .external_process import spawn
 from .process_diagnostics import record as record_process
 from .asr_process_observer import ObservedASR, safe_tool_output
 from .windows_asr_job import SuspendedASRProcess, OwnershipUnavailable
+from .asr_session import ASRSessionPool, runtime_key, send_command
 from .asr_checkpoint import atomic_json, read_json, file_sha, durable_count, cancel_attempt, ProgressWatchdog
 from .transcript import normalize, render_srt, render_vtt
 from .subtitle_layout import subtitle_layout, render_subtitle_srt, render_subtitle_vtt
@@ -43,6 +47,7 @@ if os.environ.get('SOUNDQUILL_ASR_TRIAL')=='20261017':ORIGINS.add('http://127.0.
 @asynccontextmanager
 async def lifespan(app):
     asr_shutdown_requested.clear()
+    asr_sessions.reopen()
     app.state.session_capability = secrets.token_urlsafe(32)
     analysis_service.recover()
     workflow_service.recover()
@@ -63,6 +68,10 @@ async def lifespan(app):
                 con.execute('UPDATE jobs SET metadata=? WHERE id=?',(json.dumps(job,ensure_ascii=False),identifier))
     yield
     asr_shutdown_requested.set()
+    try:
+        await asyncio.to_thread(asr_sessions.shutdown)
+    except (OSError,RuntimeError):
+        logging.getLogger('soundquill.asr').error('idle_asr_exit_unconfirmed')
     await asyncio.to_thread(audio_proxy_service.shutdown)
     await asyncio.to_thread(workflow_service.shutdown)
     await asyncio.to_thread(analysis_service.shutdown)
@@ -117,6 +126,7 @@ gpu_lock = threading.Lock()
 unconfirmed_asr = {}  # Retain observed identities; failed cleanup is not release.
 asr_gate_lock = threading.RLock()
 asr_shutdown_requested = threading.Event()
+asr_sessions = ASRSessionPool()
 ASR_FAILED_RECOVERY_SECONDS = 30
 
 def verified_gate(marker):
@@ -174,6 +184,7 @@ def asr_blocked():
     with asr_gate_lock:return _asr_blocked()
 
 def _asr_blocked():
+    if asr_sessions.retirement_failed:return True
     if unconfirmed_asr:return True
     try:
         markers=list((DATA/'asr-gates').glob('*.json'))
@@ -232,7 +243,13 @@ def _stop_owned(job,process,tree=False,cancelled=None):
         if not observer:raise
         job['asr_cancel_lease_write_failed']=True
         observer.event('cancel_lease_error',category='write_failed')
+    command_pipe=getattr(process,'asr_command_pipe',None)
+    if command_pipe is not None:command_pipe.close()
     confirmed=terminate_owned(process,tree=tree)
+    if command_pipe is not None:
+        record_process(job['folder'],'transcribing','exited' if confirmed else 'exit_unconfirmed',
+                       pid=process.pid,exit_code=process.returncode,
+                       reason='cancelled' if job['cancel_event'].is_set() else 'session_stopped')
     if observer and getattr(observer,'tool_failed',False) and job['cancel_event'].is_set() and cancelled is not False:
         return False  # A refused stop remains failed, even if the scope drains.
     if confirmed and observer and getattr(process,'scope',None):
@@ -318,6 +335,11 @@ def release_asr_owner(job,observer,cancelled=False,preserve_failed=False):
 
 def finish_asr_owner(job,close=True):
     process=job.get('process');observer=getattr(process,'_soundquill_observer',None)
+    if getattr(process,'asr_command_pipe',None) is not None and not close:
+        if observer.ready_for_idle():
+            return True
+        stop_owned(job,process,tree=True,cancelled=False)
+        return False
     if observer and not observer.cancel_started:
         evidence=observer.evidence()
         if getattr(process,'scope',None):
@@ -514,8 +536,22 @@ def terminate_owned(process,tree=False):
         with observer.lock:
             observer.cancel_started = True
             observer.event('cancel_observation_started')
-            evidence = observer.wait_observed(1)
-            if not evidence['all_observed_exited'] and observer.live_launcher() and not observer.tool_attempted:
+            persistent=bool(getattr(process,'asr_command_pipe',None) is not None and process.scope.assigned)
+            evidence = observer.wait_observed(.1 if persistent else 1)
+            if persistent and not evidence['tree_complete'] and not observer.tool_attempted:
+                group=evidence.get('job',{})
+                identity=any(item['pid']==process.pid for item in evidence['objects'])
+                if identity and group.get('assigned_before_resume') and group.get('kill_on_backend_exit'):
+                    observer.tool_attempted=True
+                    observer.event('job_termination_started')
+                    try:
+                        process.scope.terminate_owned_group()
+                        observer.event('job_termination_returned')
+                    except OSError as error:
+                        observer.tool_failed=True
+                        observer.event('job_termination_error',winerror=getattr(error,'winerror',None),
+                                       errno=getattr(error,'errno',None))
+            elif not persistent and not evidence['all_observed_exited'] and observer.live_launcher() and not observer.tool_attempted:
                 observer.tool_attempted = True
                 observer.event('taskkill_started')
                 try:
@@ -552,7 +588,156 @@ def terminate_owned(process,tree=False):
     process._soundquill_tree_unconfirmed=not tree_confirmed
     return tree_confirmed
 
-def run_process(job, command, stage, timeout=300, persist=None):
+def attach_asr_owner(job,process):
+    stage='transcribing'
+    previous=getattr(process,'_soundquill_observer',None)
+    process._soundquill_observer=None
+    try:
+        observer=ObservedASR(process,job['folder'],job['asr_attempt_id'])
+        process._soundquill_observer=observer
+        if previous is not None and previous is not observer:previous.close()
+        if getattr(process,'scope',None):
+            boundary=observer.evidence()
+            job['asr_owner']={'version':1,'attempt_id':job['asr_attempt_id'],
+                'method':'anonymous_job_before_user_code','root':boundary['objects'],
+                'job':boundary.get('job'),'created_suspended':True}
+        return observer
+    except Exception:
+        if previous is not None and process._soundquill_observer is None:previous.close()
+        job['cancel_event'].set();job['asr_exit_unconfirmed']=True
+        with asr_gate_lock:unconfirmed_asr[job.get('id',job['asr_attempt_id'])]=process
+        try:cancel_attempt(job['folder'],job['asr_attempt_id'])
+        except OSError:job['asr_cancel_lease_write_failed']=True
+        record_process(job['folder'],stage,'exit_unconfirmed',pid=process.pid,reason='state_error')
+        raise RuntimeError('本次转写进程身份核验未建立；退出范围未知，新转写与继续任务已阻止，检查点保留。') from None
+
+
+def launch_asr_session(command,cache):
+    read_fd, write_fd=os.pipe()
+    writer=os.fdopen(write_fd,'wb')
+    try:
+        environment=os.environ.copy()
+        environment.pop('PYTHONPATH',None)
+        with os.fdopen(read_fd,'rb') as reader, open(os.devnull,'wb') as sink:
+            process=spawn([*command,'--session','--session-cache',str(cache)],external=True,
+                process_factory=partial(SuspendedASRProcess,persistent=True),
+                stdout=sink,stderr=subprocess.STDOUT,stdin=reader,env=environment,
+                creationflags=subprocess.CREATE_NO_WINDOW)
+    except BaseException:
+        writer.close()
+        raise
+    process.asr_command_pipe=writer
+    return process
+
+
+def run_asr_session(job,command,persist):
+    from .trial_engine import engine_fields
+    from .initialization import validated_config
+
+    attempt=job['asr_attempt_id']
+    stage='transcribing'
+    arguments=list(command[3:])
+    config_index=arguments.index('--config')+1
+    config=engine_fields(validated_config(arguments[config_index]))
+    provider=arguments[arguments.index('--provider')+1]
+    output=Path(arguments[arguments.index('--output')+1])
+    log_path=output.with_name('transcribing.log')
+    result_path=output.with_name('session-result.json')
+    key=runtime_key(config,provider)
+    config_path=output.with_name('session-runtime.json')
+    atomic_json(config_path,config)
+    arguments[config_index]=str(config_path)
+    with job['lock']:
+        if job['cancel_event'].is_set() or asr_shutdown_requested.is_set():
+            raise InterruptedError('已取消')
+        job.pop('asr_finish_error',None)
+        job.update(stage='starting_worker',asr_exit_guard_pending=True,worker_reused=False)
+        persist(job)
+        record_process(job['folder'],stage,'creating')
+        try:
+            process=asr_sessions.checkout(key)
+            reused=process is not None
+            if not reused:
+                process=launch_asr_session([config['asr_python'],*command[1:3]],DATA/'asr-worker-cache')
+                process.asr_runtime_key=key
+        except Exception:
+            # Checkout failure leaves any idle owner in the pool's gate.
+            job['asr_exit_guard_pending']=False
+            persist(job)
+            record_process(job['folder'],stage,'launch_failed',reason='spawn_error')
+            raise
+        job.update(process=process,process_stage=stage)
+        observer=attach_asr_owner(job,process)
+        record_process(job['folder'],stage,'created',pid=process.pid)
+        job['stage']=stage
+        persist(job)
+        boundary=observer.evidence()
+        observer.event('owned_session_reused' if reused else 'owned_suspended_launch',**boundary)
+        if process.launch_error or boundary['issues'] or job['cancel_event'].is_set():
+            if not stop_owned(job,process,tree=True):raise RuntimeError(asr_cancel_error(process))
+            if job['cancel_event'].is_set():raise InterruptedError('已取消')
+            raise RuntimeError('转写启动边界未就绪；本次所属进程已确认退出。')
+        if not reused:
+            process.resume_owned()
+            observer.event('owned_primary_thread_resumed',previous_suspend_count=1)
+        send_command(process,arguments)
+    watchdog=ProgressWatchdog(time.monotonic(),attempt)
+    while True:
+        if job['cancel_event'].is_set():
+            raise InterruptedError('已取消')
+        observer.observe()
+        if process.poll() is not None:
+            text=log_path.read_text(encoding='utf-8',errors='replace')[-2000:] if log_path.is_file() else ''
+            raise RuntimeError(f'本地转写工作器已退出（{process.returncode}）。{text}')
+        result=read_json(result_path)
+        if isinstance(result,dict) and result.get('attempt_id')==attempt:
+            job['worker_reused']=result['worker_reused']
+            job['worker_load_count']=result['load_count']
+            observer.event('session_attempt_ready',worker_reused=job['worker_reused'],
+                           load_count=job['worker_load_count'])
+            record_process(job['folder'],stage,'attempt_ready',pid=process.pid)
+            return log_path
+        watchdog.observe(time.monotonic(),read_json(job['folder']/'asr_stage.json'),
+                         read_json(job['folder']/'asr_progress.json'))
+        job['cancel_event'].wait(.1)
+
+
+def publish_asr_session(job,process):
+    observer=process._soundquill_observer
+    with asr_gate_lock:
+        job['asr_exit_guard_pending']=False
+        try:
+            save(job)
+        except Exception:
+            job['asr_exit_guard_pending']=True
+            raise
+        observer.create_event_directory=False
+        job['process']=None
+        job['process_stage']=None
+    observer.event('session_attempt_published')
+    try:
+        asr_sessions.park(process)
+    except (OSError,RuntimeError):
+        observer.event('session_idle_exit_unconfirmed')
+
+
+def consume_stdout(process,consumer):
+    result=Future()
+    def read():
+        try:
+            with io.TextIOWrapper(process.stdout,encoding='utf-8') as lines:
+                result.set_result(consumer(lines))
+        except Exception as error:
+            result.set_exception(error)
+    thread=threading.Thread(target=read,daemon=True)
+    thread.start()
+    return result,thread
+
+
+def run_process(job, command, stage, timeout=300, persist=None, *, stdout_consumer=None):
+    if (stage=='transcribing' and os.name=='nt' and job.get('asr_attempt_id') and
+            len(command)>3 and Path(command[2])==ASR_WORKER and command[3]=='--config'):
+        return run_asr_session(job,command,persist or save)
     log_root=job['folder']
     if stage=='transcribing' and job.get('asr_attempt_id'):
         log_root=job['folder']/'asr-attempts'/job['asr_attempt_id']
@@ -574,7 +759,9 @@ def run_process(job, command, stage, timeout=300, persist=None):
             record_process(job['folder'], stage, 'creating')
             try:
                 factory=SuspendedASRProcess if stage=='transcribing' and os.name=='nt' and job.get('asr_attempt_id') else None
-                process = spawn(command, external=stage in ('probing','extracting','transcribing'), stdout=log, stderr=subprocess.STDOUT, env=child_env,
+                process = spawn(command, external=stdout_consumer is not None or stage in ('probing','extracting','transcribing'),
+                                           stdout=subprocess.PIPE if stdout_consumer else log,
+                                           stderr=log if stdout_consumer else subprocess.STDOUT, env=child_env,
                                            process_factory=factory,
                                            stdin=subprocess.DEVNULL if stage == 'transcribing' else None,
                                            creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
@@ -589,21 +776,7 @@ def run_process(job, command, stage, timeout=300, persist=None):
             job['process'] = process
             job['process_stage'] = stage
             if stage=='transcribing' and os.name=='nt' and job.get('asr_attempt_id'):
-                try:
-                    process._soundquill_observer = ObservedASR(process,job['folder'],job['asr_attempt_id'])
-                    observer=process._soundquill_observer
-                    if getattr(process,'scope',None):
-                        boundary=observer.evidence()
-                        job['asr_owner']={'version':1,'attempt_id':job['asr_attempt_id'],
-                            'method':'anonymous_job_before_user_code','root':boundary['objects'],
-                            'job':boundary.get('job'),'created_suspended':True}
-                except Exception:
-                    job['cancel_event'].set();job['asr_exit_unconfirmed']=True
-                    with asr_gate_lock:unconfirmed_asr[job.get('id',job['asr_attempt_id'])]=process
-                    try:cancel_attempt(job['folder'],job['asr_attempt_id'])
-                    except OSError:job['asr_cancel_lease_write_failed']=True
-                    record_process(job['folder'],stage,'exit_unconfirmed',pid=process.pid,reason='state_error')
-                    raise RuntimeError('本次转写进程身份核验未建立；退出范围未知，新转写与继续任务已阻止，检查点保留。') from None
+                observer=attach_asr_owner(job,process)
             record_process(job['folder'], stage, 'created', pid=process.pid)
             job['stage'] = stage
             try:
@@ -633,8 +806,9 @@ def run_process(job, command, stage, timeout=300, persist=None):
         start = time.monotonic()
         watchdog=ProgressWatchdog(start,job.get('asr_attempt_id')) if stage=='transcribing' and timeout is None else None
         exit_reason = 'normal_exit'
+        stream,reader=consume_stdout(process,stdout_consumer) if stdout_consumer else (None,None)
         try:
-            while process.poll() is None:
+            while process.poll() is None or stream is not None and not stream.done():
                 observer=getattr(process,'_soundquill_observer',None)
                 if observer:observer.observe()
                 if job['cancel_event'].is_set():
@@ -643,6 +817,12 @@ def run_process(job, command, stage, timeout=300, persist=None):
                         raise RuntimeError(asr_cancel_error(process))
                     exit_reason = 'cancelled'
                     raise InterruptedError('已取消')
+                if stream is not None and stream.done() and stream.exception() is not None:
+                    exit_reason='invalid_stdout'
+                    if process.poll() is None:
+                        process.kill()
+                        process.wait()
+                    stream.result()
                 if watchdog is not None:
                     try:
                         watchdog.observe(time.monotonic(),read_json(job['folder']/'asr_stage.json'),
@@ -672,7 +852,13 @@ def run_process(job, command, stage, timeout=300, persist=None):
                 exit_reason = 'nonzero_exit'
                 message = log_path.read_text(encoding='utf-8', errors='replace')[-2000:]
                 raise RuntimeError(f'{stage}失败：{message}')
+            if stream is not None:
+                result=stream.result()
+                log.write((json.dumps(result,ensure_ascii=False)+'\n').encode('utf-8'))
+                return result
         finally:
+            if reader is not None:
+                reader.join(timeout=2)
             observer=getattr(process,'_soundquill_observer',None)
             if observer and not observer.cancel_started and process.poll() is None:
                 stop_owned(job,process,tree=True)
@@ -720,7 +906,8 @@ def process_job(job):
             raise ValueError('该文件没有音轨，未调用ASR或生成导出。')
         job['stage']='checking_audio';save(job)
         audio,input_receipt,preparation,reuse=prepare_audio(job['folder'],source,media,
-            lambda args,stage,timeout:run_process(job,args,stage,timeout),binary,reuse=job.get('reuse_audio',False))
+            lambda args,stage,timeout,**options:run_process(job,args,stage,timeout,**options),binary,
+            reuse=job.get('reuse_audio',False))
         duration=preparation['duration_s']
         job['duration'] = duration
         job['audio_reused'] = reuse
@@ -780,9 +967,13 @@ def process_job(job):
                 temp.replace(target)
             job.update(state='completed',stage='completed',exports=list(files),transcript=transcript,
                        warnings=transcript['warnings'],elapsed_s=time.perf_counter()-started)
-            if not finish_asr_owner(job):
-                raise RuntimeError(job.get('asr_finish_error') or asr_cancel_error(job.get('process')))
-            save(job)
+            process=job.get('process')
+            if getattr(process,'asr_command_pipe',None) is not None:
+                publish_asr_session(job,process)
+            else:
+                if not finish_asr_owner(job):
+                    raise RuntimeError(job.get('asr_finish_error') or asr_cancel_error(process))
+                save(job)
     except InterruptedError:
         with job['lock']:
             process=job.get('process');observer=getattr(process,'_soundquill_observer',None)
@@ -797,8 +988,12 @@ def process_job(job):
             process=job.get('process');observer=getattr(process,'_soundquill_observer',None)
             if observer and job['cancel_event'].is_set() and not observer.cancel_started:
                 stop_owned(job,process,tree=True);error=RuntimeError(asr_cancel_error(process))
-            if observer and not observer.cancel_started and not finish_asr_owner(job):
-                error=RuntimeError(job.get('asr_finish_error') or asr_cancel_error(process))
+            if observer and not observer.cancel_started:
+                if getattr(process,'asr_command_pipe',None) is not None:
+                    if not stop_owned(job,process,tree=True,cancelled=False):
+                        error=RuntimeError(asr_cancel_error(process))
+                elif not finish_asr_owner(job):
+                    error=RuntimeError(job.get('asr_finish_error') or asr_cancel_error(process))
             job.update(state='failed',stage='failed',error=str(error),exports=[],durable_chunks=durable_count(job['folder']))
             save(job)
     finally:
@@ -1042,11 +1237,19 @@ def import_transcript(payload:dict):
         exports=exports,transcript=transcript,duration=transcript['duration'],storage_root=str(folder.parent),warnings=transcript.get('warnings',[]),error=None,
         input_source={'kind':'text','format':kind,'sha256':transcript['original_input_sha256'],'segment_count':len(transcript['segments'])}))
 
+LIVE_ASR_STAGES=frozenset(('worker_entry','fingerprinting','fingerprint_ready','imports','imports_complete',
+    'cuda_ready','model_loading','model_loaded','chunk_inference','chunk_completed','serializing','completed'))
+
 def lookup(identifier):
     with asr_gate_lock:
         public=project_reads.lookup(identifier)
         job=jobs.get(identifier)
     if job:
+        if public.get('state')=='running' and public.get('stage')=='transcribing' and public.get('asr_attempt_id'):
+            stage=read_json(job['folder']/'asr_stage.json')
+            if (isinstance(stage,dict) and stage.get('attempt_id')==public['asr_attempt_id'] and
+                    isinstance(stage.get('stage'),str) and stage['stage'] in LIVE_ASR_STAGES):
+                public['asr_stage']=stage['stage']
         progress = job['folder']/'asr_progress.json'
         if progress.exists():
             try:

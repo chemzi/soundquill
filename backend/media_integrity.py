@@ -1,5 +1,6 @@
 """Bounded MP4 timing checks; recover only the proven zero-origin duration wrap."""
 import hashlib,json,struct,wave
+from os import PathLike
 from pathlib import Path
 from .asr_checkpoint import atomic_json,encode,file_sha,read_json
 
@@ -128,22 +129,24 @@ def inspect_policy(path,media):
     result['strategy']['policy_code_sha256']=file_sha(__file__)
     return result
 
-def validate_recovery_packets(path,policy):
-    """Validate compact integer packet metadata from a bounded local ffprobe run."""
+def validate_recovery_packets(source,policy):
+    """Validate compact ffprobe packet records as they arrive."""
+    if isinstance(source,(str,PathLike)):
+        with Path(source).open(encoding='utf-8') as lines:
+            return validate_recovery_packets(lines,policy)
     strategy=policy['strategy'];count=0;first=None;previous_end=None;last_end=None;payload=0
-    with Path(path).open(encoding='utf-8') as source:
-        for line in source:
-            fields=dict(item.split('=',1) for item in line.strip().split('|') if '=' in item)
-            if 'stream_index' not in fields:continue
-            try:index,pts,dts,duration,size=[int(fields[k]) for k in ('stream_index','pts','dts','duration','size')]
-            except (KeyError,ValueError):raise AudioIntegrityError('恢复音轨的包时间戳不完整，未开始转写。') from None
-            final_slack=strategy.get('final_duration_slack_ticks',0) if count+1==strategy['sample_count'] else 0
-            if index!=strategy['stream_index'] or pts!=dts or abs(duration-strategy['sample_delta_ticks'])>final_slack or size<=0:
-                raise AudioIntegrityError('恢复音轨包身份或时间步长不一致，未开始转写。')
-            if first is None:first=pts
-            if previous_end is not None and pts!=previous_end:raise AudioIntegrityError('恢复音轨存在时间轴间隙或重排，未开始转写。')
-            previous_end=last_end=pts+duration;count+=1;payload+=size
-            if count>strategy['sample_count']:raise AudioIntegrityError('恢复音轨包数量超过样本表。')
+    for line in source:
+        fields=dict(item.split('=',1) for item in line.strip().split('|') if '=' in item)
+        if 'stream_index' not in fields:continue
+        try:index,pts,dts,duration,size=[int(fields[k]) for k in ('stream_index','pts','dts','duration','size')]
+        except (KeyError,ValueError):raise AudioIntegrityError('恢复音轨的包时间戳不完整，未开始转写。') from None
+        final_slack=strategy.get('final_duration_slack_ticks',0) if count+1==strategy['sample_count'] else 0
+        if index!=strategy['stream_index'] or pts!=dts or abs(duration-strategy['sample_delta_ticks'])>final_slack or size<=0:
+            raise AudioIntegrityError('恢复音轨包身份或时间步长不一致，未开始转写。')
+        if first is None:first=pts
+        if previous_end is not None and pts!=previous_end:raise AudioIntegrityError('恢复音轨存在时间轴间隙或重排，未开始转写。')
+        previous_end=last_end=pts+duration;count+=1;payload+=size
+        if count>strategy['sample_count']:raise AudioIntegrityError('恢复音轨包数量超过样本表。')
     if first!=0 or count!=strategy['sample_count'] or abs((last_end or 0)-strategy['raw_ticks'])>strategy.get('final_duration_slack_ticks',0):
         raise AudioIntegrityError('恢复音轨首尾或包数量不完整，未开始转写。')
     return {'count':count,'first_pts':first,'last_end_ticks':last_end,'payload_bytes':payload,'continuous':True}
@@ -177,9 +180,9 @@ def prepare_audio(folder,source,media,run,binary,reuse=False):
     else:
         packet_validation=None
         if policy['recovered']:
-            packet_log=run([binary('ffprobe'),'-v','error',*policy['input_args'],'-select_streams','a:0','-show_packets',
-                '-show_entries','packet=stream_index,pts,dts,duration,size','-of','compact=p=0:nk=0',str(source)],'checking_audio_integrity',180)
-            packet_validation=validate_recovery_packets(packet_log,policy)
+            packet_validation=run([binary('ffprobe'),'-v','error',*policy['input_args'],'-select_streams','a:0','-show_packets',
+                '-show_entries','packet=stream_index,pts,dts,duration,size','-of','compact=p=0:nk=0',str(source)],
+                'checking_audio_integrity',180,stdout_consumer=lambda lines:validate_recovery_packets(lines,policy))
             run([binary('ffmpeg'),'-v','error','-nostdin','-y',*policy['input_args'],'-i',str(source),
                  '-map','0:v:0','-map','0:a:0','-c','copy','-copyts','-start_at_zero','-avoid_negative_ts','disabled',
                  '-movflags','+faststart',str(playback)],'recovering_media',300)
@@ -191,13 +194,15 @@ def prepare_audio(folder,source,media,run,binary,reuse=False):
             if clean['recovered'] or abs(float(recovered_audio.get('start_time','nan')))>1e-6 or abs(float(recovered_video.get('start_time','nan')))>1e-6 or abs(float(recovered_audio.get('duration',0))-policy['expected_duration_s'])>.1:
                 raise AudioIntegrityError('恢复播放副本首尾时间轴未通过校验，未开始转写。')
             # Default demux of the playable copy must expose every original audio packet.
-            playback_packets=run([binary('ffprobe'),'-v','error','-select_streams','a:0','-show_packets',
-                '-show_entries','packet=stream_index,pts,dts,duration,size','-of','compact=p=0:nk=0',str(playback)],'checking_playback_integrity',180)
+            playback_timing=next(t['stts'] for t in inspect_mp4(playback)['tracks'] if t['handler']=='soun')
             playback_strategy=dict(policy['strategy']);playback_strategy.update(stream_index=recovered_audio['index'],
-                timescale=int(recovered_audio['time_base'].split('/')[1]),raw_ticks=next(t for t in inspect_mp4(playback)['tracks'] if t['handler']=='soun')['stts']['ticks'],
-                sample_delta_ticks=next(t for t in inspect_mp4(playback)['tracks'] if t['handler']=='soun')['stts']['deltas'][0],
+                timescale=int(recovered_audio['time_base'].split('/')[1]),raw_ticks=playback_timing['ticks'],
+                sample_delta_ticks=playback_timing['deltas'][0],
                 final_duration_slack_ticks=round(int(recovered_audio['time_base'].split('/')[1])*.002))
-            playback_check=validate_recovery_packets(playback_packets,{'strategy':playback_strategy})
+            playback_check=run([binary('ffprobe'),'-v','error','-select_streams','a:0','-show_packets',
+                '-show_entries','packet=stream_index,pts,dts,duration,size','-of','compact=p=0:nk=0',str(playback)],
+                'checking_playback_integrity',180,
+                stdout_consumer=lambda lines:validate_recovery_packets(lines,{'strategy':playback_strategy}))
             if playback_check['payload_bytes']!=packet_validation['payload_bytes']:raise AudioIntegrityError('恢复播放副本音频数据量不一致，未开始转写。')
             packet_validation['playback_packets']=playback_check
         input_media=playback if policy['recovered'] else source

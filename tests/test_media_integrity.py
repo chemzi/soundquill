@@ -1,4 +1,5 @@
 import copy,hashlib,json,struct,wave
+from pathlib import Path
 import pytest
 from backend.media_integrity import AudioIntegrityError,choose_policy,validate_recovery_packets,preparation_paths,validate_wave,reusable_preparation,inspect_mp4,inspect_policy,prepare_audio,playback_media
 from backend.asr_checkpoint import ChunkStore,encode,file_sha,atomic_json
@@ -39,6 +40,72 @@ def test_packet_count_and_continuity_must_match(tmp_path):
     path.write_text(path.read_text().replace('pts=10240','pts=10241'))
     with pytest.raises(AudioIntegrityError):validate_recovery_packets(path,{'strategy':strategy})
 
+def test_streamed_packet_validation_accepts_compact_side_data_and_enforces_final_slack():
+    policy={'strategy':{'stream_index':1,'sample_count':2,'sample_delta_ticks':10240,
+                        'raw_ticks':20480,'final_duration_slack_ticks':2}}
+    first='stream_index=1|pts=0|dts=0|duration=10240|size=20|side_data_type=Skip Samples\n'
+    second='stream_index=1|pts=10240|dts=10240|duration=10239|size=21\n'
+    assert validate_recovery_packets(iter([first,'\n',second]),policy)=={
+        'count':2,'first_pts':0,'last_end_ticks':20479,'payload_bytes':41,'continuous':True}
+    with pytest.raises(AudioIntegrityError):
+        validate_recovery_packets(iter([first,second.replace('10239','10237')]),policy)
+
+def test_recovered_preparation_streams_both_scans_and_binds_receipt(tmp_path,monkeypatch):
+    from backend import media_integrity
+
+    count=12000
+    delta=1024
+    duration=count*delta/44100
+    source=tmp_path/'input.mp4'
+    source.write_bytes(b'synthetic media')
+    strategy={'mode':'mp4-audio-duration-wrap32-zero-origin-v1','stream_index':1,
+              'sample_count':count,'sample_delta_ticks':delta,'raw_ticks':count*delta}
+    policy={'strategy':strategy,'recovered':True,'expected_duration_s':duration,
+            'input_args':['-ignore_editlist','1']}
+    streams=[{'index':0,'codec_type':'video','start_time':'0'},
+             {'index':1,'codec_type':'audio','start_time':'0','time_base':'1/44100','duration':str(duration)}]
+    monkeypatch.setattr(media_integrity,'inspect_policy',
+                        lambda path,media:policy if path==source else {'recovered':False})
+    monkeypatch.setattr(media_integrity,'inspect_mp4',
+                        lambda path:{'tracks':[{'handler':'soun','stts':{'ticks':count*delta,'deltas':[delta]}}]})
+    packet_stages=[]
+
+    def run(command,stage,timeout,*,stdout_consumer=None):
+        output=Path(command[-1])
+        if '-show_packets' in command:
+            assert stdout_consumer is not None
+            packet_stages.append(stage)
+            rows=(f'stream_index=1|pts={i*delta}|dts={i*delta}|duration={delta}|size=200\n'
+                  for i in range(count))
+            summary=stdout_consumer(rows)
+            (tmp_path/(stage+'.log')).write_text(json.dumps(summary))
+            return summary
+        if stage=='recovering_media':
+            output.write_bytes(b'synthetic recovered media')
+        elif stage=='checking_playback':
+            output=tmp_path/'checking_playback.log'
+            output.write_text(json.dumps({'streams':streams}))
+        elif stage=='extracting':
+            with wave.open(str(output),'wb') as wav:
+                wav.setparams((1,2,16000,0,'NONE',''))
+                wav.writeframes(b'\0\0'*round(duration*16000))
+        return output
+
+    audio,receipt,current,reused=prepare_audio(tmp_path,source,{'streams':streams},run,str)
+    value=json.loads(receipt.read_bytes())
+    assert packet_stages==['checking_audio_integrity','checking_playback_integrity']
+    for stage in packet_stages:
+        assert (tmp_path/(stage+'.log')).stat().st_size<256
+    assert value['packet_validation']['playback_packets']=={
+        'count':count,'first_pts':0,'last_end_ticks':count*delta,'payload_bytes':200*count,'continuous':True}
+    assert value['packet_validation']['payload_bytes']==200*count
+    assert value['source_sha256']==file_sha(source)
+    assert current['audio_sha256']==value['audio_sha256']==file_sha(audio)
+    assert value['playback_sha256']==file_sha(playback_media(tmp_path,'.mp4'))
+    bound={key:value[key] for key in ('source_sha256','strategy','audio_sha256','frames')}
+    assert value['prepared_identity']==hashlib.sha256(encode(bound)).hexdigest()
+    assert not reused and reusable_preparation(audio,receipt,file_sha(source),policy)
+
 def test_strategy_and_output_frames_isolate_audio_and_asr_caches(tmp_path):
     first={'mode':'default-v1'};second={'mode':'recovery-v1'}
     assert preparation_paths(tmp_path,'same',first)!=preparation_paths(tmp_path,'same',second)
@@ -72,6 +139,7 @@ def test_nonfragmented_unknown_duration_sentinel_is_rejected(tmp_path):
     with pytest.raises(AudioIntegrityError):inspect_mp4(path)
 
 def test_real_normal_fragmented_mp4_decodes_with_default_demux(tmp_path):
+    from backend import media_integrity
     import shutil,subprocess
     ffmpeg,ffprobe=shutil.which('ffmpeg'),shutil.which('ffprobe')
     if not ffmpeg or not ffprobe:pytest.skip('Requires existing FFmpeg installation')
@@ -80,6 +148,7 @@ def test_real_normal_fragmented_mp4_decodes_with_default_demux(tmp_path):
                     '-t','1','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-movflags','empty_moov+frag_keyframe+default_base_moof',str(source)],check=True,capture_output=True)
     media=json.loads(subprocess.check_output([ffprobe,'-v','error','-show_streams','-show_format','-of','json',str(source)]))
     policy=inspect_policy(source,media);assert not policy['recovered'] and policy['input_args']==[]
+    assert policy['strategy']['policy_code_sha256']==file_sha(media_integrity.__file__)
     commands=[]
     def run(command,stage,timeout):
         commands.append(command);log=tmp_path/(stage+'.log')
