@@ -291,7 +291,7 @@ try {
   await send('Page.navigate', {url:base});
   await until('light Chinese home and local library', () => dom(d => d.documentElement?.dataset.theme === 'light'
     && d.documentElement.lang === 'zh-CN' && d.querySelector('.intake-stage .drop')?.checkVisibility()
-    && d.querySelectorAll('.recent-file-main').length === 6, [], 'document'));
+    && d.querySelectorAll('.recent-file-main').length === 7, [], 'document'));
   const theme = '.sidebar-footer .icon-btn:not(.lang-toggle)';
   assert.ok(await shown(`${theme} svg.i`, 'document'));
   assert.ok(await shown('.settings-trigger svg.i', 'document'));
@@ -395,6 +395,19 @@ try {
     checks.push('Real SenseVoice CUDA upload, automatic full Reader, sentence playback, local Ask, and four Chromium downloads');
     await send('Page.navigate', {url:base});
   }
+
+  const longJobStart = performance.now();
+  await openProject('long-public-fixture.mp4');
+  await until('long historical job displays full source', () => dom(d => {
+    const source = d?.querySelector('[data-representation=full]');
+    return source?.checkVisibility() && source.innerText.includes('The synthetic observer');
+  }));
+  await openAsk(false);
+  await until('long historical job opens Ask without a paid service', () => shown(setup, 'document'));
+  await click(`${drawer} > header button`, 'document');
+  values.longHistory = {openAndAskMs:Math.round(performance.now() - longJobStart)};
+  assert.equal(await count('.workspace-main > .alert', 'document'), 0);
+  checks.push('Legacy 4.4-hour history opens visible full source and Ask through compact status reads');
 
   await openProject('河岸花园的四季观察.wav');
   await click('#host-files');

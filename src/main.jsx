@@ -90,7 +90,7 @@ function App(){
  function invalidateView(){viewEpoch.current++;setViewGeneration(viewEpoch.current);}
  const duration=Number(job?.duration??job?.transcript?.duration)||0;
  const [readingLayout,setReadingLayout]=useState(null);
- useEffect(()=>{let alive=true;setReadingLayout(null);if(job?.state!=='completed')return;const id=job.id,attempt=job.asr_attempt_id;request(`/api/jobs/${id}/subtitles`).then(value=>{if(alive&&jobIdentity.current===id&&jobAttempt.current===attempt)setReadingLayout(value);}).catch(()=>{if(alive)setReadingLayout({status:'unavailable',cues:[],warnings:['按句字幕暂不可用，原始字幕仍保留。']});});return()=>{alive=false;};},[job?.id,job?.asr_attempt_id,job?.state]);
+ useEffect(()=>{let alive=true;setReadingLayout(null);if(job?.state!=='completed'||job.historyPending)return;const id=job.id,attempt=job.asr_attempt_id;request(`/api/jobs/${id}/subtitles`).then(value=>{if(alive&&jobIdentity.current===id&&jobAttempt.current===attempt)setReadingLayout(value);}).catch(()=>{if(alive)setReadingLayout({status:'unavailable',cues:[],warnings:['按句字幕暂不可用，原始字幕仍保留。']});});return()=>{alive=false;};},[job?.id,job?.asr_attempt_id,job?.state,job?.historyPending]);
  const [session,setSession]=useState('');
  const [checking,setChecking]=useState(false);
  const healthEpoch=useRef(0);
@@ -101,7 +101,33 @@ function App(){
  useEffect(()=>{if(!active||!analysisDestination?.configured)return;request(`/api/jobs/${job.id}/analysis-workflow/ensure-opening`,{method:'POST'}).catch(e=>setError(e.message));},[job?.id,job?.asr_attempt_id,active,analysisDestination?.authorization_generation]);
  useEffect(()=>{const epoch=healthEpoch.current;request('/api/health').then(value=>{if(epoch===healthEpoch.current)setHealth(value);}).catch(e=>{if(epoch===healthEpoch.current)setHealth({ready:false,error:isTauri()?e.message:'本地服务尚未启动。请运行启动脚本。'});});request('/api/jobs').then(value=>{if(epoch===healthEpoch.current)setHistory(value);}).catch(e=>{if(isTauri()&&epoch===healthEpoch.current)setError(e.message);});},[]);
  useEffect(()=>{setLocalUrl('');if(!(file instanceof Blob))return;const url=URL.createObjectURL(file);setLocalUrl(url);return()=>URL.revokeObjectURL(url);},[file]);
- useEffect(()=>{if(!job||job.state==='failed'&&job.asr_recovery?.status==='checking')return;let mounted=true,timer,requestTimer,controller;const id=job.id,epoch=viewEpoch.current;async function refresh(){controller=new AbortController();requestTimer=setTimeout(()=>controller.abort(),2500);try{const value=await request(`/api/jobs/${id}`,{signal:controller.signal});if(mounted&&viewEpoch.current===epoch&&jobIdentity.current===id){setJob(value);if(active&&['completed','failed','cancelled'].includes(value.state))request('/api/jobs').then(setHistory);}}catch(e){if(mounted&&viewEpoch.current===epoch&&jobIdentity.current===id)setError(e.name==='AbortError'?'本地状态读取超时，请重新选择任务或检查本地服务。':e.message);}finally{clearTimeout(requestTimer);if(mounted&&viewEpoch.current===epoch&&(active||proxyPending))timer=setTimeout(refresh,700);}}refresh();return()=>{mounted=false;clearTimeout(timer);clearTimeout(requestTimer);controller?.abort();};},[job?.id,active,proxyPending,job?.asr_recovery?.status,viewGeneration]);
+ useEffect(()=>{
+  if(!job||job.state==='failed'&&job.asr_recovery?.status==='checking')return;
+  let mounted=true,timer,requestTimer,controller;
+  const id=job.id,epoch=viewEpoch.current;
+  const timeoutMessage='本地状态读取超时，请重新选择任务或检查本地服务。';
+  function current(){return mounted&&viewEpoch.current===epoch&&jobIdentity.current===id;}
+  async function refresh(){
+   controller=new AbortController();
+   requestTimer=setTimeout(()=>controller.abort(),15000);
+   try{
+    const value=await request(`/api/jobs/${id}`,{signal:controller.signal});
+    if(!current())return;
+    setJob(value);
+    setError(previous=>previous===timeoutMessage?'':previous);
+    if(active&&['completed','failed','cancelled'].includes(value.state)){
+     request('/api/jobs').then(setHistory).catch(e=>setFileNotice(e.message));
+    }
+   }catch(e){
+    if(current())setError(e.name==='AbortError'?timeoutMessage:e.message);
+   }finally{
+    clearTimeout(requestTimer);
+    if(current()&&(active||proxyPending))timer=setTimeout(refresh,700);
+   }
+  }
+  refresh();
+  return()=>{mounted=false;clearTimeout(timer);clearTimeout(requestTimer);controller?.abort();};
+ },[job?.id,active,proxyPending,job?.asr_recovery?.status,viewGeneration]);
  function newAnalysis(){
   if(active||busy||intakeLock.current)return;
   selectionEpoch.current++;setSourceFile(null);invalidateView();setJob(null);setFile(null);
@@ -305,7 +331,7 @@ function App(){
  };
  const selectHistory=item=>{
   if(active||busy||intakeLock.current)return;
-  selectionEpoch.current++;invalidateView();setJob(item);setFile(null);setSourceFile(null);
+  selectionEpoch.current++;invalidateView();setJob(item.state==='completed'?{...item,historyPending:true}:item);setFile(null);setSourceFile(null);
   setExperimentalCuts(false);setError('');setFileNotice('');setSaveStatus(null);setPanel(null);
  };
 
@@ -403,6 +429,7 @@ function App(){
      preferences={prefs} onPreferences={preferences.update} analysisConfigured={readyAi} onOpenSettings={openSettings} onCloseOverlay={closeOverlay}
      onFiles={toggleLibrary} onNewAnalysis={newAnalysis} onTools={openQuestions} onExport={download}
      onListen={target=>{if(target.projectId===jobIdentity.current&&target.attemptId===(jobAttempt.current??null))setPlayTarget({...target,play:true});}}/>
+    :job.historyPending?<p className="notice" role="status">{t('common.loading')}</p>
     :<section className="processing-document" aria-label={l('当前内容处理','Document processing')}>
      {documentOverview}
      {stableProgress?.text&&<section className="partial-source"><h2>{t('processing.partialPreview')}</h2><p className="plain-text">{stableProgress.text}</p></section>}

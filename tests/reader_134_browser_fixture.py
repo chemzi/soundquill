@@ -150,6 +150,12 @@ def seed_asr_recovery_job(module):
 
 
 def seed_projects(module):
+    from long_job_fixture import long_job
+    historical = long_job(uuid.uuid4().hex)
+    with module.db() as con:
+        con.execute('INSERT INTO jobs VALUES (?,?)',
+                    (historical['id'], json.dumps(historical, ensure_ascii=False)))
+
     cues = []
     sentences = []
     for index, topic in enumerate(TOPICS):

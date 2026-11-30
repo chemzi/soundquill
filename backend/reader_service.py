@@ -3,6 +3,7 @@ import copy, json, threading, time, uuid, sqlite3
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from fastapi import HTTPException
+from fastapi.responses import JSONResponse
 from .asr_checkpoint import atomic_json, read_json
 from .reader_contract import (
     LAYOUT_VERSION, LEGACY_PIPELINE_VERSION, OVERVIEW_TASK, PIPELINE_VERSION, PROMPT_VERSION, VERSION,
@@ -469,7 +470,7 @@ class ReaderService:
 def install_reader(app,analysis,media_available):
     service=ReaderService(analysis)
     @app.get('/api/jobs/{project}/reader')
-    def read(project:str):return dict(service.get(project),mediaAvailable=media_available(project))
+    def read(project:str):return JSONResponse(dict(service.get(project),mediaAvailable=media_available(project)))
     @app.post('/api/jobs/{project}/reader/start')
     def start(project:str,payload:dict):return service.start(project,payload)
     @app.post('/api/jobs/{project}/reader/ensure')

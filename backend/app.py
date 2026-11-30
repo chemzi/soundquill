@@ -21,7 +21,7 @@ from urllib.parse import quote
 from fastapi import FastAPI, File, UploadFile, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from .config import ROOT, DATA, ASR_WORKER, runtime_config, runtime_config_state, runtime_config_path, worker_config_snapshot, binary
 from .initialization import RuntimeSetupError
@@ -37,7 +37,7 @@ from .media_integrity import prepare_audio,playback_media,AudioIntegrityError
 from .audio_proxy import AudioProxyService
 from .asr_options import boundary_policy,worker_boundary_args
 from .file_records import native_source,copy_native_source,source_file_info
-from .project_reads import ProjectReads
+from .project_reads import ProjectReads, prepare_job_views
 
 audio_proxy_service = AudioProxyService(binary)
 
@@ -54,6 +54,7 @@ async def lifespan(app):
     reconcile_committed_asr_gates()
     # A stopped service cannot silently resume an earlier subprocess.
     with db() as con:
+        prepare_job_views(con)
         rows = con.execute('SELECT id,metadata FROM jobs').fetchall()
         for identifier, metadata in rows:
             job = json.loads(metadata)
@@ -1056,8 +1057,16 @@ def require_asr(provider):
 @app.get('/api/jobs')
 def history():
     with db() as con:
-        entries = [json.loads(row[0]) for row in con.execute('SELECT metadata FROM jobs ORDER BY rowid DESC LIMIT 50')]
-    return entries
+        rows = con.execute("""
+            SELECT COALESCE(summary, (SELECT metadata FROM jobs WHERE id=job_views.id))
+            FROM job_views ORDER BY job_rowid DESC LIMIT 50
+        """)
+        entries = []
+        for (metadata,) in rows:
+            entry = json.loads(metadata)
+            entry.pop('transcript', None)  # Compatibility with legacy nonstandard JSON.
+            entries.append(entry)
+    return JSONResponse(entries)
 
 def file_record_busy(public):
     """Do not remove a row while any owner or unresolved ASR gate needs it."""
@@ -1273,9 +1282,9 @@ def import_transcript(payload:dict):
 LIVE_ASR_STAGES=frozenset(('worker_entry','fingerprinting','fingerprint_ready','imports','imports_complete',
     'cuda_ready','model_loading','model_loaded','chunk_inference','chunk_completed','serializing','completed'))
 
-def lookup(identifier):
+def lookup(identifier, *, compact=False):
     with asr_gate_lock:
-        public=project_reads.lookup(identifier)
+        public=project_reads.lookup(identifier, compact=compact)
         job=jobs.get(identifier)
     if job:
         if public.get('state')=='running' and public.get('stage')=='transcribing' and public.get('asr_attempt_id'):
@@ -1294,14 +1303,17 @@ def lookup(identifier):
             except (OSError,ValueError): pass
     return public
 
-@app.get('/api/jobs/{identifier}')
-def get_job(identifier: str):
-    public=lookup(identifier)
+def get_job(identifier: str, *, compact=False):
+    public=lookup(identifier, compact=compact)
     recovery=asr_recovery_view(public)
     if recovery:public['asr_recovery']=recovery
     proxy=audio_proxy_service.snapshot(project_folder(public))
     if proxy:public['audio_proxy']=proxy
     return public
+
+@app.get('/api/jobs/{identifier}')
+def job_status(identifier: str):
+    return JSONResponse(get_job(identifier, compact=True))
 
 @app.post('/api/jobs/{identifier}/asr-recovery/clear')
 def clear_asr_recovery(identifier: str):
@@ -1482,7 +1494,7 @@ def reading_subtitles(identifier: str):
     job = lookup(identifier)
     if job['state'] != 'completed':
         raise HTTPException(409,'转写完成后才提供按句字幕。')
-    return subtitle_layout(job.get('transcript') or {})
+    return JSONResponse(subtitle_layout(job.get('transcript') or {}))
 
 @app.get('/api/jobs/{identifier}/media')
 def job_media(identifier: str):
