@@ -17,6 +17,11 @@ if '--reader-134' in sys.argv:
     def seed_processing():
         from reader_134_browser_fixture import seed_processing_job
         return seed_processing_job(module)
+
+    @module.app.post('/api/qa/asr-recovery')
+    def seed_asr_recovery():
+        from reader_134_browser_fixture import seed_asr_recovery_job
+        return seed_asr_recovery_job(module)
 if len(sys.argv)>3:
     from fastapi.staticfiles import StaticFiles
     module.app.router.routes[:]=[r for r in module.app.router.routes if getattr(r,'name',None)!='frontend']

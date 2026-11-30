@@ -243,6 +243,33 @@ class ObservedASR:
                         self.query.close(item['handle'])
                 self.closed = True
 
+def asr_process_may_be_alive(process, observer=None):
+    """Check only retained handles. A failed query cannot clear a live owner."""
+    try:
+        if process.poll() is None:
+            return True
+        scope = getattr(process, 'scope', None)
+        if scope is not None and not getattr(scope, 'closed', False) and scope.query()['active_processes'] != 0:
+            return True
+        observer = observer or getattr(process, '_soundquill_observer', None)
+        if observer is not None and not observer.closed:
+            with observer.lock:
+                states = observer.evidence()['objects']
+                return len(states) != len(observer.objects) or any(state['wait_result'] != 0 for state in states)
+    except OSError:
+        return True
+    return False
+
+
+def close_exited_asr_handles(process, observer=None):
+    scope = getattr(process, 'scope', None)
+    if scope is not None and not getattr(scope, 'closed', False):
+        process.close_owned()
+    observer = observer or getattr(process, '_soundquill_observer', None)
+    if observer is not None:
+        observer.close()
+
+
 def safe_tool_output(value):
     """Retain recognized tool errors; unrecognized output cannot leak secrets."""
     data = value or b''

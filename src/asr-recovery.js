@@ -1,4 +1,6 @@
 export function recoveryMessage(value){
+ if(value?.status==='user_cleared')return '安全锁已按你的确认解除。失败记录和检查点已保留。';
+ if(value?.status==='resolved_blocked'&&value.cleared_at)return '此任务的安全锁已按你的确认解除。其他安全锁仍阻止新转写。';
  if(value?.status==='resolved'&&value.scope_resolved===true&&value.can_start_new_task===true)return '本次转写仍失败；所属进程已确认退出，可以开始新任务。';
  if(value?.status==='resolved_blocked'&&value.scope_resolved===true)return '本次所属进程已确认退出；仍有未确认的安全门禁，新转写仍被阻止。';
  if(value?.status==='checking')return '转写未成功停止。正在核验所属进程是否退出；确认前不能开始新转写，检查点已保留。';

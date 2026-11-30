@@ -7,6 +7,10 @@ test('success text requires resolved proof state and global permission',()=>{
  assert.doesNotMatch(recoveryMessage({status:'resolved',scope_resolved:false,can_start_new_task:true}),/可以开始新任务/);
  assert.match(recoveryMessage({status:'resolved_blocked',scope_resolved:true}),/未确认的安全门禁/);
 });
+test('a manual clearance is acknowledged as user confirmation',()=>{
+ assert.match(recoveryMessage({status:'user_cleared'}),/按你的确认解除/);
+ assert.match(recoveryMessage({status:'resolved_blocked',cleared_at:'2026-11-30T07:00:00+00:00'}),/其他安全锁仍阻止/);
+});
 test('budget caps at thirty seconds and same attempt cannot renew it',()=>{
  const first=recoveryDeadline(null,'job:attempt',{poll_remaining_ms:999999},100);
  assert.equal(first.deadline,35100);

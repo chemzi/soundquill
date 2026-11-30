@@ -26,11 +26,24 @@ def smoke(payload):
         runtime = home/'runtime.json'
         runtime.write_text(json.dumps(dict(asr_python=sys.executable,nano_model=str(home),nano_code=str(home))),
                            encoding='utf-8')
+        blocked = dict(id='a'*32, asr_attempt_id='b'*32, state='failed', stage='failed', exports=[],
+                       name='Synthetic cancellation.wav', extension='.wav', provider='nano',
+                       error='Synthetic cancellation timed out', asr_exit_guard_pending=True, asr_exit_unconfirmed=True)
+        media = data/blocked['id']
+        media.mkdir()
+        (media/'input.wav').write_bytes(b'Synthetic retained input')
+        gates = data/'asr-gates'
+        gates.mkdir()
+        audit = gates/(blocked['asr_attempt_id']+'.json')
+        audit.write_text(json.dumps(dict(status='pending', reason='process_scope_unconfirmed',
+                                         job_id=blocked['id'], attempt_id=blocked['asr_attempt_id'])), encoding='utf-8')
         database = data/'soundquill.sqlite3'
         with closing(sqlite3.connect(database)) as connection, connection:
             connection.execute('CREATE TABLE analysis_settings(id INTEGER PRIMARY KEY,document TEXT NOT NULL)')
             connection.execute('INSERT INTO analysis_settings VALUES (1,?)',
                                (json.dumps(dict(input_budget_bytes=13000,max_output_bytes=65540,auto_start=False)),))
+            connection.execute('CREATE TABLE jobs (id TEXT PRIMARY KEY, metadata TEXT NOT NULL)')
+            connection.execute('INSERT INTO jobs VALUES (?,?)', (blocked['id'], json.dumps(blocked)))
         env = dict(os.environ,SOUNDQUILL_APP_HOME=str(home),SOUNDQUILL_DATA_DIR=str(data),
                    SOUNDQUILL_CONFIG_PATH=str(runtime),SOUNDQUILL_DIAGNOSTICS_DIR=str(home/'diagnostics'))
         with (home/'backend-stderr.txt').open('w+',encoding='utf-8') as stderr, subprocess.Popen(
@@ -53,12 +66,12 @@ def smoke(payload):
                 assert event['event']=='ready',event
                 headers = {}
 
-                def request(path,body=None,extra_headers=None):
+                def request(path,body=None,extra_headers=None,method=None):
                     raw = json.dumps(body,ensure_ascii=False).encode('utf-8') if body is not None else None
                     options = {**headers,**(extra_headers or {})}
                     if raw is not None:
                         options['Content-Type'] = 'application/json'
-                    with urlopen(Request(event['url']+path,data=raw,headers=options),timeout=10) as response:
+                    with urlopen(Request(event['url']+path,data=raw,headers=options,method=method),timeout=10) as response:
                         return response.read()
 
                 health = json.loads(request('/api/health'))
@@ -67,6 +80,16 @@ def smoke(payload):
                 session = json.loads(request('/api/session',{},{
                     'Origin':'http://127.0.0.1:8765','X-SoundQuill-Bootstrap':'1'}))
                 headers['X-SoundQuill-Session'] = session['capability']
+                job_path = '/api/jobs/'+blocked['id']
+                assert json.loads(request(job_path))['asr_recovery']['status']=='unconfirmed'
+                assert not json.loads(request(job_path+'/resume-info'))['available']
+                unlocked = json.loads(request(job_path+'/asr-recovery/clear', method='POST'))
+                assert unlocked['state']=='failed' and unlocked['error']==blocked['error']
+                assert unlocked['asr_recovery']['status']=='user_cleared'
+                assert json.loads(audit.read_text(encoding='utf-8'))['status']=='user_cleared'
+                assert json.loads(request(job_path+'/resume-info'))['available']
+                assert json.loads(request(job_path, method='DELETE'))['status']=='deleted'
+                assert (media/'input.wav').is_file()
                 cfg = json.loads(request('/api/settings/analysis'))
                 assert cfg['input_budget_bytes']==1048576 and cfg['max_output_bytes']==65540
                 assert cfg['auto_start'] is False and not cfg['configured']
@@ -103,7 +126,7 @@ def smoke(payload):
                         process.wait(timeout=5)
             assert process.returncode==0
     return dict(passed=True,version=version,service_ready=True,relocated=True,user_data_outside_install=True,
-                legacy_input_budget_migrated=True,synthetic_plain_import=True,reader_v2_source=True,
+                asr_manual_recovery=True,legacy_input_budget_migrated=True,synthetic_plain_import=True,reader_v2_source=True,
                 served_frontend_files_equal=len(files),inference=False,shutdown_exit_code=0)
 
 

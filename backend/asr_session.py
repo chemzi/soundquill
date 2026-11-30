@@ -6,6 +6,7 @@ import threading
 from pathlib import Path
 
 from .asr_checkpoint import atomic_json, read_json
+from .asr_process_observer import asr_process_may_be_alive, close_exited_asr_handles
 
 
 def runtime_key(config, provider):
@@ -135,6 +136,20 @@ class ASRSessionPool:
                 self._timer.cancel()
             if self._idle is not None:
                 self._retire(self._idle)
+
+    def clear_exited_retirement(self):
+        with self._lock:
+            if self._idle is not None:
+                if asr_process_may_be_alive(self._idle):
+                    return False
+                close_exited_asr_handles(self._idle)
+                self._idle.asr_command_pipe.close()
+                if self._timer:
+                    self._timer.cancel()
+                self._timer = None
+                self._idle = None
+            self.retirement_failed = False
+            return True
 
     def reopen(self):
         with self._lock:

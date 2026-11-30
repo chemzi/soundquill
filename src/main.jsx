@@ -82,10 +82,11 @@ function App(){
  const workflowValue=useWorkflow(job,request,authorizedFetch),analysisDestination=useAnalysisDestination(request);
  const [analysisMode,setAnalysisMode]=useState('manual');
  useEffect(()=>{setAnalysisMode('manual');setReaderRevision(null);},[job?.id,job?.asr_attempt_id]);
- const resumeLock=useRef(false),jobIdentity=useRef(null),jobAttempt=useRef(null),recoveryWatch=useRef(null),viewEpoch=useRef(0);
+ const resumeLock=useRef(false),clearLock=useRef(false),jobIdentity=useRef(null),jobAttempt=useRef(null),recoveryWatch=useRef(null),viewEpoch=useRef(0);
  jobIdentity.current=job?.id;
  jobAttempt.current=job?.asr_attempt_id;
  const [resumeInfo,setResumeInfo]=useState(null),[resuming,setResuming]=useState(false),[recoveryPaused,setRecoveryPaused]=useState(false),[viewGeneration,setViewGeneration]=useState(0);
+ const [clearing,setClearing]=useState(false);
  function invalidateView(){viewEpoch.current++;setViewGeneration(viewEpoch.current);}
  const duration=Number(job?.duration??job?.transcript?.duration)||0;
  const [readingLayout,setReadingLayout]=useState(null);
@@ -174,6 +175,18 @@ function App(){
  useEffect(()=>{setResumeInfo(null);if(!job||!['failed','cancelled'].includes(job.state))return;let mounted=true;const id=job.id,attempt=job.asr_attempt_id,epoch=viewEpoch.current;request(`/api/jobs/${id}/resume-info`).then(value=>{if(mounted&&viewEpoch.current===epoch&&jobIdentity.current===id&&jobAttempt.current===attempt)setResumeInfo(value);}).catch(()=>{});return()=>{mounted=false;};},[job?.id,job?.asr_attempt_id,job?.state,job?.asr_recovery?.status,job?.asr_recovery?.can_start_new_task,viewGeneration]);
  async function resume(){if(resumeLock.current||!job)return;invalidateView();const epoch=viewEpoch.current;resumeLock.current=true;setResuming(true);const id=job.id;try{const value=await request(`/api/jobs/${id}/resume`,{method:'POST'});if(viewEpoch.current===epoch&&jobIdentity.current===id){invalidateView();setJob(value);setError('');}request('/api/jobs').then(setHistory);}catch(e){if(viewEpoch.current===epoch&&jobIdentity.current===id)setError(e.message);}finally{resumeLock.current=false;setResuming(false);}}
  async function refreshRecovery(){const id=job.id,attempt=job.asr_attempt_id,epoch=viewEpoch.current;try{const value=await request(`/api/jobs/${id}`);if(viewEpoch.current===epoch&&jobIdentity.current===id&&jobAttempt.current===attempt&&value.asr_attempt_id===attempt)setJob(value);}catch(e){if(viewEpoch.current===epoch)setError(e.message);}}
+ async function clearAsrLock(){
+  if(clearLock.current||!job)return;
+  const {id,asr_attempt_id:attempt}=job,epoch=viewEpoch.current;
+  const current=()=>viewEpoch.current===epoch&&jobIdentity.current===id&&jobAttempt.current===attempt;
+  clearLock.current=true;setClearing(true);setError('');
+  try{
+   const value=await request(`/api/jobs/${id}/asr-recovery/clear`,{method:'POST'});
+   if(current()){invalidateView();setJob(value);}
+   await request('/api/jobs').then(setHistory).catch(error=>setFileNotice(error.message));
+  }catch(error){if(current())setError(error.message);}
+  finally{clearLock.current=false;setClearing(false);}
+ }
  async function cancelSummary(){try{setJob(await request(`/api/jobs/${job.id}/summary/cancel`,{method:'POST'}));}catch(e){setError(e.message);}}
  useEffect(()=>{if(!job||!['queued','running','cancelling'].includes(job.summary_status))return;const timer=setInterval(()=>request(`/api/jobs/${job.id}`).then(setJob).catch(e=>setError(e.message)),700);return()=>clearInterval(timer);},[job?.id,job?.summary_status]);
  function seek(target,{play=false}={}){if(!readerRevision){setError('完整来源仍在加载，请稍后定位。');return;}const segment=typeof target==='string'?segments.find(s=>s.segment_id===target):segments.find(s=>Number.isFinite(s.start)&&s.start<=target&&target<s.end);
@@ -273,7 +286,7 @@ function App(){
   {job.input_source?.kind==='media-subtitle'&&<p className="notice">{l('文字来源','Text source')} · {job.input_source.label} · {job.input_source.language} · {l('已跳过转写。字幕时间可回听核对。','Transcription skipped. Listen back to verify subtitle timing.')}</p>}
   {active&&<StageProgress label={stageLabel||l('正在处理','Processing')} completed={job.progress?.completed_chunks} total={job.progress?.total_chunks} stopping={job.state==='cancelling'}/>}
   <AudioProxyStatus value={job.audio_proxy} onCancel={!active?cancel:undefined}/>
-  <ASRRecoveryStatus job={job} paused={recoveryPaused} onRefresh={refreshRecovery}/>
+  <ASRRecoveryStatus job={job} paused={recoveryPaused} onRefresh={refreshRecovery} onClearLock={clearAsrLock} clearing={clearing}/>
   {resumeInfo?.available&&<div className="notice"><p>{resumeInfo.message}{resumeInfo.legacy_unrecoverable_chunks>0&&l(
    ` 旧版本有 ${resumeInfo.legacy_unrecoverable_chunks} 段未落盘，不能恢复文字。`,
    ` ${resumeInfo.legacy_unrecoverable_chunks} segments were never saved by the older version and cannot be recovered.`,

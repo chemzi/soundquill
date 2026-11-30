@@ -76,6 +76,7 @@ def test_tree_path_never_falls_back_or_equates_tool_success_with_exit(tmp_path,m
     o.wait_observed=lambda seconds:o.evidence()
     def tool(command,**kwargs):
         assert command==['taskkill','/PID','11','/T','/F']
+        assert kwargs['timeout']==15
         if exited:q.states[11]=q.item(11,100,True);q.states[22]=q.item(22,110,True)
         return SimpleNamespace(returncode=tool_code,stdout=b'',stderr=b'ERROR: Access denied' if tool_code else b'')
     monkeypatch.setattr(module.subprocess,'run',tool)

@@ -29,7 +29,7 @@ const values = {};
 const mediaResponses = new Map();
 const logs = {server: '', browser: ''};
 const waiting = new Map();
-let endpoint, session, socket, requestId = 0, serverReady = false, launchError;
+let endpoint, session, socket, requestId = 0, serverReady = false, launchError, confirmation;
 
 const server = spawn(python, ['-B', 'tests/reader_app_server.py', path.join(work, 'server'),
   port, path.resolve(dist), '--reader-134', '--unconfigured'], {windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
@@ -274,6 +274,8 @@ try {
       errors.push(params.args.map(arg => arg.value ?? arg.description).join(' '));
     } else if (method === 'Log.entryAdded' && params.entry.level === 'error') {
       errors.push(params.entry.text);
+    } else if (method === 'Page.javascriptDialogOpening') {
+      confirmation = params;
     } else if (method === 'Network.responseReceived' && params.type === 'Media') {
       const url = new URL(params.response.url);
       if (url.origin === base) mediaResponses.set(url.pathname, params.response.status);
@@ -725,6 +727,47 @@ try {
   await until('HTML5 drop selected a browser File', () => dom(d =>
     d.querySelector('.file-chip .file-name')?.textContent === 'browser-fallback.wav', [], 'document'));
   checks.push('Browser HTML5 drop still selects a local File without a desktop bridge');
+
+  const recovery = await evaluate(`(async () => {
+    const bootstrap = await fetch('/api/session',{method:'POST',headers:{'X-SoundQuill-Bootstrap':'1'}});
+    const {capability} = await bootstrap.json();
+    const response = await fetch('/api/qa/asr-recovery',{method:'POST',headers:{'X-SoundQuill-Session':capability}});
+    if (!response.ok) throw Error('ASR recovery fixture failed: ' + response.status);
+    return response.json();
+  })()`);
+  await send('Page.navigate', {url:base});
+  const recoveryFile = '.recent-file-main[title=' + JSON.stringify(recovery.name) + ']';
+  await until('failed transcription in local library', () => shown(recoveryFile, 'document'));
+  await click(recoveryFile, 'document');
+  const unlock = '.asr-recovery-actions button:nth-child(2)';
+  await until('explicit unlock action is visible', () => shown(unlock, 'document'));
+  assert.equal(await dom((d, button) => d.querySelector(button).textContent.trim(), [unlock], 'document'), '确认已停止并解除锁定');
+  for (const accept of [false, true]) {
+    confirmation = null;
+    const pointer = await pointerPoint(unlock, 'document');
+    const clicked = activatePointer(pointer);
+    await until('real browser confirmation', () => confirmation);
+    await send('Page.handleJavaScriptDialog', {accept});
+    await clicked;
+    assert.equal(confirmation.type, 'confirm');
+    assert.match(confirmation.message, /确认旧转写进程已停止并解除安全锁.*检查点会保留/);
+    if (!accept) assert.ok(await shown(unlock, 'document'));
+  }
+  await until('clear endpoint returned and refreshed resume actions', () => dom(d =>
+    d.querySelector('.asr-recovery [role=status]')?.textContent.includes('安全锁已按你的确认解除')
+    && [...d.querySelectorAll('.processing-document .notice button:enabled')].some(button => button.textContent.includes('复用音轨重新识别')), [], 'document'));
+  assert.equal(await count(unlock, 'document'), 0);
+  await noOverflow();
+  await click(`.recent-file-row:has(${recoveryFile}) .recent-file-more`, 'document');
+  const remove = '.file-context-menu [role=menuitem]:nth-last-child(2)';
+  await until('file menu has its final dimensions after the source check', () => shown('.file-context-menu .file-menu-note', 'document'));
+  await until('remove entry is enabled', () => shown(`${remove}:enabled`, 'document'));
+  assert.match(await dom((d, button) => d.querySelector(button).textContent, [remove], 'document'), /从列表移除/);
+  await click(remove, 'document');
+  await until('remove confirmation is visible', () => shown('.file-action-confirm .danger', 'document'));
+  await click('.file-action-confirm .danger', 'document');
+  await until('record removed by the actual DELETE endpoint', async () => !await shown(recoveryFile, 'document'));
+  checks.push('Explicit ASR unlock confirmation preserves the failure, refreshes the saved-audio action and permits removal through the library');
 
   const processing = await evaluate(`(async () => {
     const bootstrap = await fetch('/api/session',{method:'POST',headers:{'X-SoundQuill-Bootstrap':'1'}});

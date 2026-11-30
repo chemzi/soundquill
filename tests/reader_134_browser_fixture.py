@@ -131,6 +131,24 @@ def seed_processing_job(module):
     return module.save(job)
 
 
+def seed_asr_recovery_job(module):
+    identifier, attempt = uuid.uuid4().hex, uuid.uuid4().hex
+    folder = module.DATA / identifier
+    folder.mkdir()
+    for name in ('input.wav', 'audio.wav'):
+        (folder / name).write_bytes(b'Synthetic recovery fixture')
+    with module.asr_gate_lock:
+        module.unconfirmed_asr[identifier] = None
+        marker = dict(job_id=identifier, attempt_id=attempt, status='pending', reason='process_scope_unconfirmed')
+        module.atomic_json(module.DATA / 'asr-gates' / (attempt + '.json'), marker)
+        module.atomic_json(module.DATA / 'asr-exit-unconfirmed.json', marker)
+        job = module.save(dict(id=identifier, asr_attempt_id=attempt, name='转写解锁验收.wav', extension='.wav',
+                               provider='nano', state='failed', stage='failed', exports=[], warnings=[],
+                               error='合成取消失败记录', asr_exit_guard_pending=True, asr_exit_unconfirmed=True))
+    module.runtime_config_state = lambda: ({}, {})
+    return job
+
+
 def seed_projects(module):
     cues = []
     sentences = []

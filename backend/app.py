@@ -27,7 +27,7 @@ from .config import ROOT, DATA, ASR_WORKER, runtime_config, runtime_config_state
 from .initialization import RuntimeSetupError
 from .external_process import spawn
 from .process_diagnostics import record as record_process
-from .asr_process_observer import ObservedASR, safe_tool_output
+from .asr_process_observer import ObservedASR, asr_process_may_be_alive, close_exited_asr_handles, safe_tool_output
 from .windows_asr_job import SuspendedASRProcess, OwnershipUnavailable
 from .asr_session import ASRSessionPool, publish_session_progress, runtime_key, send_command, session_watch_stage
 from .asr_checkpoint import atomic_json, read_json, file_sha, durable_count, cancel_attempt, ProgressWatchdog
@@ -128,6 +128,25 @@ asr_gate_lock = threading.RLock()
 asr_shutdown_requested = threading.Event()
 asr_sessions = ASRSessionPool()
 ASR_FAILED_RECOVERY_SECONDS = 30
+ASR_ACTIVE_STATES = ('queued', 'running', 'cancelling')
+ASR_CLEAR_REASON = 'user_confirmed_process_stopped'
+ASR_CLEAR_BUSY = '当前仍有转写进程在运行，请先等待其退出后再解除锁定。'
+
+def asr_gate_markers():
+    markers = list((DATA / 'asr-gates').glob('*.json'))
+    legacy = DATA / 'asr-exit-unconfirmed.json'
+    if legacy.exists():
+        markers.append(legacy)
+    return markers
+
+def user_cleared_gate(marker):
+    return (isinstance(marker, dict) and marker.get('status') == 'user_cleared'
+            and marker.get('reason') == ASR_CLEAR_REASON and bool(marker.get('cleared_at'))
+            and isinstance(marker.get('job_id'), str) and isinstance(marker.get('attempt_id'), str)
+            and bool(re.fullmatch('[0-9a-f]{32}', marker['attempt_id'])))
+
+def resolved_gate(marker):
+    return user_cleared_gate(marker) or verified_gate(marker)
 
 def verified_gate(marker):
     """Only an immutable proof plus its committed attempt digest resolves audit."""
@@ -135,7 +154,10 @@ def verified_gate(marker):
     identifier=marker.get('job_id');attempt=marker.get('attempt_id');digest=marker.get('proof_sha256')
     if not isinstance(attempt,str) or not re.fullmatch('[0-9a-f]{32}',attempt):return False
     try:
-        with db() as con:row=con.execute('SELECT metadata FROM jobs WHERE id=?',(identifier,)).fetchone()
+        with db() as con:
+            row=con.execute('SELECT metadata FROM jobs WHERE id=?',(identifier,)).fetchone()
+            if not row:
+                row=con.execute('SELECT metadata FROM deleted_asr_proofs WHERE id=?',(identifier,)).fetchone()
         if not row:return False
         public=json.loads(row[0])
         if public.get('asr_verified_attempts',{}).get(attempt)!=digest:return False
@@ -149,10 +171,7 @@ def verified_gate(marker):
 def reconcile_committed_asr_gates():
     """Replay only already-committed immutable proofs; never reopen old PIDs."""
     with asr_gate_lock:
-        markers=list((DATA/'asr-gates').glob('*.json'))
-        legacy=DATA/'asr-exit-unconfirmed.json'
-        if legacy.exists():markers.append(legacy)
-        for path in markers:
+        for path in asr_gate_markers():
             marker=read_json(path) or {}
             if not isinstance(marker,dict) or marker.get('status')!='pending':continue
             try:
@@ -187,10 +206,7 @@ def _asr_blocked():
     if asr_sessions.retirement_failed:return True
     if unconfirmed_asr:return True
     try:
-        markers=list((DATA/'asr-gates').glob('*.json'))
-        legacy=DATA/'asr-exit-unconfirmed.json'
-        if legacy.exists():markers.append(legacy)
-        if any(not verified_gate(read_json(path) or {}) for path in markers):return True
+        if any(not resolved_gate(read_json(path)) for path in asr_gate_markers()):return True
         with db() as con:
             rows=con.execute("SELECT id,json_extract(metadata,'$.asr_exit_unconfirmed') FROM jobs WHERE json_extract(metadata,'$.asr_exit_guard_pending')=1 OR json_extract(metadata,'$.asr_exit_unconfirmed')=1").fetchall()
         for identifier,unconfirmed in rows:
@@ -216,7 +232,7 @@ def retain_unconfirmed_asr(job, observer):
             atomic_json(directory/(observer.attempt_id+'.json'),marker)
             legacy=DATA/'asr-exit-unconfirmed.json'
             previous=read_json(legacy) if legacy.exists() else None
-            if not legacy.exists() or isinstance(previous,dict) and (previous.get('attempt_id')==observer.attempt_id or verified_gate(previous)):
+            if not legacy.exists() or isinstance(previous,dict) and (previous.get('attempt_id')==observer.attempt_id or resolved_gate(previous)):
                 atomic_json(legacy,marker)
         except OSError:
             job['asr_gate_marker_write_failed']=True
@@ -426,9 +442,8 @@ def asr_cancel_error(process, timeout=False):
 def asr_recovery_view(public):
     """Response-only state: never observes processes or changes any safety gate."""
     attempt=public.get('asr_attempt_id')
-    if public.get('state')!='failed' or not attempt:return None
-    if not isinstance(attempt,str) or not re.fullmatch('[0-9a-f]{32}',attempt):
-        return {'status':'unconfirmed','scope_resolved':False,'can_start_new_task':False,'poll_remaining_ms':0}
+    if public.get('state')!='failed' or not (attempt or public.get('asr_exit_unconfirmed') or
+            public.get('asr_exit_guard_pending') or public.get('asr_recovery_cleared_at')):return None
     with asr_gate_lock:
         try:
             with db() as con:row=con.execute('SELECT metadata FROM jobs WHERE id=?',(public.get('id'),)).fetchone()
@@ -436,6 +451,14 @@ def asr_recovery_view(public):
             if not isinstance(current,dict) or current.get('asr_attempt_id')!=attempt:
                 return {'status':'unconfirmed','scope_resolved':False,'can_start_new_task':False,'poll_remaining_ms':0}
         except (OSError,ValueError,TypeError,sqlite3.Error):
+            return {'status':'unconfirmed','scope_resolved':False,'can_start_new_task':False,'poll_remaining_ms':0}
+        cleared_at=public.get('asr_recovery_cleared_at')
+        if cleared_at and cleared_at==current.get('asr_recovery_cleared_at') and not any(
+            row.get(flag) for row in (public,current) for flag in ('asr_exit_guard_pending','asr_exit_unconfirmed')):
+            allowed=not _asr_blocked()
+            return {'status':'user_cleared' if allowed else 'resolved_blocked','scope_resolved':True,
+                'can_start_new_task':allowed,'cleared_at':cleared_at,'poll_remaining_ms':0}
+        if not isinstance(attempt,str) or not re.fullmatch('[0-9a-f]{32}',attempt):
             return {'status':'unconfirmed','scope_resolved':False,'can_start_new_task':False,'poll_remaining_ms':0}
         digest=public.get('asr_exit_proof_sha256')
         audit=read_json(DATA/'asr-gates'/(attempt+'.json')) or {}
@@ -455,7 +478,7 @@ def asr_recovery_view(public):
                 'can_start_new_task':allowed,'proof_sha256':digest,'poll_remaining_ms':0}
         owner=jobs.get(public.get('id'));observer=unconfirmed_asr.get(public.get('id'))
         managed=bool(owner and observer and owner.get('process') is getattr(observer,'process',None) and
-            owner.get('asr_attempt_id')==attempt and observer.attempt_id==attempt and not observer.closed and
+            isinstance(observer,ObservedASR) and owner.get('asr_attempt_id')==attempt and observer.attempt_id==attempt and not observer.closed and
             observer.cancel_started and getattr(observer.process,'scope',None) and not asr_shutdown_requested.is_set() and
             not getattr(observer,'failed_recovery_expired',False) and owner.get('thread') and owner['thread'].is_alive())
         remaining=max(0,min(30,getattr(observer,'failed_recovery_deadline',time.monotonic()+30)-time.monotonic())) if managed else 0
@@ -466,6 +489,7 @@ def db():
     con = sqlite3.connect(DATA/'soundquill.sqlite3')
     con.execute('CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, metadata TEXT NOT NULL)')
     con.execute('CREATE TABLE IF NOT EXISTS deleted_file_records (id TEXT PRIMARY KEY)')
+    con.execute('CREATE TABLE IF NOT EXISTS deleted_asr_proofs (id TEXT PRIMARY KEY, metadata TEXT NOT NULL)')
     return con
 
 def public_job(job):
@@ -557,7 +581,7 @@ def terminate_owned(process,tree=False):
                 try:
                     result = subprocess.run(['taskkill','/PID',str(process.pid),'/T','/F'],
                         stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        creationflags=subprocess.CREATE_NO_WINDOW, timeout=5)
+                        creationflags=subprocess.CREATE_NO_WINDOW, timeout=15)
                     if result.returncode!=0:observer.tool_failed=True
                     out_category, out_text, out_size = safe_tool_output(result.stdout)
                     err_category, err_text, err_size = safe_tool_output(result.stderr)
@@ -718,11 +742,11 @@ def publish_asr_session(job,process):
         observer.create_event_directory=False
         job['process']=None
         job['process_stage']=None
-    observer.event('session_attempt_published')
-    try:
-        asr_sessions.park(process)
-    except (OSError,RuntimeError):
-        observer.event('session_idle_exit_unconfirmed')
+        observer.event('session_attempt_published')
+        try:
+            asr_sessions.park(process)
+        except (OSError,RuntimeError):
+            observer.event('session_idle_exit_unconfirmed')
 
 
 def consume_stdout(process,consumer):
@@ -1089,6 +1113,9 @@ def delete_file_record(identifier:str):
         if busy:raise HTTPException(409,busy)
         with db() as con:
             con.execute('INSERT OR IGNORE INTO deleted_file_records VALUES (?)',(identifier,))
+            if public.get('asr_verified_attempts'):
+                proof_lookup = {key: public[key] for key in ('id', 'storage_root', 'asr_verified_attempts') if key in public}
+                con.execute('INSERT INTO deleted_asr_proofs VALUES (?,?)', (identifier, json.dumps(proof_lookup)))
             con.execute('DELETE FROM jobs WHERE id=?',(identifier,))
         jobs.pop(identifier,None)
         summary_runs.pop(identifier,None)
@@ -1099,8 +1126,9 @@ def enqueue_media_job(identifier,folder,name,extension,provider,policy,provenanc
                exports=[],error=None,warnings=[],folder=folder,storage_root=str(folder.parent),cancel_event=threading.Event(),lock=threading.Lock(),process=None,
                source_file=provenance)
     if policy!='fixed20':job['input_boundary_policy']=policy
-    jobs[identifier] = job
-    save(job)
+    with jobs_registry_lock, asr_gate_lock:
+        jobs[identifier] = job
+        save(job)
     job['thread'] = threading.Thread(target=process_job,args=(job,),daemon=True)
     job['thread'].start()
     return save(job)
@@ -1274,6 +1302,96 @@ def get_job(identifier: str):
     if proxy:public['audio_proxy']=proxy
     return public
 
+@app.post('/api/jobs/{identifier}/asr-recovery/clear')
+def clear_asr_recovery(identifier: str):
+    with jobs_registry_lock, asr_gate_lock:
+        public = lookup(identifier)
+        with db() as con:
+            rows = {job_id: json.loads(metadata) for job_id, metadata in con.execute('SELECT id, metadata FROM jobs')}
+        if (any(job['state'] in ASR_ACTIVE_STATES for job in jobs.values()) or
+                any(row['state'] in ASR_ACTIVE_STATES for row in rows.values())):
+            raise HTTPException(409, ASR_CLEAR_BUSY)
+        recovery = asr_recovery_view(public)
+        if recovery is None:
+            raise HTTPException(409, '此任务没有可手动解除的转写安全锁。')
+        retained = {}
+        for owner in unconfirmed_asr.values():
+            if isinstance(owner, ObservedASR):
+                retained[id(owner.process)] = (owner.process, owner)
+            elif owner is not None:
+                retained[id(owner)] = (owner, None)
+        for job in jobs.values():
+            process = job.get('process')
+            if process is not None and (job.get('process_stage') == 'transcribing' or
+                                        getattr(process, '_soundquill_observer', None) is not None):
+                retained.setdefault(id(process), (process, None))
+        if any(asr_process_may_be_alive(process, observer) for process, observer in retained.values()):
+            raise HTTPException(409, ASR_CLEAR_BUSY)
+        try:
+            if not asr_sessions.clear_exited_retirement():
+                raise HTTPException(409, ASR_CLEAR_BUSY)
+            if recovery['can_start_new_task']:
+                return get_job(identifier)
+            for process, observer in retained.values():
+                close_exited_asr_handles(process, observer)
+        except OSError as error:
+            raise HTTPException(409, '暂未能安全关闭旧转写进程句柄，请稍后重新确认。') from error
+
+        cleared_at = datetime.now(timezone.utc).isoformat()
+        fields = dict(asr_exit_guard_pending=False, asr_exit_unconfirmed=False,
+                      asr_recovery_cleared_at=cleared_at)
+        affected = {identifier, *unconfirmed_asr}
+        affected.update(job_id for job_id, row in rows.items()
+                        if row.get('asr_exit_guard_pending') or row.get('asr_exit_unconfirmed'))
+        attempt_jobs = {row['asr_attempt_id']: job_id for job_id, row in rows.items()
+                        if isinstance(row.get('asr_attempt_id'), str)}
+        markers = {}
+        for path in asr_gate_markers():
+            marker = read_json(path)
+            attempt = marker.get('attempt_id') if isinstance(marker, dict) else None
+            if not isinstance(attempt, str) or not re.fullmatch('[0-9a-f]{32}', attempt):
+                continue
+            if (path.name == 'asr-exit-unconfirmed.json' and 'status' not in marker and 'job_id' not in marker
+                    and marker.get('reason') == 'process_scope_unconfirmed' and attempt in attempt_jobs):
+                marker = {**marker, 'status': 'pending', 'job_id': attempt_jobs[attempt]}
+            if isinstance(marker.get('job_id'), str) and marker.get('status') in ('pending', 'verified', 'user_cleared'):
+                resolved = resolved_gate(marker)
+                markers[path] = (marker, resolved)
+                if not resolved:
+                    affected.add(marker['job_id'])
+        audits = {}
+        for path, (marker, resolved) in markers.items():
+            job_id = marker['job_id']
+            if not resolved or (job_id in affected and rows.get(job_id, {}).get('asr_attempt_id') == marker['attempt_id']):
+                audits[path] = marker
+        updated = affected.intersection(rows)
+        for job_id in updated:
+            attempt = rows[job_id].get('asr_attempt_id')
+            if isinstance(attempt, str) and re.fullmatch('[0-9a-f]{32}', attempt):
+                path = DATA / 'asr-gates' / (attempt + '.json')
+                if not path.exists():
+                    audits[path] = {'job_id': job_id, 'attempt_id': attempt}
+
+        try:
+            with db() as con:
+                for job_id in updated:
+                    con.execute('UPDATE jobs SET metadata=json_patch(metadata,?) WHERE id=?', (json.dumps(fields), job_id))
+                # Keep the DB guards and in-memory gate until the audits are written.
+                for path, marker in audits.items():
+                    if marker.get('status') == 'verified':
+                        marker = {**marker, 'previous_status': 'verified', 'previous_reason': marker.get('reason')}
+                    atomic_json(path, {**marker, 'status': 'user_cleared', 'cleared_at': cleared_at, 'reason': ASR_CLEAR_REASON})
+        except OSError as error:
+            raise HTTPException(503, '未能保存安全锁审计记录，请稍后重试。') from error
+
+        unconfirmed_asr.clear()
+        for job_id, job in jobs.items():
+            if job_id in updated:
+                job.update(fields)
+            if id(job.get('process')) in retained:
+                job.update(process=None, process_stage=None)
+        return get_job(identifier)
+
 @app.post('/api/jobs/{identifier}/cancel')
 def cancel(identifier: str):
     job = jobs.get(identifier)
@@ -1332,6 +1450,7 @@ def resume_job(identifier: str):
              'legacy_unrecoverable_chunks':info['legacy_unrecoverable_chunks'],
              'cancel_event':threading.Event(),'lock':threading.Lock(),'process':None}
         job.pop('progress',None)
+        job.pop('asr_recovery_cleared_at',None)
         jobs[identifier]=job;save(job)
         job['thread']=threading.Thread(target=process_job,args=(job,),daemon=True);job['thread'].start()
         return save(job)

@@ -1241,7 +1241,7 @@ body {
   color:var(--green)
 }
 /* Failed history stays readable separately from the current safety state. */
-.asr-recovery p{margin:0 0 10px}.asr-recovery details{margin-top:8px}.asr-recovery summary{cursor:pointer;font-size:13px}.asr-recovery pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit;font-size:13px;line-height:1.65;margin:10px 0}.asr-recovery .select{margin-top:10px}
+.asr-recovery p{margin:0 0 10px}.asr-recovery details{margin-top:8px}.asr-recovery summary{cursor:pointer;font-size:13px}.asr-recovery pre{white-space:pre-wrap;overflow-wrap:anywhere;font-family:inherit;font-size:13px;line-height:1.65;margin:10px 0}.asr-recovery-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 
 /* Trial first-run paths stay readable in the narrow settings column. */
 .sidebar-settings .notice label{display:block;margin:8px 0}.sidebar-settings .notice input[type=text]{box-sizing:border-box;max-width:100%;width:100%;margin-top:4px}
