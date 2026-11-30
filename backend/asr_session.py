@@ -5,6 +5,8 @@ import os
 import threading
 from pathlib import Path
 
+from .asr_checkpoint import atomic_json, read_json
+
 
 def runtime_key(config, provider):
     def identity(path):
@@ -25,6 +27,30 @@ def send_command(process, args):
     stream = process.asr_command_pipe
     stream.write(json.dumps(args, ensure_ascii=True).encode('ascii') + b'\n')
     stream.flush()
+
+
+def publish_session_progress(output, job_root, attempt, previous):
+    primary = read_json(output.with_name('worker-progress.json'))
+    if not primary or primary.get('attempt_id') != attempt:
+        return previous
+    primary.pop('primary_growth_allowance_mib', None)
+    if primary.pop('secondary_active', False):
+        secondary = read_json(output.parent/'secondary'/'worker-progress.json')
+        if (secondary and secondary.get('attempt_id') == attempt and
+                secondary.get('checkpoint_signature') == primary['checkpoint_signature']):
+            primary['completed_chunks'] += secondary['completed_chunks']
+    if primary != previous:
+        atomic_json(job_root/'asr_progress.json', primary)
+    return primary
+
+
+def session_watch_stage(output, job_root, attempt):
+    primary = read_json(job_root/'asr_stage.json')
+    if primary and primary.get('stage') == 'waiting_secondary' and primary.get('attempt_id') == attempt:
+        secondary = read_json(output.parent/'secondary'/'asr_stage.json')
+        if secondary and secondary.get('attempt_id') == attempt:
+            return secondary
+    return primary
 
 
 def retire_session(process):

@@ -76,12 +76,16 @@ def cancel_attempt(folder, attempt_id):
         atomic_json(Path(folder) / 'asr_cancel.json', {'attempt_id': attempt_id})
 
 class ChunkStore:
-    def __init__(self, folder, descriptor):
+    def __init__(self, folder, descriptor, *, attach_signature=None):
         self.descriptor = descriptor
         self.signature = hashlib.sha256(encode({'version': VERSION, **descriptor})).hexdigest()
         self.root = Path(folder) / 'asr-checkpoints' / self.signature
         manifest = {'version': VERSION, 'signature': self.signature, 'descriptor': descriptor}
         existing = read_json(self.root / 'manifest.json')
+        if attach_signature is not None:
+            if attach_signature != self.signature or existing != manifest:
+                raise ValueError('分片与当前转写检查点不匹配。')
+            return
         if existing is not None and existing != manifest:
             raise ValueError('转写检查点来源或模型配置不匹配。旧文件已保留。')
         if existing is None:
@@ -140,16 +144,18 @@ class ProgressWatchdog:
         self.phase = 'starting_worker'
         self.completed = 0
         self.chunk_index = None
+        self.worker_pid = None
         self.startup_seconds, self.chunk_seconds = startup_seconds, chunk_seconds
 
     def observe(self, now, stage=None, progress=None):
         changed = False
         if isinstance(stage, dict) and stage.get('attempt_id') == self.attempt_id:
-            phase, index = stage.get('stage'), stage.get('chunk_index')
+            phase, index, pid = stage.get('stage'), stage.get('chunk_index'), stage.get('pid')
             if phase in ('worker_entry', 'fingerprinting', 'imports', 'imports_complete', 'cuda_ready',
-                         'model_loading', 'model_loaded', 'chunk_inference', 'chunk_completed', 'serializing', 'completed'):
-                if phase != self.phase or (phase == 'chunk_inference' and index != self.chunk_index):
-                    self.phase, self.chunk_index = phase, index
+                         'model_loading', 'model_loaded', 'chunk_inference', 'chunk_completed',
+                         'waiting_secondary', 'serializing', 'completed'):
+                if phase != self.phase or pid != self.worker_pid or (phase == 'chunk_inference' and index != self.chunk_index):
+                    self.phase, self.chunk_index, self.worker_pid = phase, index, pid
                     changed = True
         if isinstance(progress, dict) and progress.get('attempt_id') == self.attempt_id:
             completed = progress.get('completed_chunks')

@@ -120,11 +120,11 @@ def test_worker_preserves_actual_repeated_words_and_numeric_tokens_without_text_
     assert all(c['output'][0]['text']==text for c in value['chunks'])
     assert ''.join(c['output'][0]['text'] for c in value['chunks'])==text*3
 
-def test_gpu_gate_and_provider_scope_are_not_relaxed(tmp_path,monkeypatch):
+def test_nano_2200_mib_gpu_gate_and_pause_provider_scope(tmp_path,monkeypatch):
     calls,controls,run=runtime(tmp_path,monkeypatch)
     with pytest.raises(ValueError,match='不自动换模型'):run('a',provider='sensevoice')
     import torch
-    torch.cuda.mem_get_info=lambda:(3499*1048576,8192*1048576)
+    torch.cuda.mem_get_info=lambda:(2199*1048576,8192*1048576)
     with pytest.raises(RuntimeError,match='可用显存不足'):run('b')
     assert not calls and controls['loads']==0
 

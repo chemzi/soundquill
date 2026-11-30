@@ -33,9 +33,11 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import wave
 
 from asr_checkpoint import atomic_json
+from windows_asr_job import SuspendedASRProcess
 
 session = argparse.ArgumentParser()
 session.add_argument('--session', action='store_true', required=True)
@@ -57,13 +59,23 @@ for line in sys.stdin.buffer:
     atomic_json(root/'asr_stage.json', dict(identity, stage='chunk_inference'))
     with wave.open(args.audio, 'rb') as audio:
         if audio.readframes(1) == b'\x01\x00':
-            with subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(20)'],
-                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL,
-                                  creationflags=subprocess.CREATE_NO_WINDOW) as child:
-                atomic_json(root/'stub-descendant.json', {'pid': child.pid})
-                child.wait()
-    atomic_json(root/'asr_progress.json', dict(identity, completed_chunks=1, total_chunks=1))
+            with open(os.devnull, 'wb') as sink:
+                child = SuspendedASRProcess([sys.executable, '-c', 'import time; time.sleep(20)'],
+                    stdin=subprocess.DEVNULL, stdout=sink, stderr=subprocess.STDOUT,
+                    env=os.environ.copy(), creationflags=subprocess.CREATE_NO_WINDOW, persistent=True)
+            child.resume_owned()
+            atomic_json(root/'stub-descendant.json', {'pid': child.pid, 'scope': child.scope.query()})
+            child.wait()
+            child.close_owned()
+    progress = output.with_name('worker-progress.json') if args.provider == 'nano' else root/'asr_progress.json'
+    if os.environ.get('SOUNDQUILL_TEST_PROGRESS_RACE') == '1':
+        atomic_json(progress, dict(identity, completed_chunks=0, total_chunks=1))
+        deadline = time.monotonic() + 5
+        while not output.with_name('publish-final-progress').exists():
+            if time.monotonic() > deadline:
+                raise TimeoutError('test did not release final progress')
+            time.sleep(.02)
+    atomic_json(progress, dict(identity, completed_chunks=1, total_chunks=1))
     atomic_json(output, {
         'attempt_id': args.attempt_id, 'engine': {'provider': args.provider},
         'chunks': [{'offset': 0, 'duration': 1, 'output': [{'text': 'Synthetic sample.'}]}],
@@ -103,6 +115,7 @@ def isolated_backend(tmp_path, monkeypatch):
     worker = tmp_path/'worker.py'
     worker.write_text(WORKER, encoding='utf-8')
     shutil.copyfile(Path(module.__file__).with_name('asr_checkpoint.py'), tmp_path/'asr_checkpoint.py')
+    shutil.copyfile(Path(module.__file__).with_name('windows_asr_job.py'), tmp_path/'windows_asr_job.py')
     monkeypatch.setattr(module, 'ASR_WORKER', worker)
     runtime = tmp_path/'runtime.json'
     model = tmp_path/'model'
@@ -222,11 +235,33 @@ def test_short_idle_timeout_confirms_scope_exit_and_new_process(isolated_backend
     record_property('idle_timeout_s', '.1')
 
 
+def test_nano_ready_ack_flushes_final_progress(isolated_backend, monkeypatch):
+    module, _, _ = isolated_backend
+    monkeypatch.setenv('SOUNDQUILL_TEST_PROGRESS_RACE', '1')
+    publish = module.publish_session_progress
+    released = False
+
+    def finish_between_progress_and_ready(output, job_root, attempt, previous):
+        nonlocal released
+        snapshot = publish(output, job_root, attempt, previous)
+        if not released and snapshot and snapshot['completed_chunks'] == 0:
+            output.with_name('publish-final-progress').touch()
+            until(output.with_name('session-result.json').is_file, 'final worker acknowledgement')
+            released = True
+        return snapshot
+
+    monkeypatch.setattr(module, 'publish_session_progress', finish_between_progress_and_ready)
+    job, _, _ = completed(module, 'final-progress', 'nano')
+    assert released
+    assert module.get_job(job['id'])['progress']['completed_chunks'] == 1
+
+
 def test_cancel_reused_worker_kills_owned_descendants_before_next_task(isolated_backend, record_property):
     module, _, _ = isolated_backend
     _, warm_pid, _ = completed(module, 'warm')
     active = start_job(module, 'slow', slow=True)
     child = until(lambda: read_json(active['folder']/'stub-descendant.json'), 'owned ASR descendant')
+    assert child['scope']['assigned_before_resume'] and child['scope']['kill_on_backend_exit']
     assert read_json(active['folder']/'asr_entry.json')['pid'] == warm_pid
     assert module.get_job(active['id'])['asr_stage'] == 'chunk_inference'
     query = WindowsQuery()

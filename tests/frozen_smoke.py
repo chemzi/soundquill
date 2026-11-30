@@ -90,7 +90,8 @@ def smoke(payload):
                     url = '/' if asset.name=='index.html' else '/'+asset.relative_to(dist).as_posix()
                     assert request(url)==asset.read_bytes(),url
                 assert not (local/'_internal/data').exists()
-                assert (local/'_internal/workers/asr_worker.py').is_file()
+                for module in ('asr_worker.py', 'asr_checkpoint.py', 'asr_pause_boundary.py', 'windows_asr_job.py'):
+                    assert (local/'_internal/workers'/module).read_bytes() == (ROOT/'backend'/module).read_bytes()
             finally:
                 if process.poll() is None:
                     try:

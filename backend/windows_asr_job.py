@@ -185,6 +185,12 @@ class SuspendedASRProcess:
         raise OSError('alternate_asr_termination_forbidden')
     kill=terminate
 
+    def terminate_suspended(self):
+        import _winapi
+        if not self.created_suspended or self.resume_requested:
+            raise OSError('owned_process_may_have_executed')
+        _winapi.TerminateProcess(self._handle, 1)
+
     def close_owned(self):
         if self.poll() is None:raise OSError('owned_process_still_alive')
         state=self.scope.query()

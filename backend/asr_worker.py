@@ -25,7 +25,7 @@ _trace_stream = None
 
 # Write before argparse, hashing, config validation or any heavy import.  The
 # parent supplies --output; record only time/PID, never argv or config content.
-if __name__ == '__main__':
+if __name__ == '__main__' and '--chunk-indices' not in sys.argv:
     try:
         _output = sys.argv[sys.argv.index('--output') + 1]
         _root = sys.argv[sys.argv.index('--job-root') + 1] if '--job-root' in sys.argv else os.path.dirname(_output)
@@ -48,6 +48,7 @@ import hashlib
 import json
 import random
 import socket
+import subprocess
 import traceback
 import uuid
 import wave
@@ -55,9 +56,11 @@ from dataclasses import dataclass
 from importlib.metadata import version, PackageNotFoundError
 from pathlib import Path
 try:
-    from .asr_checkpoint import ChunkStore, atomic_json, encode, file_sha, model_identity, read_json, require_active
+    from .asr_checkpoint import ChunkStore, ProgressWatchdog, atomic_json, encode, file_sha, model_identity, read_json, require_active
+    from .windows_asr_job import SuspendedASRProcess
 except ImportError:
-    from asr_checkpoint import ChunkStore, atomic_json, encode, file_sha, model_identity, read_json, require_active
+    from asr_checkpoint import ChunkStore, ProgressWatchdog, atomic_json, encode, file_sha, model_identity, read_json, require_active
+    from windows_asr_job import SuspendedASRProcess
 
 def blocked(*args, **kwargs):
     raise RuntimeError('SoundQuill offline worker: network/install disabled')
@@ -67,6 +70,11 @@ REVIEWED_ALIGNMENT = {
     'tools/utils.py':'9fcad8d56d46d51918ab92240cff890ae09de1bf4b93811580378cb7ffb05320',
     'ctc.py':'76b7ced0ac00596890210728968f933ef05c5aac5d2ca36c79dd953ca0ff943d',
 }
+
+MIB = 1024 * 1024
+NANO_MIN_FREE_MIB = 2200
+NANO_SECONDARY_FREE_MIB = 2800
+NANO_PRIMARY_PEAK_BUDGET_MIB = 2600
 
 def check_alignment_source(config):
     for relative,expected in REVIEWED_ALIGNMENT.items():
@@ -82,6 +90,7 @@ def task_parser():
     parser.add_argument('--job-root')
     parser.add_argument('--attempt-id')
     parser.add_argument('--input-receipt')
+    parser.add_argument('--chunk-indices', type=Path)
     parser.add_argument('--fingerprint-only',action='store_true')
     parser.add_argument('--input-boundary-policy',choices=['fixed20','pause-safe-v1'],default='fixed20')
     return parser
@@ -94,6 +103,7 @@ class LoadedModel:
     torch: object
     soundfile: object
     initial_rng: tuple | None = None
+    llm_dtype: str | None = None
 
     def reset_rng(self):
         import numpy
@@ -114,7 +124,33 @@ def configure_offline(cache):
     socket.create_connection = blocked
 
 
-def load_model(config, provider, model_path, identity, stage):
+def physical_free_mib(torch):
+    # On WDDM, cudaMemGetInfo can include memory outside the dedicated VRAM budget.
+    try:
+        uuid = str(torch.cuda.get_device_properties(0).uuid)
+        gpu = uuid if uuid.startswith('GPU-') else f'GPU-{uuid}'
+        free = subprocess.check_output(['nvidia-smi', '-i', gpu, '--query-gpu=memory.free',
+                                       '--format=csv,noheader,nounits'], timeout=5,
+                                      creationflags=subprocess.CREATE_NO_WINDOW, stderr=subprocess.DEVNULL)
+        return int(free)
+    except (AttributeError, OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def primary_growth_mib(torch):
+    return max(0, NANO_PRIMARY_PEAK_BUDGET_MIB - torch.cuda.memory_reserved() / MIB)
+
+
+def secondary_memory(torch):
+    cuda_free = torch.cuda.mem_get_info()[0] / MIB
+    physical_free = physical_free_mib(torch)
+    primary_growth = primary_growth_mib(torch)
+    available = max(0, min(cuda_free, physical_free) - primary_growth) if physical_free is not None else None
+    return dict(cuda_free_before_secondary_mib=cuda_free, physical_free_before_secondary_mib=physical_free,
+                primary_growth_allowance_mib=primary_growth, secondary_available_mib=available)
+
+
+def load_model(config, provider, model_path, identity, stage, *, primary_headroom=None):
     stage('imports')
     import torch
     import soundfile
@@ -124,17 +160,25 @@ def load_model(config, provider, model_path, identity, stage):
     stage('imports_complete')
     if not torch.cuda.is_available():
         raise RuntimeError('CUDA不可用；本版要求已验证的GPU环境，不自动切换到CPU。')
-    free, _ = torch.cuda.mem_get_info()
-    if free < (3500 if provider == 'nano' else 1600) * 1048576:
+    cuda_free = torch.cuda.mem_get_info()[0] / MIB
+    physical_free = physical_free_mib(torch) if provider == 'nano' and os.name == 'nt' else None
+    usable_free = min(cuda_free, physical_free) if physical_free is not None else cuda_free
+    if usable_free < (NANO_MIN_FREE_MIB if provider == 'nano' else 1600):
         raise RuntimeError('可用显存不足，请释放其他GPU应用后重试。')
+    if primary_headroom is not None:
+        if physical_free is None or usable_free - primary_headroom() < NANO_SECONDARY_FREE_MIB:
+            raise RuntimeError('第二路工作器可用显存下降，主工作器将继续转写。')
     stage('cuda_ready')
     options = dict(model=str(model_path), device='cuda:0', trust_remote_code=False, disable_update=True,
                    disable_pbar=True, ncpu=4, log_level='ERROR')
+    llm_dtype = None
     if provider == 'nano':
         sys.path.insert(0, config['nano_code'])
         import model  # Existing reviewed local implementation, not remote hub code.
         qwen = str(model_path / 'Qwen3-0.6B')
-        options['llm_conf'] = {'init_param_path': qwen, 'load_kwargs': {'local_files_only': True}}
+        llm_dtype = 'bf16' if torch.cuda.is_bf16_supported() else 'fp16'
+        options['llm_conf'] = {'init_param_path': qwen, 'llm_dtype': llm_dtype,
+                               'load_kwargs': {'local_files_only': True}}
         options['tokenizer_conf'] = {'init_param_path': qwen}
     started = time.perf_counter()
     torch.cuda.reset_peak_memory_stats()
@@ -144,7 +188,108 @@ def load_model(config, provider, model_path, identity, stage):
     if not str(engine.kwargs.get('device')).startswith('cuda'):
         raise RuntimeError('ASR没有使用预期CUDA设备。')
     torch.cuda.synchronize()
-    return LoadedModel(identity, engine, torch, soundfile), time.perf_counter() - started
+    return LoadedModel(identity, engine, torch, soundfile, llm_dtype=llm_dtype), time.perf_counter() - started
+
+
+def generate_chunk(model, provider, audio, rate, wav_path):
+    options = dict(cache={}, language='中文' if provider == 'nano' else 'zh',
+                   itn=True, use_itn=True, batch_size=1, disable_pbar=True)
+    if provider == 'nano':
+        options['llm_dtype'] = model.llm_dtype
+        from_numpy = getattr(model.torch, 'from_numpy', None)
+        if from_numpy is not None:
+            import numpy as np
+            try:
+                return model.engine.generate(input=[from_numpy(np.ascontiguousarray(audio, dtype=np.float32))],
+                                             **options), True
+            except (TypeError, NotImplementedError):
+                options['cache'] = {}
+    model.soundfile.write(str(wav_path), audio, rate, subtype='PCM_16')
+    return model.engine.generate(input=[str(wav_path)], **options), False
+
+
+def worker_limit():
+    try:
+        return max(1, min(2, int(os.environ.get('SOUNDQUILL_ASR_MAX_WORKERS', '2'))))
+    except ValueError:
+        return 2
+
+
+def close_secondary(process):
+    if process.scope.assigned:
+        if process.scope.query()['active_processes']:
+            process.scope.terminate_owned_group()
+    elif process.poll() is None:
+        process.terminate_suspended()
+    process.wait(timeout=5)
+    deadline = time.monotonic() + 5
+    while process.scope.query()['active_processes'] and time.monotonic() < deadline:
+        time.sleep(.05)
+    process.close_owned()  # Requires the kernel's zero-active-process observation.
+
+
+class SecondaryWorker:
+    def __init__(self, process, folder, attempt):
+        self.process, self.folder, self.attempt = process, folder, attempt
+        self.status = 'running'
+        self.engine = None
+        self.watchdog = ProgressWatchdog(time.monotonic(), attempt, startup_seconds=90, chunk_seconds=90)
+
+    def check(self):
+        if self.process is None:
+            return
+        code = self.process.poll()
+        if code is None:
+            try:
+                self.watchdog.observe(time.monotonic(), read_json(self.folder/'asr_stage.json'),
+                                      read_json(self.folder/'worker-progress.json'))
+                return
+            except TimeoutError:
+                self.status = 'timed_out'
+        else:
+            result = read_json(self.folder/'raw.json') if code == 0 else None
+            if isinstance(result, dict) and result.get('attempt_id') == self.attempt:
+                self.engine = result.get('engine')
+            self.status = 'completed' if self.engine else 'failed'
+        self.close()
+
+    def close(self):
+        if self.process is not None:
+            close_secondary(self.process)
+            self.process = None
+
+
+def start_secondary(args, job_root, attempt, output, signature, indices, primary_growth):
+    folder = output.parent/'secondary'
+    assignment = folder/'assignment.json'
+    command = [sys.executable, '-B', __file__, '--config', args.config, '--audio', args.audio,
+               '--output', str(folder/'raw.json'), '--provider', args.provider, '--job-root', str(job_root),
+               '--attempt-id', attempt, '--input-boundary-policy', args.input_boundary_policy,
+               '--chunk-indices', str(assignment)]
+    if args.input_receipt:
+        command.extend(['--input-receipt', args.input_receipt])
+    require_active(job_root, attempt)
+    try:
+        atomic_json(assignment, {'attempt_id': attempt, 'signature': signature, 'indices': indices,
+                                 'primary_growth_allowance_mib': primary_growth})
+        with (folder/'transcribing.log').open('wb') as log:
+            # CreateProcess inherits the primary's outer JobScope. Attach to an
+            # independently terminable inner scope before resuming the child.
+            process = SuspendedASRProcess(command, stdout=log, stderr=subprocess.STDOUT,
+                                         stdin=subprocess.DEVNULL, env=os.environ.copy(),
+                                         creationflags=subprocess.CREATE_NO_WINDOW, persistent=True)
+    except OSError:
+        return None
+    try:
+        require_active(job_root, attempt)
+        process.resume_owned()
+    except InterruptedError:
+        close_secondary(process)
+        raise
+    except OSError:
+        close_secondary(process)
+        return None
+    return SecondaryWorker(process, folder, attempt)
 
 
 def run_task(args, loaded_model=None, session_cache=None):
@@ -154,21 +299,28 @@ def run_task(args, loaded_model=None, session_cache=None):
     if args.attempt_id is None:
         atomic_json(job_root/'asr_attempt.json',{'attempt_id':attempt_id})
     require_active(job_root,attempt_id)
+    output = Path(args.output)
+    output.parent.mkdir(parents=True,exist_ok=True)
+    shard = read_json(args.chunk_indices) if args.chunk_indices else None
+    is_secondary = args.chunk_indices is not None
+    if is_secondary and (not shard or shard.get('attempt_id') != attempt_id or args.provider != 'nano'):
+        raise ValueError('无效的转写分片。')
+    status_root = output.parent if is_secondary else job_root
+    owned_nano = session_cache is not None and os.name == 'nt' and args.provider == 'nano'
+    progress_path = output.parent/'worker-progress.json' if owned_nano or is_secondary else job_root/'asr_progress.json'
     if session_cache is not None:
         atomic_json(job_root/'asr_entry.json',{'stage':'python_entry','pid':os.getpid(),
                     'timestamp_unix_ms':int(time.time()*1000),'attempt_id':attempt_id})
     def stage(name,**fields):
         require_active(job_root,attempt_id)
         value={'stage':name,'pid':os.getpid(),'timestamp_unix_ms':int(time.time()*1000),'attempt_id':attempt_id,**fields}
-        atomic_json(job_root/'asr_stage.json',value)
-        with (job_root/'asr-stage-events.jsonl').open('a',encoding='utf-8') as target:
+        atomic_json(status_root/'asr_stage.json',value)
+        with (status_root/'asr-stage-events.jsonl').open('a',encoding='utf-8') as target:
             target.write(json.dumps(value)+'\n');target.flush();os.fsync(target.fileno())
     stage('worker_entry')
     config = json.loads(Path(args.config).read_text(encoding='utf-8-sig'))
     if args.provider == 'nano':
         check_alignment_source(config)
-    output = Path(args.output)
-    output.parent.mkdir(parents=True,exist_ok=True)
     stage('fingerprinting')
     with wave.open(args.audio,'rb') as source:
         rate,frames,channels=source.getframerate(),source.getnframes(),source.getnchannels()
@@ -218,23 +370,45 @@ def run_task(args, loaded_model=None, session_cache=None):
         descriptor['input_preparation']={key:receipt.get(key) for key in ('source_sha256','strategy','prepared_identity')}
     else:descriptor['input_preparation']={'mode':'legacy-unbound-v1'}
     previous=read_json(job_root/'asr_checkpoint_current.json')
-    store=ChunkStore(job_root,descriptor)
-    chunks=[store.load(i,w['begin_frame'],w['end_frame']-w['begin_frame'],rate) for i,w in enumerate(windows)]
-    resumed=sum(chunk is not None for chunk in chunks)
+    if is_secondary:
+        indices = shard['indices']
+        if not indices or sorted(set(indices)) != indices or any(type(i) is not int or not 0 <= i < total for i in indices):
+            raise ValueError('转写分片索引无效。')
+        store = ChunkStore(job_root, descriptor, attach_signature=shard['signature'])
+    else:
+        indices = range(total)
+        store = ChunkStore(job_root, descriptor)
+    def load_chunk(number):
+        window = windows[number]
+        return store.load(number, window['begin_frame'], window['end_frame']-window['begin_frame'], rate)
+    chunks = [None] * total
+    for number in indices:
+        chunks[number] = load_chunk(number)
+    pending = [number for number in indices if chunks[number] is None]
+    resumed = len(indices) - len(pending)
+    split = False
     def progress():
         completed=sum(chunk is not None for chunk in chunks)
-        atomic_json(job_root/'asr_progress.json',{'attempt_id':attempt_id,'completed_chunks':completed,
-                    'total_chunks':total,'resumed_chunks':resumed,'checkpoint_signature':store.signature,
-                    'checkpoint_configuration_changed':bool(previous and previous.get('signature')!=store.signature)})
+        value = {'attempt_id':attempt_id,'completed_chunks':completed,'total_chunks':total,
+                 'resumed_chunks':resumed,'checkpoint_signature':store.signature,
+                 'checkpoint_configuration_changed':bool(previous and previous.get('signature')!=store.signature)}
+        if owned_nano:
+            value['secondary_active'] = split
+            if split:
+                value['primary_growth_allowance_mib'] = primary_growth_mib(torch)
+        atomic_json(progress_path, value)
     progress()
     def publish(engine):
+        if is_secondary:
+            atomic_json(output, {'engine': engine, 'attempt_id': attempt_id})
+            return
         value={'chunks':chunks,'engine':engine,'attempt_id':attempt_id,'resumed_chunks':resumed}
         if pause_boundary:value.update(input_plan=windows,input_boundary=pause_boundary.SETTINGS)
         atomic_json(output,value)
     if args.fingerprint_only:
         stage('fingerprint_ready')
         return loaded_model, False
-    saved_engine=store.engine()
+    saved_engine=store.engine() if not is_secondary else None
     if resumed==total and saved_engine:
         stage('serializing')
         require_active(job_root,attempt_id)
@@ -245,7 +419,13 @@ def run_task(args, loaded_model=None, session_cache=None):
     if loaded_model is None:
         if session_cache is None:
             configure_offline(output.parent / 'cache')
-        loaded_model, load_s = load_model(config, args.provider, model_path, identity, stage)
+        def primary_headroom():
+            latest = read_json(output.parent.parent/'worker-progress.json')
+            if latest and latest.get('attempt_id') == attempt_id and latest.get('secondary_active'):
+                return latest['primary_growth_allowance_mib']
+            return shard['primary_growth_allowance_mib']
+        loaded_model, load_s = load_model(config, args.provider, model_path, identity, stage,
+                                         primary_headroom=primary_headroom if is_secondary else None)
         if session_cache is not None:
             import numpy
             torch = loaded_model.torch
@@ -256,25 +436,87 @@ def run_task(args, loaded_model=None, session_cache=None):
         loaded_model.reset_rng()
         loaded_model.torch.cuda.reset_peak_memory_stats()
         load_s = 0.0
-    engine, torch, sf = loaded_model.engine, loaded_model.torch, loaded_model.soundfile
+    torch, sf = loaded_model.torch, loaded_model.soundfile
     infer_started = time.perf_counter()
-    with sf.SoundFile(args.audio) as source:
-        for number,window in enumerate(windows):
-            if chunks[number] is not None:
-                continue
-            require_active(job_root,attempt_id)
-            begin=window['begin_frame'];count=window['end_frame']-begin
-            source.seek(begin);audio=source.read(count,dtype='float32')
-            chunk_path=output.parent/'asr_chunk.wav'
-            sf.write(str(chunk_path),audio,rate,subtype='PCM_16')
-            with torch.inference_mode():
-                stage('chunk_inference',chunk_index=number,total_chunks=total)
-                result=engine.generate(input=[str(chunk_path)],cache={},language='中文' if args.provider=='nano' else 'zh',
-                                       itn=True,use_itn=True,batch_size=1,disable_pbar=True)
-            torch.cuda.synchronize()
-            require_active(job_root,attempt_id)
-            chunks[number]=store.save(number,begin,count,rate,result)
-            progress();stage('chunk_completed',chunk_index=number,total_chunks=total)
+    tensor_input = False
+    secondary = None
+
+    def infer(numbers):
+        nonlocal tensor_input
+        with sf.SoundFile(args.audio) as source:
+            for number in numbers:
+                if chunks[number] is not None:
+                    continue
+                require_active(job_root, attempt_id)
+                if secondary:
+                    secondary.check()
+                window = windows[number]
+                begin, count = window['begin_frame'], window['end_frame'] - window['begin_frame']
+                source.seek(begin)
+                audio = source.read(count, dtype='float32')
+                with torch.inference_mode():
+                    stage('chunk_inference', chunk_index=number, total_chunks=total)
+                    result, used_tensor = generate_chunk(loaded_model, args.provider, audio, rate,
+                                                         output.parent/'asr_chunk.wav')
+                torch.cuda.synchronize()
+                require_active(job_root, attempt_id)
+                chunks[number] = store.save(number, begin, count, rate, result)
+                tensor_input |= used_tensor
+                progress()
+                stage('chunk_completed', chunk_index=number, total_chunks=total)
+
+    primary_indices = pending
+    secondary_indices = []
+    secondary_status = 'disabled'
+    admission = {}
+    if owned_nano and worker_limit() == 2:
+        secondary_status = 'too_few_chunks'
+        if len(pending) >= 4:
+            admission = secondary_memory(torch)
+            available = admission['secondary_available_mib']
+            secondary_status = 'memory_unavailable' if available is None else 'insufficient_memory'
+            if available is not None and available >= NANO_SECONDARY_FREE_MIB:
+                midpoint = (len(pending) + 1) // 2
+                secondary_indices = pending[midpoint:]
+                secondary = start_secondary(args, job_root, attempt_id, output, store.signature, secondary_indices,
+                                            admission['primary_growth_allowance_mib'])
+                secondary_status = 'launch_failed'
+                if secondary:
+                    primary_indices = pending[:midpoint]
+                    split = True
+
+    primary_oom = False
+    try:
+        if split:
+            progress()
+        try:
+            infer(primary_indices)
+        except Exception as error:
+            if not (secondary and secondary.process is not None and
+                    isinstance(error, getattr(torch.cuda, 'OutOfMemoryError', ()))):
+                raise
+            primary_oom = True
+        if secondary and secondary.process is not None and not primary_oom:
+            stage('waiting_secondary')
+            while secondary.process is not None:
+                require_active(job_root, attempt_id)
+                secondary.check()
+                if secondary.process is not None:
+                    time.sleep(.1)
+    finally:
+        if secondary:
+            secondary.close()
+
+    if secondary:
+        secondary_status = 'primary_oom' if primary_oom else secondary.status
+        for number in secondary_indices:
+            chunks[number] = load_chunk(number)
+        split = False
+        progress()
+        if primary_oom:
+            torch.cuda.empty_cache()
+        infer(pending)
+
     alignment_hashes = descriptor.get('alignment_code_sha256', {})
     metadata = {'provider': args.provider, 'model': 'FunAudioLLM/Fun-ASR-Nano-2512' if args.provider=='nano' else 'SenseVoiceSmall', 'revision': descriptor['model_revision'],
                 'funasr_version': __import__('funasr').__version__, 'torch_version': torch.__version__,
@@ -286,12 +528,21 @@ def run_task(args, loaded_model=None, session_cache=None):
                               'ctc_sha256':alignment_hashes['ctc.py']} if args.provider=='nano' else None,
                 'timing': {'unit':'seconds','source':'nano-local-ctc-forced-alignment','granularity':'ctc_token'} if args.provider=='nano' else None,
                 'load_s': load_s, 'inference_s': time.perf_counter()-infer_started,
-                'torch_peak_allocated_mib': torch.cuda.max_memory_allocated()/1048576,
-                'torch_peak_reserved_mib': torch.cuda.max_memory_reserved()/1048576}
+                'torch_peak_allocated_mib': torch.cuda.max_memory_allocated()/MIB,
+                'torch_peak_reserved_mib': torch.cuda.max_memory_reserved()/MIB,
+                'llm_dtype': loaded_model.llm_dtype, 'tensor_input': bool(tensor_input or
+                    (secondary and secondary.engine and secondary.engine['tensor_input'])),
+                'worker_count': 2 if secondary else 1}
+    if owned_nano:
+        metadata.update(admission, secondary_status=secondary_status)
+        if secondary and secondary.engine:
+            metadata['secondary_worker'] = {key: secondary.engine[key] for key in (
+                'load_s', 'inference_s', 'torch_peak_allocated_mib', 'torch_peak_reserved_mib', 'tensor_input')}
     if pause_boundary:
         metadata['input_boundary']={**pause_boundary.SETTINGS,'windows':len(windows),
             'unsafe_boundaries':sum(w['unsafe_boundary'] for w in windows),'inferred_frames':sum(w['end_frame']-w['begin_frame'] for w in windows)}
-    store.engine(metadata)
+    if not is_secondary:
+        store.engine(metadata)
     stage('serializing')
     require_active(job_root,attempt_id)
     publish(metadata)

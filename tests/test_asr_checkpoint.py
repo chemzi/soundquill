@@ -97,7 +97,8 @@ def write_wave(path, seconds=42):
 def fake_worker_runtime(monkeypatch):
     calls=[]
     controls={'fail':2,'loads':0}
-    cuda=types.SimpleNamespace(is_available=lambda:True,mem_get_info=lambda:(8*1024**3,8*1024**3),
+    cuda=types.SimpleNamespace(is_available=lambda:True,is_bf16_supported=lambda:False,
+        mem_get_info=lambda:(8*1024**3,8*1024**3),
         reset_peak_memory_stats=lambda:None,synchronize=lambda:None,
         max_memory_allocated=lambda:0,max_memory_reserved=lambda:0)
     from contextlib import nullcontext

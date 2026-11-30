@@ -29,7 +29,7 @@ from .external_process import spawn
 from .process_diagnostics import record as record_process
 from .asr_process_observer import ObservedASR, safe_tool_output
 from .windows_asr_job import SuspendedASRProcess, OwnershipUnavailable
-from .asr_session import ASRSessionPool, runtime_key, send_command
+from .asr_session import ASRSessionPool, publish_session_progress, runtime_key, send_command, session_watch_stage
 from .asr_checkpoint import atomic_json, read_json, file_sha, durable_count, cancel_attempt, ProgressWatchdog
 from .transcript import normalize, render_srt, render_vtt
 from .subtitle_layout import subtitle_layout, render_subtitle_srt, render_subtitle_vtt
@@ -682,14 +682,18 @@ def run_asr_session(job,command,persist):
             observer.event('owned_primary_thread_resumed',previous_suspend_count=1)
         send_command(process,arguments)
     watchdog=ProgressWatchdog(time.monotonic(),attempt)
+    progress=None
     while True:
         if job['cancel_event'].is_set():
             raise InterruptedError('已取消')
         observer.observe()
+        result=read_json(result_path)
+        # A ready acknowledgement follows the worker's final progress write.
+        if provider=='nano':
+            progress=publish_session_progress(output,job['folder'],attempt,progress)
         if process.poll() is not None:
             text=log_path.read_text(encoding='utf-8',errors='replace')[-2000:] if log_path.is_file() else ''
             raise RuntimeError(f'本地转写工作器已退出（{process.returncode}）。{text}')
-        result=read_json(result_path)
         if isinstance(result,dict) and result.get('attempt_id')==attempt:
             job['worker_reused']=result['worker_reused']
             job['worker_load_count']=result['load_count']
@@ -697,8 +701,8 @@ def run_asr_session(job,command,persist):
                            load_count=job['worker_load_count'])
             record_process(job['folder'],stage,'attempt_ready',pid=process.pid)
             return log_path
-        watchdog.observe(time.monotonic(),read_json(job['folder']/'asr_stage.json'),
-                         read_json(job['folder']/'asr_progress.json'))
+        watchdog.observe(time.monotonic(),session_watch_stage(output,job['folder'],attempt),
+                         progress or read_json(job['folder']/'asr_progress.json'))
         job['cancel_event'].wait(.1)
 
 
