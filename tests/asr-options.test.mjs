@@ -12,5 +12,5 @@ test('default request is baseline, experimental Nano only explicit',()=>{
 
 test('SenseVoice option advertises timed transcription in both locales',()=>{
  const main=readFileSync(new URL('../src/main.jsx',import.meta.url),'utf8');
- assert.match(main,/<option value="sensevoice">\{l\('极速转写与字幕 · SenseVoice','Fast transcription with timestamps · SenseVoice'\)\}/);
+ assert.match(main,/<option value="sensevoice"[^>]*>\{l\('极速转写与字幕 · SenseVoice（默认）','Fast transcription with timestamps · SenseVoice \(default\)'\)\}/);
 });

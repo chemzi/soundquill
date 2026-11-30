@@ -1,8 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SoundQuill R11 Candidate",
-  "version": "1.3.4",
-  "identifier": "com.soundquill.r11candidate",
+  "productName": "SoundQuill",
+  "mainBinaryName": "soundquill",
+  "version": "../package.json",
+  "identifier": "io.github.chemzi.soundquill",
   "build": {
     "beforeDevCommand": "npm run dev",
     "beforeBuildCommand": "npm run build",
@@ -21,10 +22,35 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:8765 http://127.0.0.1:1420 ws://127.0.0.1:1420; media-src 'self' blob: http://127.0.0.1:8765; img-src 'self' data: blob:"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:8765; media-src 'self' blob: http://127.0.0.1:8765; img-src 'self' data: blob:",
+      "devCsp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' http://127.0.0.1:8765 http://127.0.0.1:1420 ws://127.0.0.1:1420; media-src 'self' blob: http://127.0.0.1:8765; img-src 'self' data: blob:"
     }
   },
   "bundle": {
-    "active": false
+    "active": false,
+    "targets": ["nsis"],
+    "publisher": "chemzi",
+    "copyright": "Copyright (c) 2026 chemzi and SoundQuill contributors. Released under the MIT License.",
+    "license": "MIT",
+    "licenseFile": "../LICENSE",
+    "homepage": "https://github.com/chemzi/soundquill",
+    "category": "Productivity",
+    "shortDescription": "Local-first audio & video transcription and layered reading",
+    "longDescription": "SoundQuill (听见) transcribes audio and video on your own GPU with FunASR, then turns the transcript into a layered reader with condensed text, key points, mind maps and source-cited Q&A. Speech models are detected locally or downloaded only with your consent.",
+    "icon": ["icons/icon.ico", "icons/icon.png"],
+    "windows": {
+      "digestAlgorithm": "sha256",
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "allowDowngrades": false,
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["SimpChinese", "English"],
+        "displayLanguageSelector": true,
+        "installerIcon": "icons/icon.ico",
+        "compression": "lzma",
+        "startMenuFolder": "SoundQuill",
+        "installerHooks": "../packaging/installer-hooks.nsh"
+      }
+    }
   }
 }

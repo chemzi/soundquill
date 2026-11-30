@@ -12,6 +12,7 @@ import sys
 import tempfile
 import threading
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -45,7 +46,9 @@ def smoke(payload):
             connection.execute('CREATE TABLE jobs (id TEXT PRIMARY KEY, metadata TEXT NOT NULL)')
             connection.execute('INSERT INTO jobs VALUES (?,?)', (blocked['id'], json.dumps(blocked)))
         env = dict(os.environ,SOUNDQUILL_APP_HOME=str(home),SOUNDQUILL_DATA_DIR=str(data),
-                   SOUNDQUILL_CONFIG_PATH=str(runtime),SOUNDQUILL_DIAGNOSTICS_DIR=str(home/'diagnostics'))
+                   SOUNDQUILL_CONFIG_PATH=str(runtime),SOUNDQUILL_DIAGNOSTICS_DIR=str(home/'diagnostics'),
+                   SOUNDQUILL_ENGINE_HINTS_HOME=str(home),LOCALAPPDATA=str(home),USERPROFILE=str(home),
+                   MODELSCOPE_CACHE=str(home/'modelscope'),HF_HUB_CACHE=str(home/'huggingface'))
         with (home/'backend-stderr.txt').open('w+',encoding='utf-8') as stderr, subprocess.Popen(
             [str(local/'soundquill-backend.exe'),'--port','0'],stdin=subprocess.PIPE,stdout=subprocess.PIPE,
             stderr=stderr,env=env,cwd=temp,text=True,encoding='utf-8',creationflags=subprocess.CREATE_NO_WINDOW,
@@ -77,9 +80,22 @@ def smoke(payload):
                 health = json.loads(request('/api/health'))
                 version = json.loads((ROOT/'package.json').read_text(encoding='utf-8'))['version']
                 assert health['version']==version and health['service_ready'],health
+                try:
+                    request('/api/models')
+                    raise AssertionError('Model setup accepted an unauthenticated request')
+                except HTTPError as error:
+                    assert error.code == 401
                 session = json.loads(request('/api/session',{},{
                     'Origin':'http://127.0.0.1:8765','X-SoundQuill-Bootstrap':'1'}))
                 headers['X-SoundQuill-Session'] = session['capability']
+                models = json.loads(request('/api/models'))
+                assert [model['id'] for model in models['models']] == ['sensevoice-small','fun-asr-nano']
+                assert all(model['download']['available'] for model in models['models'])
+                try:
+                    request('/api/models/download',{'model':'sensevoice-small','source':'huggingface','consent':False})
+                    raise AssertionError('Model download accepted a request without consent')
+                except HTTPError as error:
+                    assert error.code == 400
                 job_path = '/api/jobs/'+blocked['id']
                 assert json.loads(request(job_path))['asr_recovery']['status']=='unconfirmed'
                 assert not json.loads(request(job_path+'/resume-info'))['available']
@@ -127,13 +143,14 @@ def smoke(payload):
             assert process.returncode==0
     return dict(passed=True,version=version,service_ready=True,relocated=True,user_data_outside_install=True,
                 asr_manual_recovery=True,legacy_input_budget_migrated=True,synthetic_plain_import=True,reader_v2_source=True,
-                served_frontend_files_equal=len(files),inference=False,shutdown_exit_code=0)
+                served_frontend_files_equal=len(files),session_gated_model_setup=True,download_requires_consent=True,
+                inference=False,shutdown_exit_code=0)
 
 
 if __name__=='__main__':
     parser = argparse.ArgumentParser()
-    parser.add_argument('--payload',type=Path,default=Path('G:/SoundQuill_Builds/v0.1.3_20261011/frozen/soundquill-backend'))
-    parser.add_argument('--output',type=Path,default=ROOT/'evidence/v0.1.3/frozen_smoke.json')
+    parser.add_argument('--payload',type=Path,required=True)
+    parser.add_argument('--output',type=Path,required=True)
     args = parser.parse_args()
     report = smoke(args.payload)
     args.output.parent.mkdir(parents=True,exist_ok=True)

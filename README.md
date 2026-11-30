@@ -1,36 +1,178 @@
-# 听见 · SoundQuill
+<div align="center">
 
-## 1.3.4 Windows 安装候选（2026-11-29）
+<img src="src/assets/brand/soundquill-mark.svg" width="88" height="88" alt="SoundQuill logo">
 
-本版采用 Opus 横向导图与卡片流、聚合引用胶囊和统一线框图标。长段精简首轮保留率上限为 60%，唯一修复轮上限为 85%。安装身份为 SoundQuill R11 Candidate。[1.3.4 变更](openspec/changes/reader-opus-repair-134/proposal.md)
+# SoundQuill · 听见
 
-本地音视频转写与连续阅读工具：先读来源，再查看已保存的精简、要点、导图和可定位引用。此次启用已批准的阅读加载诊断版。
+**Turn hours of audio and video into something you can actually read — on your own machine.**
 
-## 当前入口
+Local speech recognition, a layered reader, and answers that cite the exact second they came from.
 
-- 已启用版本 **1.3.0 / dcaeb28**（完整提交 `dcaeb28903723a6c6d2f4490dac0004b47fe58e9`）。2026-11-02 经官方单次审批正常重启，实际 health、运行文件与 served 资源核对通过；真实 Chrome 有限阅读验收通过。
-- [打开本机听见](http://127.0.0.1:1420/)。当前独立运行目录为源码同级的 `run-1420-dcaeb28-20261102/`；源码目录不等于运行目录。
-- 已有结果可以直接阅读。后续在线分析需在应用“文件 → 分析服务”保存本次会话 API 并确认文字发送；不要把密钥发到聊天。重启会清空仅内存 API 会话，不删除已保存结果。
+**English** · [简体中文](README.zh-CN.md)
 
-## 已有启动方式
+[![Release](https://img.shields.io/github/v/release/chemzi/soundquill?display_name=tag&sort=semver)](https://github.com/chemzi/soundquill/releases)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2563eb.svg)](LICENSE)
+![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20x64-0f172a)
+![Local-first](https://img.shields.io/badge/transcription-100%25%20local-16a34a)
+[![Tauri 2](https://img.shields.io/badge/Tauri-2-24c8db?logo=tauri&logoColor=white)](https://tauri.app)
+[![FunASR](https://img.shields.io/badge/ASR-FunASR%20·%20SenseVoice-f97316)](https://github.com/modelscope/FunASR)
 
-仅在已获准启动/停机、核对任务空闲与实例归属后使用；本次 Git 同步不执行启停。已有环境由脚本引用，不安装依赖。运行包、备份和证据目录仅在本机存在，不随 GitHub 源码同步上传：
+<a href="https://github.com/chemzi/soundquill/releases"><b>Download for Windows</b></a> ·
+<a href="#-quick-start">Quick start</a> ·
+<a href="#-privacy-by-design">Privacy</a> ·
+<a href="#-build-from-source">Build from source</a>
+
+<br><br>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/home-dark.png">
+  <img src="docs/assets/home-light.png" width="860" alt="SoundQuill home screen: drop audio, video, subtitles or text to start reading">
+</picture>
+
+</div>
+
+---
+
+## Why SoundQuill
+
+You recorded a two-hour interview. Or saved a lecture, a podcast, a long meeting. You *know* the answer you need is in there somewhere — but listening again takes two hours, and a wall of raw transcript isn't much better.
+
+SoundQuill was built for that moment. Drop the file in, and it:
+
+1. **Transcribes it on your own GPU** with FunASR models — nothing leaves your computer.
+2. **Lays it out like a book you can skim**: a condensed version, the full text, key sentences, key points, and a mind map.
+3. **Keeps every claim honest.** Each point, map node, and answer carries timestamp chips like `1:52–2:14`. Click one to jump to the original sentence and hear it.
+
+The goal isn't a "summary you have to trust". It's a reader that lets you *check*.
+
+## ✨ Features at a glance
+
+| | |
+|---|---|
+| 🎙️ **Offline transcription** | SenseVoiceSmall (fast, default) or Fun-ASR-Nano (Chinese-focused, finer timestamps), running locally via FunASR + CUDA. |
+| 📖 **Five ways to read** | Condensed · Full text · Key sentences · Key points · Mind map — switch with one click, same document. |
+| 🔗 **Source-anchored everything** | Timestamp citations on points, map nodes and Q&A answers, all linked back to the original audio. |
+| 🗺️ **Mind map, two layouts** | Horizontal hierarchy tree or card flow, with expand/collapse and "return to where I was reading". |
+| 💬 **Ask the document** | A Q&A drawer that answers only from this file, with citations — and says so when the answer is limited. |
+| 📥 **Bring what you have** | MP3, WAV, MP4, MKV, MOV, SRT, VTT, TXT, MD — or paste a transcript directly. |
+| ⏯️ **Resumable long jobs** | Checkpointed transcription survives cancellation and restarts; finished results are never re-processed. |
+| 🌗 **Light & dark, 中文 & English** | Follows your taste, toggled from the sidebar. |
+
+## 📸 A quick tour
+
+### Start with anything you've got
+
+Drag in audio, video, subtitles or a text document — or paste a transcript. Everything you've opened stays in the library on the left, ready to reopen instantly.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/home-dark.png">
+  <img src="docs/assets/home-light.png" width="820" alt="Home screen with the file library on the left and a drop zone accepting MP3, WAV, MP4, MKV, MOV, SRT, VTT, TXT and MD">
+</picture>
+
+<sub>The screenshot follows your GitHub theme — switch to dark mode to see the dark UI.</sub>
+
+### Key points you can verify
+
+Each key point comes with the time ranges it was drawn from. `+1` means more supporting passages; **原文 / Source** jumps straight into the transcript.
+
+<img src="docs/assets/reader-points.png" width="820" alt="Key points view: numbered points, each with timestamp citation chips and a link to the source passage">
+
+### See the structure, not just the words
+
+The mind map turns a long recording into a navigable outline. Hover a node to preview the original sentence with its timestamp at the bottom of the window.
+
+<img src="docs/assets/reader-map-tree.png" width="820" alt="Mind map in hierarchy-tree layout, with a source sentence preview and timestamp at the bottom">
+
+### Ask, and get receipts
+
+Open the Q&A drawer beside the full text and ask anything about *this* document. Answers stay grounded in the source and carry the same clickable citations.
+
+<img src="docs/assets/qa-drawer.png" width="820" alt="Q&A drawer open next to the full text, showing a grounded answer with timestamp citations">
+
+<sub>All screenshots use synthetic sample content shipped for testing.</sub>
+
+## 🔒 Privacy by design
+
+SoundQuill is local-first, not "local-ish".
+
+- **Transcription never leaves your computer.** The speech worker loads models only from local folders (`trust_remote_code=False`, update checks disabled) and actively blocks FunASR's runtime package installer.
+- **The app only talks to itself.** The backend listens on `127.0.0.1` and is owned by the desktop window — it shuts down with it.
+- **AI analysis is opt-in, and yours.** Condensing, key points, mind maps and Q&A use an OpenAI-compatible HTTPS endpoint *you* choose. Nothing is sent until you configure it and explicitly allow text upload.
+- **Your API key is never written to disk.** It lives in memory for the current session only; restarting clears it. Your saved results stay.
+- **Your data stays in your profile** under `%LOCALAPPDATA%`. No accounts, no telemetry, no analytics.
+- **Model downloads are your call.** If no local model is found, SoundQuill asks before downloading anything, verifies every file's SHA-256, and reuses models you already have.
+
+Details: [PRIVACY.md](PRIVACY.md) · Report a vulnerability: [SECURITY.md](SECURITY.md)
+
+## 🚀 Quick start
+
+### Requirements
+
+| | Minimum |
+|---|---|
+| OS | Windows 10 (21H2+) or Windows 11, x64 |
+| GPU | NVIDIA GPU with CUDA — ~1.6 GB free VRAM for SenseVoiceSmall, ~2.2 GB for Fun-ASR-Nano |
+| Media tools | [FFmpeg](https://ffmpeg.org/download.html) (`ffmpeg` and `ffprobe` on `PATH`) |
+| Speech runtime | A Python environment with CUDA-enabled PyTorch and [FunASR](https://github.com/modelscope/FunASR) |
+| Optional | An OpenAI-compatible HTTPS API for analysis and Q&A |
+
+> No GPU? You can still import subtitles (SRT/VTT) or text and use every reading view.
+
+### Install
+
+1. Download `SoundQuill_<version>_x64-setup.exe` from [**Releases**](https://github.com/chemzi/soundquill/releases) and run it. The installer is small: it **doesn't** bundle models, PyTorch or FFmpeg.
+2. On first launch, SoundQuill looks for speech models you already have (a previous SoundQuill install, `.local-runtime.json`, or the ModelScope / Hugging Face caches) and **reuses them without downloading**.
+3. Open **Settings → Speech models** to download **SenseVoiceSmall** (default) or the optional **Fun-ASR-Nano**. Downloads require consent, resume after interruption, and verify each file with SHA-256.
+4. If the panel still says no speech runtime was found, open `%LOCALAPPDATA%\SoundQuill-R11\runtime.json` in a text editor. Add `"asr_python": "D:/speech-venv/Scripts/python.exe"` using the full path to your CUDA/FunASR environment's Python. Keep the model fields already saved there. Select **Check for local models again**.
+5. Drop in a file and start reading. To turn on analysis and Q&A, open **Settings → AI**, enter your endpoint, model and key, and allow text upload.
+
+## 🛠️ Build from source
 
 ```powershell
-# 从本 source 目录执行；1420 占用时 Start 会拒绝，不会停旧服务。
-& ..\run-1420-dcaeb28-20261102\Start.ps1
-# Stop 校验本目录记录的进程身份；不得凭旧 PID 停止其他实例。
-& ..\run-1420-dcaeb28-20261102\Stop.ps1
+git clone https://github.com/chemzi/soundquill.git
+cd soundquill
+npm ci
+py -3.10 -m venv .venv; .\.venv\Scripts\pip install -r requirements-api.lock
+
+# Point SoundQuill at your Python and local models
+Copy-Item .local-runtime.example.json .local-runtime.json   # then edit the paths
+
+npm run build
+.\scripts\start.ps1           # browser mode at http://127.0.0.1:8765
 ```
 
-[启动脚本](../run-1420-dcaeb28-20261102/Start.ps1) · [停止脚本](../run-1420-dcaeb28-20261102/Stop.ps1)。当前默认沙箱曾拒绝停止旧进程；不能假设普通工具上下文可管理实例，须使用受支持且获准的执行能力。保留现有数据/配置路径和旧运行目录；缺本机配套环境时按 [交接](HANDOFF.md) 定位。
+Windows installer: `packaging/build-freeze.ps1` freezes the backend with PyInstaller, then `packaging/build-installer.ps1` produces the NSIS installer through Tauri. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full flow and tests.
 
-## 验收边界
+## 🧱 How it works
 
-- 2026-10-30 记录支持实际 Chrome 的来源阅读、目录、精简层、导图、完成状态面板有限通过；源码/运行包及 served 资源一致。见 [启用证据](../evidence/deployment-frame-a798cd4-20261030/final-handoff.json)。
-- [2026-11-02 启用及验收](../evidence/deployment-diagnostics-dcaeb28-20261102/final-handoff.json)：原视频首次打开、精简层/目录、切换长文再返回可读，5份资料及结果不变。本版未出现自然超时，因此诊断面板/恢复未实测。a798cd4 曾自然超时并一次恢复成功；不混为本版通过，原根因仍未知。在线质量/速度/取消、完整回听和复杂锚点仍缺。
-- 后续[隔离浏览器验证](openspec/reader-frame-loading-20261030.md#2026-11-02-isolated-browser-verification)：用合成夹具分别模拟页面加载/初始化握手超时，诊断记录键盘展开、原错误阶段和尝试编号、一次恢复及可见正文均通过。没有向真实资料注入故障，不代表自然空白根因已找到。运行实现未变。
-- 两篇历史长文结构最终完成，但精简约保留 76%/72%，备用篇重要引用支持失败；不能宣称语义质量整体通过。见 [质量评估](../evidence/longform-review/quality-assessment.json)。
-- 旧冻结包名中的 `NOT-DEPLOYED` 是打包时状态；后续启用记录决定该版实际运行状态。本次 Git 同步不改运行包或历史证据。
+```text
+┌──────────────── Tauri 2 desktop shell (Rust) ────────────────┐
+│  React 19 UI · reader · mind map · Q&A drawer                │
+└───────────────┬──────────────────────────────────────────────┘
+                │ http://127.0.0.1 (owned, loopback only)
+┌───────────────▼──────────────────────────────────────────────┐
+│  FastAPI backend (frozen Python sidecar)                     │
+│  import · media checks (FFmpeg) · jobs & checkpoints · reader│
+└───────┬───────────────────────────────────────┬──────────────┘
+        │ killable worker process               │ opt-in, HTTPS, your key
+┌───────▼────────────────────────┐   ┌──────────▼──────────────┐
+│ FunASR on CUDA                 │   │ OpenAI-compatible API   │
+│ SenseVoiceSmall / Fun-ASR-Nano │   │ (analysis & Q&A only)   │
+└────────────────────────────────┘   └─────────────────────────┘
+```
 
-续接只读 [HANDOFF.md](HANDOFF.md) 和所需证据；工程规则见 [AGENTS.md](AGENTS.md)。[历史全文索引](docs/history/2026-11-01/INDEX.md) 按需查阅，不作为默认前置阅读。
+## 🤝 Contributing
+
+Bug reports, ideas and pull requests are welcome — please read [CONTRIBUTING.md](CONTRIBUTING.md) first. Please use only public or synthetic media in issues and tests; never attach private recordings or API keys.
+
+## 📜 License
+
+SoundQuill is released under the [MIT License](LICENSE).
+
+Speech models, PyTorch, FunASR and FFmpeg are **not** bundled and remain under their own licenses; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Icons are from [Fluent UI System Icons](https://github.com/microsoft/fluentui-system-icons) (MIT).
+
+## 🙏 Acknowledgements
+
+[FunASR](https://github.com/modelscope/FunASR) and the [SenseVoice](https://github.com/FunAudioLLM/SenseVoice) / [Fun-ASR](https://github.com/FunAudioLLM/Fun-ASR) teams · [Tauri](https://tauri.app) · [React](https://react.dev) · [FastAPI](https://fastapi.tiangolo.com) · [FFmpeg](https://ffmpeg.org).
+
+<div align="center"><sub>If SoundQuill saves you an afternoon of re-listening, a ⭐ helps others find it.</sub></div>

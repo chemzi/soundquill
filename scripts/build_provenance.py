@@ -8,7 +8,7 @@ def inputs(root=ROOT):
     files=[]
     for folder in ('backend','src','dist','src-tauri/src','src-tauri/icons','src-tauri/capabilities','packaging'):
         files.extend(path for path in (root/folder).rglob('*') if path.is_file() and 'staging' not in path.parts and '__pycache__' not in path.parts)
-    files.extend(root/name for name in ('package.json','package-lock.json','requirements-api.lock','requirements-freeze.lock','scripts/build_provenance.py','src-tauri/build.rs','src-tauri/Cargo.toml','src-tauri/Cargo.lock','src-tauri/tauri.conf.json'))
+    files.extend(root/name for name in ('package.json','package-lock.json','LICENSE','THIRD_PARTY_NOTICES.md','requirements-api.lock','requirements-freeze.lock','scripts/build_provenance.py','src-tauri/build.rs','src-tauri/Cargo.toml','src-tauri/Cargo.lock','src-tauri/tauri.conf.json'))
     hashes={str(path.relative_to(root)).replace('\\','/'):hashlib.sha256(path.read_bytes()).hexdigest() for path in sorted(set(files))}
     return hashes
 

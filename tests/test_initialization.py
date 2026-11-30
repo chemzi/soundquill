@@ -1,7 +1,7 @@
 import json,sys
 from pathlib import Path
 import pytest
-from backend.initialization import initialize_default,validated_config,RuntimeSetupError
+from backend.initialization import initialize_default,validated_config,RuntimeSetupError,SENSEVOICE_REQUIRED_FILES
 def environment(tmp_path):
     model=tmp_path/'model';model.mkdir();code=tmp_path/'code';code.mkdir()
     return {'asr_python':sys.executable,'nano_model':str(model),'nano_code':str(code)}
@@ -29,3 +29,20 @@ def test_invalid_hint_skipped_and_specific_missing_field_reported(tmp_path):
     assert initialize_default(tmp_path/'new.json',[bad,good])==value
     value['nano_model']='synthetic-missing-model';bad.write_text(json.dumps(value))
     with pytest.raises(RuntimeSetupError,match='中文转写模型'):validated_config(bad)
+def test_sensevoice_alone_is_a_complete_default_engine(tmp_path):
+    from backend.initialization import available_engines
+    model=tmp_path/'sv';model.mkdir();target=tmp_path/'runtime.json'
+    for name in SENSEVOICE_REQUIRED_FILES:(model/name).write_bytes(b'synthetic')
+    target.write_text(json.dumps({'asr_python':sys.executable,'sensevoice_model':str(model)}))
+    assert available_engines(validated_config(target))==['sensevoice']
+def test_engines_listed_default_first_and_broken_nano_is_optional(tmp_path):
+    from backend.initialization import available_engines
+    value=environment(tmp_path);sv=tmp_path/'sv';sv.mkdir();value['sensevoice_model']=str(sv)
+    assert available_engines(value)==['nano']
+    for name in SENSEVOICE_REQUIRED_FILES:(sv/name).write_bytes(b'synthetic')
+    assert available_engines(value)==['sensevoice','nano']
+    value['nano_code']=str(tmp_path/'missing-code');target=tmp_path/'runtime.json';target.write_text(json.dumps(value))
+    assert available_engines(validated_config(target))==['sensevoice']
+def test_missing_sensevoice_is_named_when_no_engine_is_complete(tmp_path):
+    target=tmp_path/'runtime.json';target.write_text(json.dumps({'asr_python':sys.executable,'sensevoice_model':str(tmp_path/'nope')}))
+    with pytest.raises(RuntimeSetupError,match='SenseVoiceSmall'):validated_config(target)

@@ -17,6 +17,7 @@ from backend.asr_checkpoint import atomic_json, read_json
 from backend.asr_process_observer import WindowsQuery
 from backend.asr_session import ASRSessionPool
 from backend.audio_proxy import AudioProxyService
+from backend.initialization import SENSEVOICE_REQUIRED_FILES
 from backend.project_reads import ProjectReads
 
 
@@ -120,7 +121,8 @@ def isolated_backend(tmp_path, monkeypatch):
     runtime = tmp_path/'runtime.json'
     model = tmp_path/'model'
     model.mkdir()
-    (model/'config.yaml').write_text('synthetic', encoding='utf-8')
+    for name in SENSEVOICE_REQUIRED_FILES:
+        (model/name).write_bytes(b'synthetic')
     code = tmp_path/'nano-code'
     (code/'tools').mkdir(parents=True)
     for relative in ('model.py', 'tools/utils.py', 'ctc.py'):

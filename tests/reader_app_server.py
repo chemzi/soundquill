@@ -4,6 +4,14 @@ from pathlib import Path
 root=Path(__file__).resolve().parents[1];sys.path.insert(0,str(root))
 evidence=Path(sys.argv[1]).resolve();evidence.mkdir(parents=True,exist_ok=True)
 os.environ['SOUNDQUILL_DATA_DIR']=str(evidence/'data')
+os.environ['SOUNDQUILL_MODELS_DIR']=str(evidence/'models')
+os.environ['SOUNDQUILL_ENGINE_HINTS_HOME']=str(evidence/'engine-hints')
+os.environ['USERPROFILE']=str(evidence/'profile')
+os.environ['HOME']=str(evidence/'profile')
+os.environ['MODELSCOPE_CACHE']=str(evidence/'modelscope-cache')
+os.environ['HF_HUB_CACHE']=str(evidence/'huggingface-cache')
+os.environ.pop('HUGGINGFACE_HUB_CACHE',None)
+os.environ.pop('HF_HOME',None)
 os.environ['SOUNDQUILL_CONFIG_PATH']=os.environ.get('SOUNDQUILL_QA_SENSEVOICE_CONFIG', str(evidence/'unconfigured-runtime.json'))
 os.environ['SOUNDQUILL_ASR_TRIAL']='20261017'
 # Bind first; never attach to or stop someone else's application.

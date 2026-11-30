@@ -195,6 +195,7 @@ def test_process_watchdog_cleanup_and_attempt_marker(tmp_path,monkeypatch,mode):
 
 def test_resume_concurrency_keeps_history_and_hides_old_progress(tmp_path,monkeypatch):
     module=importlib.import_module('backend.app')
+    monkeypatch.setattr(module,'require_asr',lambda provider:provider)
     monkeypatch.setattr(module,'DATA',tmp_path);monkeypatch.setattr(module,'jobs',{})
     identifier='a'*32;folder=tmp_path/identifier;folder.mkdir();(folder/'input.wav').write_bytes(b'public synthetic')
     cp.atomic_json(folder/'asr_progress.json',{'completed_chunks':42,'total_chunks':301})

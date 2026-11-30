@@ -1573,6 +1573,12 @@ dialog.confirm-dialog .actions { display: flex; justify-content: flex-end; gap: 
 }
 .settings-modal .sidebar-detail summary > :last-child:not(:first-child) { margin-left: auto; }
 .settings-modal .sidebar-detail summary small { display: block; }
+.model-setup .details-body { min-width: 0; overflow-wrap: anywhere; }
+.model-setup .model-setup-item { min-width: 0; }
+.model-setup .model-setup-item > p { margin-block: var(--space-2); }
+.model-setup select { max-width: 100%; }
+.model-setup input[type="checkbox"] { width: auto; }
+.settings-modal .model-setup [role="status"] { display: block; }
 .mature-engine-disclosure { color: var(--color-ink-3); font-size: var(--text-xs); }
 .mature-engine-chevron {
   display: inline-block;

@@ -23,8 +23,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from .config import ROOT, DATA, ASR_WORKER, runtime_config, runtime_config_state, runtime_config_path, worker_config_snapshot, binary
-from .initialization import RuntimeSetupError
+from .config import ROOT, DATA, ASR_WORKER, runtime_config, runtime_config_state, runtime_config_path, worker_config_snapshot, binary, MODEL_MANIFEST, MODELS_ROOT, model_config_hints
+from .initialization import RuntimeSetupError, available_engines
+from .model_setup import install_model_routes
 from .external_process import spawn
 from .process_diagnostics import record as record_process
 from .asr_process_observer import ObservedASR, asr_process_may_be_alive, close_exited_asr_handles, safe_tool_output
@@ -1040,7 +1041,8 @@ def health():
     build_commit=build.get('commit') if isinstance(build,dict) else None
     try:
         config,engine_state = runtime_config_state()
-        return {'service_ready':True,'ready':True,'version':app.version,'build_commit':build_commit,'providers':['nano','sensevoice'] if config.get('sensevoice_model') else ['nano'],
+        providers = available_engines(config)
+        return {'service_ready':True,'ready':True,'version':app.version,'build_commit':build_commit,'providers':providers,'default_provider':next(iter(providers),None),
                 'desktop_instance':os.environ.get('SOUNDQUILL_DESKTOP_INSTANCE'),**engine_state}
     except Exception as error:
         message=str(error) if isinstance(error,RuntimeSetupError) else '本地转写配置检测失败，请检查已有引擎配置。'
@@ -1051,8 +1053,10 @@ def require_asr(provider):
     readiness=health()
     if not readiness['ready']:
         raise HTTPException(503,'本地转写未就绪；未创建或继续 ASR 任务。字幕/文本导入与在线分析仍可使用。')
-    if provider not in readiness['providers']:
+    selected = provider if provider is not None else readiness.get('default_provider')
+    if selected not in readiness['providers']:
         raise HTTPException(503,'所选本地转写引擎未配置；未创建或继续 ASR 任务。')
+    return selected
 
 @app.get('/api/jobs')
 def history():
@@ -1149,15 +1153,16 @@ def import_native_media(payload:dict):
         return import_media_subtitle(payload)
     with asr_gate_lock:
         if asr_blocked():raise HTTPException(409,ASR_BLOCK_MESSAGE)
-    provider=payload.get('provider','nano')
-    if provider not in ('nano','sensevoice'):raise HTTPException(400,'未知ASR引擎。')
+    provider=payload.get('provider')
+    if provider is not None and provider not in ('nano','sensevoice'):raise HTTPException(400,'未知ASR引擎。')
     try:
-        policy=boundary_policy(provider,payload.get('input_boundary_policy','fixed20'))
         path,provenance=native_source(payload.get('path'),ALLOWED)
     except OverflowError as error:raise HTTPException(413,str(error)) from None
     except ValueError as error:raise HTTPException(400,str(error)) from None
     except OSError as error:raise HTTPException(400,f'无法读取所选原文件：{error}') from None
-    require_asr(provider)
+    provider=require_asr(provider)
+    try:policy=boundary_policy(provider,payload.get('input_boundary_policy','fixed20'))
+    except ValueError as error:raise HTTPException(400,str(error)) from None
     identifier=uuid.uuid4().hex
     folder=new_storage_root()/identifier
     folder.mkdir()
@@ -1215,17 +1220,17 @@ def import_media_subtitle(payload):
         raise HTTPException(400,'字幕导入未完成，未创建任务：'+str(error)) from None
 
 @app.post('/api/jobs')
-async def create_job(file: UploadFile=File(...), provider: str='nano',input_boundary_policy: str='fixed20'):
+async def create_job(file: UploadFile=File(...), provider: str | None=None,input_boundary_policy: str='fixed20'):
     with asr_gate_lock:
         if asr_blocked():raise HTTPException(409,ASR_BLOCK_MESSAGE)
     extension = Path(file.filename or '').suffix.lower()
     if extension not in ALLOWED:
         raise HTTPException(400,'支持 MP4、MKV、MOV、MP3、WAV，请选择有效音视频文件。')
-    if provider not in ('nano','sensevoice'):
+    if provider is not None and provider not in ('nano','sensevoice'):
         raise HTTPException(400,'未知ASR引擎。')
+    provider=require_asr(provider)
     try:policy=boundary_policy(provider,input_boundary_policy)
     except ValueError as error:raise HTTPException(400,str(error)) from None
-    require_asr(provider)
     identifier = uuid.uuid4().hex
     folder = new_storage_root()/identifier
     folder.mkdir()
@@ -1632,6 +1637,8 @@ def reader_media_available(identifier):
         return False
 
 reader_service=install_reader(app,analysis_service,reader_media_available)
+model_downloads=install_model_routes(app,manifest_path=MODEL_MANIFEST,runtime_path=runtime_config_path,
+                                     models_root=MODELS_ROOT,config_hints=model_config_hints())
 
 if (ROOT/'dist').is_dir():
     app.mount('/',StaticFiles(directory=ROOT/'dist',html=True),name='frontend')

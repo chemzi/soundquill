@@ -20,6 +20,7 @@ import {bootstrapLocalSession} from './session-bootstrap.js';
 import StorageSettings from './StorageSettings';
 import SettingsDialog from './SettingsDialog.jsx';
 import TrialEngineSetup from './TrialEngineSetup';
+import ModelSetup from './ModelSetup';
 import Icon from './Icon.js';
 import {opusSprite} from './opus-icons.js';
 import StageProgress from './StageProgress';
@@ -70,8 +71,9 @@ function App(){
  const libraryControl=useRef(null),revealControl=useRef(null),libraryFocus=useRef(null);
  const readerHost=useRef(null);
  const [readerRevision,setReaderRevision]=useState(null);
- const [health,setHealth]=useState(null),[file,setFile]=useState(null),[history,setHistory]=useState([]),[job,setJob]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[provider,setProvider]=useState('nano'),[localUrl,setLocalUrl]=useState('');
+ const [health,setHealth]=useState(null),[file,setFile]=useState(null),[history,setHistory]=useState([]),[job,setJob]=useState(null),[error,setError]=useState(''),[busy,setBusy]=useState(false),[chosenProvider,setProvider]=useState(null),[localUrl,setLocalUrl]=useState('');
  useEffect(()=>{setPanel(null);setToolsVisited(false);setPlayTarget(null);},[job?.id,job?.asr_attempt_id]);
+ const provider=health?.providers?.includes(chosenProvider)?chosenProvider:health?.default_provider??'sensevoice';
  const input=useRef(),selectionEpoch=useRef(0);
  const intakeLock=useRef(false);
  const [sourceFile,setSourceFile]=useState(null);
@@ -94,6 +96,20 @@ function App(){
  const [session,setSession]=useState('');
  const [checking,setChecking]=useState(false);
  const healthEpoch=useRef(0);
+ async function refreshModelHealth(){const epoch=healthEpoch.current;const next=await readHealth();if(epoch===healthEpoch.current)setHealth(next);}
+ useEffect(()=>{
+  if(trialBuild||!health?.service_ready)return;
+  let active=true;
+  async function discover(){
+   const detected=await request('/api/models');
+   const reusable=detected.models.filter(model=>model.found);
+   if(!active||!reusable.length||(!reusable.some(model=>!model.configured)&&health.ready))return;
+   const adopted=await request('/api/models/adopt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({})});
+   if(active&&adopted.configured.length)await refreshModelHealth();
+  }
+  discover().catch(()=>{}); // The settings panel offers a visible retry and reports detection errors.
+  return()=>{active=false;};
+ },[health?.service_ready]);
  async function recheckEngine(){const epoch=++healthEpoch.current;setChecking(true);setError('');try{if(isTauri()){const status=await invoke('backend_retry');if(!status.ready)throw Error(status.error||'本地环境尚未就绪。');}sessionPromise=null;desktopInstance=null;const next=await readHealth();if(epoch!==healthEpoch.current)return {...next,superseded:true};setHealth(next);if(next.service_ready){try{const values=await request('/api/jobs');if(epoch===healthEpoch.current)setHistory(values);}catch(e){if(epoch===healthEpoch.current)setError('引擎检测已完成，但历史列表读取失败：'+e.message);}}return next;}catch(e){const failed={ready:false,error:e.message};if(epoch===healthEpoch.current)setHealth(failed);return {...failed,superseded:epoch!==healthEpoch.current};}finally{if(epoch===healthEpoch.current)setChecking(false);}}
  useEffect(()=>{const listener=event=>setSession(event.detail);window.addEventListener('soundquill-session',listener);return()=>window.removeEventListener('soundquill-session',listener);},[]);
  const active=job&&!['completed','failed','cancelled'].includes(job.state);
@@ -392,12 +408,13 @@ function App(){
        <span className="file-meta">{Number.isFinite(subtitleChoice?.duration)&&subtitleChoice.duration>0?`${clock(subtitleChoice.duration)} · `:''}{Number.isFinite(file.size)?`${(file.size/1024/1024).toFixed(1)} MB`:l('本机文件','Local file')}</span></div></div>
       <div className="media-options">
        <label>{t('intake.media.engine')}<select value={provider} disabled={busy} onChange={event=>{setProvider(event.target.value);if(event.target.value!=='nano')setExperimentalCuts(false);}}>
-        <option value="nano">{l('中文与真实字幕 · Nano','Chinese with timestamps · Nano')}</option>
-        <option value="sensevoice">{l('极速转写与字幕 · SenseVoice','Fast transcription with timestamps · SenseVoice')}</option>
+        <option value="sensevoice" disabled={!!health?.providers&&!health.providers.includes('sensevoice')}>{l('极速转写与字幕 · SenseVoice（默认）','Fast transcription with timestamps · SenseVoice (default)')}</option>
+        <option value="nano" disabled={!!health?.providers&&!health.providers.includes('nano')}>{l('中文与真实字幕 · Nano（可选）','Chinese with timestamps · Nano (optional)')}</option>
        </select></label>
        <p className="field-help">{t('intake.media.engineHint')}</p>
        <SubtitleChoice path={file.nativePath} request={request} onChange={setSubtitleChoice} disabled={busy}/>
        {health?.service_ready&&!health?.ready&&<p className="notice">{l('本地转写暂不可用，仍可导入字幕或文本。','Local transcription is unavailable. You can still import subtitles or text.')} <button className="text-action" disabled={checking||busy} onClick={recheckEngine}>{t('common.retry')}</button></p>}
+       {health?.service_ready&&!health?.ready&&!trialBuild&&<button className="text-action" onClick={openSettings}>{l('设置语音模型','Set up speech models')}</button>}
        {trialBuild&&<details className="legacy-summary"><summary>{l('转写选项','Transcription options')}</summary><label>
         <input type="checkbox" checked={experimentalCuts} disabled={busy||provider!=='nano'} onChange={event=>setExperimentalCuts(event.target.checked)}/>{l('按停顿分段','Split at pauses')}
        </label></details>}
@@ -462,7 +479,7 @@ function App(){
    onClose={()=>{setPlayTarget(null);readerHost.current?.resume();}}/>}
   {continuous&&panel==='files'&&<button className="file-drawer-backdrop" aria-label={t('sidebar.collapse')} onClick={closePanel}/>}
   {settingsOpen&&<SettingsDialog request={request} onClose={closeSettings}>
-   <StorageSettings request={request}/>{trialBuild&&<TrialEngineSetup request={request} onConfigured={recheckEngine} health={health}/>}
+   <StorageSettings request={request}/>{trialBuild?<TrialEngineSetup request={request} onConfigured={recheckEngine} health={health}/>:<ModelSetup request={request} onChanged={refreshModelHealth}/>}
    <button className="text-action" onClick={()=>setTerms(true)}>{l('使用说明与服务提示','Product and service information')}</button>
   </SettingsDialog>}
   {terms&&<ProductTerms onClose={()=>setTerms(false)}/>}

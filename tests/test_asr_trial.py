@@ -39,7 +39,7 @@ def test_first_engine_setup_accepts_only_explicit_three_paths_and_never_overwrit
 
 def test_actual_job_and_resume_routes_keep_policy(analysis,monkeypatch):
     module,service,client,*_=analysis
-    monkeypatch.setattr(module,'require_asr',lambda provider:None)
+    monkeypatch.setattr(module,'require_asr',lambda provider:provider)
     monkeypatch.setattr(module,'process_job',lambda job:None)
     for params,expected in [('provider=nano','fixed20'),('provider=nano&input_boundary_policy=pause-safe-v1','pause-safe-v1')]:
         response=client.post('/api/jobs?'+params,files={'file':('synthetic.wav',b'no engine execution')})

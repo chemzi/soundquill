@@ -1,0 +1,3 @@
+{
+  "_comment": "Map \"name\" or \"name@version\" to a reason when a shipped component legitimately has no notice file (e.g. license text lives in the crate's README). Reviewed at release time; keep empty when possible."
+}

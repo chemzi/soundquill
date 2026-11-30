@@ -189,6 +189,33 @@ async function screenshot(name) {
   await writeFile(path.join(name === 'failure' ? work : output, name + '.png'), png);
 }
 
+async function checkModelPanel(title, width) {
+  const selector = `${settingsDialog} .model-setup`;
+  await until('visible speech-model setup', () => dom((d, selector, title) => {
+    const panel = d.querySelector(selector);
+    return panel?.querySelector('summary')?.textContent === title && panel.querySelectorAll('section').length === 2;
+  }, [selector, title], 'document'));
+  if (sensevoiceAudio) return;
+  const consent = `${selector} section:first-of-type input[type=checkbox]`;
+  const download = `${selector} section:first-of-type button.select`;
+  assert.ok(await shown(consent, 'document'));
+  assert.ok(await shown(`${download}:disabled`, 'document'));
+  await click(consent, 'document');
+  assert.ok(await shown(`${download}:enabled`, 'document'));
+  await click(consent, 'document');
+  assert.ok(await shown(`${download}:disabled`, 'document'));
+  for (const w of [1180, width]) {
+    await send('Emulation.setDeviceMetricsOverride', {width:w, height:790, deviceScaleFactor:1, mobile:false});
+    for (const metric of await dom((d, selector) => [selector, `${selector} .details-body`, 'dialog.settings-modal'].map(s => {
+      const el = d.querySelector(s);
+      return [s, el.scrollWidth, el.clientWidth];
+    }), [selector], 'document')) assert.equal(metric[1], metric[2], metric[0]);
+    await noOverflow();
+  }
+  await send('Emulation.setDeviceMetricsOverride', {width:1180, height:790, deviceScaleFactor:1, mobile:false});
+  await dom((d, s) => d.querySelector(s).scrollIntoView({block:'start'}), [selector], 'document');
+}
+
 async function noOverflow(tree = false) {
   const edges = {host:await dom((d) => ({
     client:d.documentElement.clientWidth, scroll:d.documentElement.scrollWidth,
@@ -330,7 +357,11 @@ try {
   await dom(d => Promise.allSettled(d.querySelector('dialog.settings-modal').getAnimations().map(item => item.finished)), [], 'document');
   assert.ok(await shown('.settings-modal header svg.i', 'document'));
   assert.ok(await shown('.settings-modal input[type=password]', 'document'));
+  await checkModelPanel('语音模型', 780);
+  if (!sensevoiceAudio) await screenshot('08-settings-models-light');
   await click('.settings-modal > header button', 'document');
+  assert.equal((await fetch(`${base}/api/models`)).status,401);
+  checks.push('Local session gates model routes, Chinese consent gates the download button, zero model-panel overflow at 780px and 1180px');
   checks.push('1180×790 Chinese light and dark home, actual settings, visible inline SVG icons');
 
   if (sensevoiceAudio) {
@@ -340,7 +371,7 @@ try {
     await send('DOM.setFileInputFiles', {nodeId, files:[path.resolve(sensevoiceAudio)]});
     const option = '.media-options option[value=sensevoice]';
     await until('SenseVoice intake option', async () => await count(option, 'document'));
-    assert.equal(await dom((d, s) => d.querySelector(s).textContent, [option], 'document'), '极速转写与字幕 · SenseVoice');
+    assert.equal(await dom((d, s) => d.querySelector(s).textContent, [option], 'document'), '极速转写与字幕 · SenseVoice（默认）');
     await dom(d => {
       const select = d.querySelector('.media-options select');
       select.value = 'sensevoice';
@@ -882,6 +913,11 @@ try {
   await click(theme, 'document');
   await click('.sidebar-footer .lang-toggle', 'document');
   await until('dark English shell', () => evaluate('document.documentElement.dataset.theme === "dark" && document.documentElement.lang === "en"'));
+  await click('.settings-trigger', 'document');
+  await checkModelPanel('Speech models', 780);
+  if (!sensevoiceAudio) await screenshot('09-settings-models-dark');
+  await click(settingsClose, 'document');
+  checks.push('Dark English speech-model settings render without horizontal overflow');
   await openProject('花园观察记录合集.txt');
   await send('Emulation.setDeviceMetricsOverride', {width:900, height:690, deviceScaleFactor:1, mobile:false});
   await openAsk();

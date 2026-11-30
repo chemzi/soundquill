@@ -1,2 +1,5 @@
 # Keep historical Markdown snapshots byte-for-byte, including original line endings.
 docs/history/**/*.original.md -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
+
+packaging/model-code/**/*.py text eol=crlf
+packaging/upstream-notices/*.txt -text -whitespace

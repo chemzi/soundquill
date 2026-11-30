@@ -1,0 +1,8 @@
+Fun-ASR-Nano integration code
+
+Source: https://github.com/QwenAudio/Fun-ASR/tree/d9ba359ddf9eeaaa7ad4db8ae209abfe0596cee8
+License: Apache-2.0. The upstream license is included next to this notice.
+
+SoundQuill modified model.py to load the reviewed local Qwen3 checkpoint with
+from_pretrained instead of creating the Qwen3 model from its config. The three
+reviewed source files use CRLF so they keep their established runtime hashes.
