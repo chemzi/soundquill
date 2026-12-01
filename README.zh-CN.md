@@ -180,6 +180,8 @@ Windows 安装包：先用 `packaging/build-freeze.ps1` 通过 PyInstaller 冻�
 
 ## 🙏 致谢
 
+特别感谢 [TextFold](https://github.com/chenxiachan/textfold) 提供的分层阅读与锚点溯源设计思路（本项目面向音视频转写稿做了独立实现）。
+
 [FunASR](https://github.com/modelscope/FunASR) 以及 [SenseVoice](https://github.com/FunAudioLLM/SenseVoice) / [Fun-ASR](https://github.com/FunAudioLLM/Fun-ASR) 团队 · [Tauri](https://tauri.app) · [React](https://react.dev) · [FastAPI](https://fastapi.tiangolo.com) · [FFmpeg](https://ffmpeg.org)。
 
 <div align="center"><sub>如果听见帮你省下了一个下午的重听时间，点个 ⭐ 能让更多人找到它。</sub></div>

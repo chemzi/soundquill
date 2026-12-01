@@ -180,6 +180,8 @@ Speech models, PyTorch, FunASR and FFmpeg are **not** bundled and remain under t
 
 ## 🙏 Acknowledgements
 
+Inspired by [TextFold](https://github.com/chenxiachan/textfold) for its layered-reading and source-anchored navigation ideas (independently implemented here for audio and video transcripts).
+
 [FunASR](https://github.com/modelscope/FunASR) and the [SenseVoice](https://github.com/FunAudioLLM/SenseVoice) / [Fun-ASR](https://github.com/FunAudioLLM/Fun-ASR) teams · [Tauri](https://tauri.app) · [React](https://react.dev) · [FastAPI](https://fastapi.tiangolo.com) · [FFmpeg](https://ffmpeg.org).
 
 <div align="center"><sub>If SoundQuill saves you an afternoon of re-listening, a ⭐ helps others find it.</sub></div>
